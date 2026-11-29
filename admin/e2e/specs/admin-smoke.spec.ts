@@ -20,10 +20,10 @@ for (const viewport of [
 ]) {
   test(`@smoke keeps the page title readable above its description at ${viewport.width}`, async ({ admin, page }) => {
     await page.setViewportSize(viewport);
-    await admin.goto("/orders/sku-matches");
+    await admin.goto("/collect/browser-profiles");
     const title = page.locator(".tm-page-container .ant-page-header-heading-title");
     const description = page.locator(".tm-page-container .ant-page-header-heading-sub-title");
-    await expect(title).toHaveText("规格绑定");
+    await expect(title).toHaveText("\u91c7\u96c6\u6d4f\u89c8\u5668\u767b\u5f55\u72b6\u6001");
     await expect(description).toBeVisible();
     const metrics = await title.evaluate((element) => ({
       clientWidth: element.clientWidth,
