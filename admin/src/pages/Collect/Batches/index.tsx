@@ -665,7 +665,7 @@ export default function CollectBatchesPage() {
             {profileSource ? (
               <Space>
                 <Switch
-                  aria-label={"使用已登录的采集浏览器（可选）"}
+                  aria-label={tr("使用已登录的采集浏览器（可选）")}
                   checked={useBrowserProfile}
                   onChange={setUseBrowserProfile}
                 />
