@@ -54,7 +54,6 @@ type Service struct {
 	Source1688BatchConcurrency int
 	Source1688BatchDelayMinMs  int
 	Source1688BatchDelayMaxMs  int
-	BatchRetryOnBlocked        bool
 	BatchRetryOnTimeout        bool
 	Source1688BatchMaxRetries  int
 
@@ -387,31 +386,16 @@ func (s *Service) RunCollectJob(parent context.Context, taskID uuid.UUID, worker
 
 	var collectorOpts map[string]any
 	if isPinduoduoCollectSource(task.Source) {
-		useProfile := isPifaPinduoduoURL(task.SourceURL)
-		if len(task.RequestOptions) > 0 {
-			var snap struct {
-				ProfileKey        string `json:"profileKey,omitempty"`
-				UseBrowserProfile bool   `json:"useBrowserProfile"`
-			}
-			if err := json.Unmarshal(task.RequestOptions, &snap); err == nil {
-				if snap.UseBrowserProfile {
-					useProfile = true
-				}
-			}
-		}
+		useProfile := resolveUseBrowserProfile(task.RequestOptions, isPifaPinduoduoURL(task.SourceURL))
 		collectorOpts = mergeJSONIntoCollectorOpts(collectorOpts, s.buildPinduoduoRequestOptions(ctx, task.SourceURL, useProfile))
 	}
 	if isTaobaoTmallCollectSource(task.Source) {
-		useProfile := true
-		if len(task.RequestOptions) > 0 {
-			var snap struct {
-				UseBrowserProfile bool `json:"useBrowserProfile"`
-			}
-			if err := json.Unmarshal(task.RequestOptions, &snap); err == nil && snap.UseBrowserProfile {
-				useProfile = true
-			}
-		}
+		useProfile := resolveUseBrowserProfile(task.RequestOptions, true)
 		collectorOpts = mergeJSONIntoCollectorOpts(collectorOpts, s.buildTaobaoTmallRequestOptions(ctx, task.SourceURL, useProfile))
+	}
+	if is1688CollectSource(task.Source) {
+		useProfile := resolveUseBrowserProfile(task.RequestOptions, true)
+		collectorOpts = mergeJSONIntoCollectorOpts(collectorOpts, build1688RequestOptions(useProfile))
 	}
 	if strings.EqualFold(strings.TrimSpace(task.Source), "custom") {
 		var snap struct {
@@ -655,7 +639,7 @@ func (s *Service) CreateTaskAsync(c *gin.Context, body CreateTaskBody, adminID *
 		if err != nil {
 			return zero, fmt.Errorf("tenant collect policy unavailable: %w", err)
 		}
-		if err := tenantconfig.CheckCollectSource(policy, source); err != nil {
+		if err := checkCollectSourcePolicy(policy, source); err != nil {
 			return zero, err
 		}
 	}
@@ -671,6 +655,16 @@ func (s *Service) CreateTaskAsync(c *gin.Context, body CreateTaskBody, adminID *
 	}
 	if isTaobaoTmallCollectSource(source) {
 		if err := validateTaobaoTmallCollectURL(url); err != nil {
+			return zero, err
+		}
+	}
+	if isPinduoduoCollectSource(source) {
+		if err := validatePinduoduoCollectURL(url); err != nil {
+			return zero, err
+		}
+	}
+	if is1688CollectSource(source) {
+		if err := validate1688CollectURL(url); err != nil {
 			return zero, err
 		}
 	}
@@ -711,7 +705,9 @@ func (s *Service) CreateTaskAsync(c *gin.Context, body CreateTaskBody, adminID *
 	} else if isPinduoduoCollectSource(source) {
 		reqOpts = s.buildPinduoduoRequestOptions(c.Request.Context(), url, body.UseBrowserProfile)
 	} else if isTaobaoTmallCollectSource(source) {
-		reqOpts = s.buildTaobaoTmallRequestOptions(c.Request.Context(), url, true)
+		reqOpts = s.buildTaobaoTmallRequestOptions(c.Request.Context(), url, body.UseBrowserProfile)
+	} else if is1688CollectSource(source) {
+		reqOpts = build1688RequestOptions(body.UseBrowserProfile)
 	}
 
 	maxRetries := s.defaultMaxRetriesForNewTask()

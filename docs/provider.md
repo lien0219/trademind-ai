@@ -120,12 +120,12 @@ This repository-side implementation is not activated. `currentAllowedLevel=L0`, 
 
 ### 当前注册来源
 
-- **1688（available 元数据）**：仅 `detail.1688.com/offer/*.html`；声明标题、主图、详情图、属性与 SKU。适配器使用持久化浏览器上下文；公开匿名页面能否提供目标字段需按商品实测。
-- **拼多多批发（available 元数据）**：仅 `pifa.pinduoduo.com/goods/detail` 商品详情；声明标题、价格、主图、详情图、属性与 SKU。普通 `mobile.yangkeduo.com/goods.html` 消费商品页当前未实现采集；匿名临时上下文和可选持久化登录 Profile 不代表免登录保证。
+- **1688（available 元数据）**：仅支持 `detail.1688.com/offer/<商品数字ID>.html`；声明标题、主图、详情图、属性与 SKU。新建任务默认匿名访问，登录态需显式选择；匿名字段覆盖仍待受控样本验收。
+- **拼多多批发（available 元数据）**：仅支持 `pifa.pinduoduo.com/goods/detail/?gid=<正整数>` 或 `goods_id=<正整数>`；不支持普通移动端消费商品页。新建任务默认匿名，登录态需显式选择；登录与验证失败不自动重试。
 - **淘宝 / 天猫（available 元数据）**：支持目录列出的淘宝 / 天猫商品详情 URL；声明标题、价格、主图、详情图、属性与 SKU。默认匿名临时上下文，可选择专用持久化 Profile；部分字段可能要求登录或人工完成验证。
-- **AliExpress（beta 元数据）**：支持目录列出的商品详情 URL，单条采集；SKU 与详情图可能不完整，受平台验证或访问限制时返回受限结果。
-- **自定义链接（beta 元数据）**：依赖用户维护的页面规则抽取标题、价格、图片和参数；批量、SKU、库存与动态价格不保证完整。
-- **SHEIN / Temu（planned）**：当前仅是 Provider 占位入口，无采集实现、能力字段或批量支持；需分别评估后再实施。
+- **AliExpress（beta 元数据）**：仅单条采集，不声称商品主价格能力；SKU、属性或详情图缺失时记录 partial 警告，登录、验证和访问拒绝失败关闭。
+- **自定义链接（beta 元数据）**：依赖用户维护的页面规则；批量、SKU、库存和动态价格取决于站点及规则。登录/验证检查不可关闭，质量提示只反映实际提取字段。
+- **SHEIN / Temu（planned）**：公开结构化数据解析候选代码已实现，但 Provider 仍禁用；须对 SHEIN、Temu 分别完成隔离预生产匿名访问与字段覆盖验收后再开放，不支持登录态或批量。
 
 `available` / `beta` / `planned` 和能力标签是目录元数据，不等于已验证成功率、字段准确率或生产 SLA。现有 deterministic parser fixtures 用于防止解析回归，不是实时平台快照，也不能替代受控 URL 与可见商品页的人工核对。真实商品页面样本必须在隔离预生产环境逐来源验收：明确 URL/字段范围，匿名与 Profile 分开验证，检查过期登录/验证页/部分结果/失败恢复，并以同一版本 CI 和人工验收签收。采集会在 TradeMind 内创建任务及 raw 结果，因此生产环境只执行经批准的服务健康/就绪检查，不用于创建商品采集任务或采集样本。
 
@@ -147,3 +147,9 @@ This repository-side implementation is not activated. `currentAllowedLevel=L0`, 
 6. 必要时同步更新 README、本文档和相关设置页面。
 
 新增 Provider 前请复制或参考 [provider-template.md](provider-template.md)，并按 [module-map.md](module-map.md) 检查 settings、环境变量、API、前端页面、任务队列和文档联动。
+
+### 匿名优先与登录态选择
+
+1688、拼多多批发、淘宝/天猫的单条与批次任务默认使用干净的匿名浏览器上下文。只有用户显式设置 `useBrowserProfile: true`，才会使用该来源独立的持久化浏览器 Profile。匿名访问遇到登录或验证拦截时直接返回状态，不会自动切换到已保存登录态。旧的持久化任务若未保存该标志，仍保留旧的 Profile 选择规则以兼容历史数据。
+
+所有采集器的登录、验证与访问拦截检查均为强制安全边界，不可通过配置关闭；登录、验证码、风控或访问拒绝类失败不会自动重试，需人工处理后再发起新任务。旧的访问检查开关与拦截重试设置不再影响执行。

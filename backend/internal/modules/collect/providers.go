@@ -3,7 +3,11 @@ package collect
 import (
 	"context"
 	"errors"
+	"net/url"
 	"strings"
+
+	"github.com/trademind-ai/trademind/backend/internal/modules/tenantconfig"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/httppublic"
 )
 
 // CollectProviderDTO is one row from Collector GET /v1/providers (and admin GET /api/v1/collect/providers).
@@ -46,6 +50,7 @@ func defaultCollectProvidersFallback() []CollectProviderDTO {
 			BatchSupported: true,
 			URLPatterns: []string{
 				"https://pifa.pinduoduo.com/goods/detail/?gid=*",
+				"https://pifa.pinduoduo.com/goods/detail/?goods_id=*",
 			},
 			Features: []string{"title", "price", "mainImages", "descriptionImages", "attributes", "skus"},
 			Notes:    "批量采集默认限速，建议先少量测试。",
@@ -61,6 +66,7 @@ func defaultCollectProvidersFallback() []CollectProviderDTO {
 				"https://detail.tmall.com/item.htm?id=*",
 				"https://detail.tmall.hk/item.htm?id=*",
 				"https://world.taobao.com/item/*.htm",
+				"https://world.taobao.com/item/*.html",
 				"https://chaoshi.tmall.com/item.htm?id=*",
 				"https://ju.taobao.com/item.htm?id=*",
 			},
@@ -74,8 +80,10 @@ func defaultCollectProvidersFallback() []CollectProviderDTO {
 			Status:         "beta",
 			BatchSupported: false,
 			URLPatterns: []string{
-				"https://www.aliexpress.com/item/*.html",
+				"https://aliexpress.com/item/*.html",
+				"https://aliexpress.com/item/*.htm",
 				"https://*.aliexpress.com/item/*.html",
+				"https://*.aliexpress.com/item/*.htm",
 			},
 			Features: []string{"title", "mainImages", "descriptionImages", "attributes", "skus"},
 			Notes:    "部分页面受风控影响，SKU/详情图抽取可能不完整；批量采集暂不开放。",
@@ -83,12 +91,12 @@ func defaultCollectProvidersFallback() []CollectProviderDTO {
 		{
 			Source:         "shein_temu",
 			Name:           "SHEIN/Temu采集器",
-			Description:    "采集 SHEIN、Temu 等平台商品详情（规划中）。",
+			Description:    "公开结构化数据解析候选，待分别完成平台预生产验收。",
 			Status:         "planned",
 			BatchSupported: false,
-			URLPatterns:    []string{"https://www.shein.com/...", "https://www.temu.com/..."},
+			URLPatterns:    []string{},
 			Features:       []string{},
-			Notes:          "",
+			Notes:          "当前不接受采集任务，需逐平台完成隔离预生产验收后再启用。",
 		},
 		{
 			Source:         "custom",
@@ -103,8 +111,33 @@ func defaultCollectProvidersFallback() []CollectProviderDTO {
 	}
 }
 
-func findCollectProvider(list []CollectProviderDTO, source string) *CollectProviderDTO {
+func canonicalCollectProviderSource(source string) string {
 	key := strings.ToLower(strings.TrimSpace(source))
+	switch key {
+	case "pdd":
+		return "pinduoduo"
+	case "taobao":
+		return "taobao_tmall"
+	default:
+		return key
+	}
+}
+
+func checkCollectSourcePolicy(cfg tenantconfig.Collect, source string) error {
+	if err := tenantconfig.CheckCollectSource(cfg, source); err == nil {
+		return nil
+	} else if canonical := canonicalCollectProviderSource(source); canonical != source {
+		if canonicalErr := tenantconfig.CheckCollectSource(cfg, canonical); canonicalErr == nil {
+			return nil
+		}
+		return err
+	} else {
+		return err
+	}
+}
+
+func findCollectProvider(list []CollectProviderDTO, source string) *CollectProviderDTO {
+	key := canonicalCollectProviderSource(source)
 	if key == "" {
 		return nil
 	}
@@ -158,8 +191,11 @@ func (s *Service) ValidateSourceForCollect(ctx context.Context, source string, r
 	return nil
 }
 
-func looksLikeCollectURL(u string) bool {
-	s := strings.TrimSpace(u)
-	ls := strings.ToLower(s)
-	return strings.HasPrefix(ls, "http://") || strings.HasPrefix(ls, "https://")
+func looksLikeCollectURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u == nil || u.User != nil || u.Hostname() == "" {
+		return false
+	}
+	scheme := strings.ToLower(strings.TrimSpace(u.Scheme))
+	return (scheme == "http" || scheme == "https") && httppublic.IsPublicHTTPURL(raw)
 }

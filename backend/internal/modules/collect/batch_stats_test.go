@@ -19,3 +19,12 @@ func TestCollectFailureHintPinduoduoUsesSupportedWholesaleScope(t *testing.T) {
 		t.Fatalf("login recovery must not recommend an unsupported consumer page, got %q", login)
 	}
 }
+
+func TestAccessChallengeFailuresAreNeverAutomaticallyRetried(t *testing.T) {
+	codes := []string{"PAGE_BLOCKED_OR_VERIFY_REQUIRED", "PAGE_BLOCKED", "VERIFY_REQUIRED", "CAPTCHA", "LOGIN_REQUIRED"}
+	for _, code := range codes {
+		if isCollectorCodeRetryable(code, true, BatchSourcePolicy{}) {
+			t.Errorf("access failure %q must not be retried automatically", code)
+		}
+	}
+}

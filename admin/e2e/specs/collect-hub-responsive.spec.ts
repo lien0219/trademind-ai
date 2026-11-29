@@ -34,6 +34,16 @@ async function routeLongCollectContent(page: Page) {
         body: JSON.stringify(
           ok([
             {
+              source: '1688',
+              name: '\u0031\u0036\u0038\u0038\u91c7\u96c6\u5668',
+              description: '1688 product collection',
+              status: 'available',
+              batchSupported: true,
+              urlPatterns: ['https://detail.1688.com/offer/*.html'],
+              features: ['title', 'mainImages'],
+              notes: '',
+            },
+            {
               source: 'pinduoduo',
               name: '拼多多采集器',
               description: '采集拼多多批发商品详情。',
@@ -207,7 +217,14 @@ test.describe('@smoke @collect-pinduoduo-url-boundary', () => {
         operation: 'pinduoduo-login-check',
         method: 'POST',
         path: /^\/api\/collector\/providers\/pinduoduo\/check-login$/,
-        response: ok({}),
+        response: ok({
+          provider: 'pinduoduo',
+          status: 'ok',
+          loggedIn: true,
+          needVerification: false,
+          message: 'signed in',
+          lastCheckedAt: '2026-11-29T00:00:00Z',
+        }),
       });
       await admin.goto('/collect/hub');
 
@@ -215,6 +232,7 @@ test.describe('@smoke @collect-pinduoduo-url-boundary', () => {
       await providerCard.getByRole('button', { name: '开始采集' }).click();
       const modal = page.getByRole('dialog', { name: '拼多多采集' });
       const modalUrl = modal.getByLabel('商品链接');
+      await expect(modal.getByRole('switch', { name: "使用已登录的采集浏览器（可选）" })).not.toBeChecked();
       await modalUrl.fill('https://mobile.yangkeduo.com/goods.html?goods_id=123');
       await expect(modal.getByRole('button', { name: '开始采集' })).toBeDisabled();
       await expect(modal.getByText(/当前版本暂不支持该页面/)).toBeVisible();
@@ -222,14 +240,55 @@ test.describe('@smoke @collect-pinduoduo-url-boundary', () => {
       await modalUrl.fill('https://pifa.pinduoduo.com/goods/detail/?gid=123');
       await expect(modal.getByRole('button', { name: '开始采集' })).toBeEnabled();
 
+      await admin.goto('/collect/tasks?source=1688');
+      const offerTaskUrl = page.getByLabel('\u94fe\u63a5');
+      await expect(offerTaskUrl).toBeVisible();
+      await offerTaskUrl.fill('https://detail.1688.com/offer/not-an-id.html');
+      await expect(page.getByRole('button', { name: '\u63d0\u4ea4' })).toBeDisabled();
+      await offerTaskUrl.fill('https://detail.1688.com/offer/1048021652334.html');
+      await expect(page.getByRole('button', { name: '\u63d0\u4ea4' })).toBeEnabled();
+
       await admin.goto('/collect/tasks?source=pinduoduo');
       const taskUrl = page.getByLabel('链接');
+      await expect(page.getByRole('switch', { name: "使用已登录的采集浏览器（可选）" })).not.toBeChecked();
       await expect(taskUrl).toHaveAttribute('placeholder', /pifa\.pinduoduo\.com\/goods\/detail/);
       await taskUrl.fill('https://mobile.yangkeduo.com/goods.html?goods_id=123');
       await expect(page.getByRole('button', { name: '提交' })).toBeDisabled();
       await taskUrl.fill('https://pifa.pinduoduo.com/goods/detail/?gid=123');
       await expect(page.getByRole('button', { name: '提交' })).toBeEnabled();
       await expectNoRootOverflow(page);
+      await admin.goto('/collect/batches?source=pinduoduo');
+      await expect(page.getByRole('switch', { name: "使用已登录的采集浏览器（可选）" })).not.toBeChecked();
+      const batchPayloads: unknown[] = [];
+      admin.writeGuard.allow({
+        operation: 'create-pinduoduo-batch',
+        method: 'POST',
+        path: /^\/api\/v1\/collect\/batches$/,
+        response: async (record) => {
+          batchPayloads.push(record.postDataJSON);
+          return ok({ batch: { id: 'e2e-pinduoduo-batch' }, taskCount: 1 });
+        },
+      });
+      const batchUrls = page.locator('textarea').first();
+      await batchUrls.fill('https://pifa.pinduoduo.com/goods/detail/?gid=123');
+      await page.locator('button[type="submit"]').click();
+      await admin.writeGuard.expectRequestCount('create-pinduoduo-batch', 1);
+      expect(batchPayloads[0]).toMatchObject({
+        source: 'pinduoduo',
+        urls: ['https://pifa.pinduoduo.com/goods/detail/?gid=123'],
+        useBrowserProfile: false,
+      });
+
+      await page.getByRole('switch', { name: "使用已登录的采集浏览器（可选）" }).check();
+      await batchUrls.fill('https://pifa.pinduoduo.com/goods/detail/?gid=123');
+      await page.locator('button[type="submit"]').click();
+      await admin.writeGuard.expectRequestCount('create-pinduoduo-batch', 2);
+      await admin.writeGuard.expectRequestCount('pinduoduo-login-check', 1);
+      expect(batchPayloads[1]).toMatchObject({
+        source: 'pinduoduo',
+        urls: ['https://pifa.pinduoduo.com/goods/detail/?gid=123'],
+        useBrowserProfile: true,
+      });
       await admin.writeGuard.expectRequestCount('unexpected', 0);
     });
   }

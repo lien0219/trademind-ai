@@ -78,31 +78,3 @@ export const sourceTaobaoProvider: CollectorProvider = {
 };
 
 /** SHEIN / Temu 合并入口 */
-export const sourceSheinTemuProvider: CollectorProvider = {
-  sourceId: 'shein_temu',
-  meta: {
-    name: 'SHEIN/Temu采集器',
-    description: '采集 SHEIN、Temu 等平台商品详情（规划中）。',
-    status: 'planned',
-    batchSupported: false,
-    urlPatterns: ['https://www.shein.com/...', 'https://www.temu.com/...'],
-    features: [],
-    notes: '',
-  },
-  canHandle(url: string): boolean {
-    if (!isHttpUrl(url)) return false;
-    try {
-      const h = new URL(url).hostname.toLowerCase();
-      return (
-        h.includes('shein') ||
-        h.includes('temu') ||
-        h.endsWith('.shein.com') ||
-        h.endsWith('.temu.com')
-      );
-    } catch {
-      return false;
-    }
-  },
-  collect: notImplemented('SHEIN/Temu采集器暂未实现'),
-};
-

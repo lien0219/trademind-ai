@@ -96,8 +96,7 @@ func batchRetryDelaySeconds(retryCount, baseSec, capSec int, code string, boost 
 		return delay
 	}
 	switch strings.ToUpper(strings.TrimSpace(code)) {
-	case "PAGE_BLOCKED_OR_VERIFY_REQUIRED", "PAGE_BLOCKED", "VERIFY_REQUIRED", "CAPTCHA",
-		"TIMEOUT", "PAGE_TIMEOUT", "PAGE_LOAD_TIMEOUT", "NAVIGATION_FAILED":
+	case "TIMEOUT", "PAGE_TIMEOUT", "PAGE_LOAD_TIMEOUT", "NAVIGATION_FAILED":
 		delay = collectRetryDelaySeconds(retryCount, baseSec*2, capSec)
 	}
 	return delay

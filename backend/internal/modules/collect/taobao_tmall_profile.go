@@ -16,9 +16,8 @@ func isTaobaoTmallCollectSource(source string) bool {
 }
 
 func (s *Service) buildTaobaoTmallRequestOptions(ctx context.Context, _sourceURL string, useBrowserProfile bool) []byte {
-	opts := map[string]any{}
+	opts := map[string]any{"useBrowserProfile": useBrowserProfile}
 	if useBrowserProfile {
-		opts["useBrowserProfile"] = true
 		opts["profileKey"] = TaobaoTmallProfileKey
 	}
 	if s != nil && s.Settings != nil {
@@ -32,11 +31,6 @@ func (s *Service) buildTaobaoTmallRequestOptions(ctx context.Context, _sourceURL
 				if n, err := strconv.Atoi(v); err == nil && n > 0 {
 					opts["gotoTimeoutMs"] = n
 				}
-			}
-			if v, ok := settingsBool(m, "collect_taobao_tmall_access_check_enabled"); ok {
-				opts["accessCheckEnabled"] = v
-			} else {
-				opts["accessCheckEnabled"] = true
 			}
 			if v, ok := settingsBool(m, "collect_taobao_tmall_scroll_wait_enabled"); ok {
 				opts["scrollWaitEnabled"] = v
@@ -63,9 +57,6 @@ func (s *Service) buildTaobaoTmallRequestOptions(ctx context.Context, _sourceURL
 				opts["skuClickMaxCount"] = 24
 			}
 		}
-	}
-	if len(opts) == 0 {
-		return nil
 	}
 	blob, _ := json.Marshal(opts)
 	return blob

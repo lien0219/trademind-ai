@@ -664,8 +664,7 @@ export function assembleAeProduct(inputUrl: string, payloadUnclean: AeBrowserPay
   const curSet = new Set<string>();
   if (payloadClean.meta.priceCurrency) curSet.add(payloadClean.meta.priceCurrency);
   for (const r of jsonRoots) walkCollectCurrency(r, 0, curSet);
-  let currency = [...curSet].find((x) => /^[A-Z]{3}$/.test(x)) ?? [...curSet][0];
-  if (!currency) currency = 'USD';
+  const currency = [...curSet].find((x) => /^[A-Z]{3}$/.test(x)) ?? [...curSet][0] ?? '';
 
   /** 图 */
   const fromJsonImg = new Set<string>();

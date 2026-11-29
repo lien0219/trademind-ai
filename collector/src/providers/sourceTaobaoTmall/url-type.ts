@@ -22,12 +22,25 @@ export function isTaobaoEcosystemHost(hostname: string): boolean {
 
 export type TaobaoTmallUrlType = 'product_detail' | 'unsupported_taobao' | 'invalid';
 
+function hasPositiveNumericItemId(value: string | null | undefined): boolean {
+  return Boolean(value && /^\d+$/.test(value) && /[1-9]/.test(value));
+}
+
+function isProductDetailPath(url: URL, host: string): boolean {
+  if (host === 'world.taobao.com') {
+    const match = url.pathname.match(/^\/item\/(\d+)\.html?$/i);
+    return hasPositiveNumericItemId(match?.[1]);
+  }
+  return /^\/item\.htm$/i.test(url.pathname) && hasPositiveNumericItemId(url.searchParams.get('id'));
+}
+
 export function classifyTaobaoTmallUrl(urlStr: string): TaobaoTmallUrlType {
   try {
     const u = new URL(urlStr.trim());
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'invalid';
+    if (u.username || u.password) return 'invalid';
     const host = normalizeHost(u.hostname);
-    if (SUPPORTED_PRODUCT_HOSTS.has(host)) return 'product_detail';
+    if (SUPPORTED_PRODUCT_HOSTS.has(host) && isProductDetailPath(u, host)) return 'product_detail';
     if (isTaobaoEcosystemHost(host)) return 'unsupported_taobao';
     return 'invalid';
   } catch {

@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+﻿import type { Page } from 'playwright';
 import type { BrowserManager } from '../../browser/manager.js';
 import { PINDUODUO_PROFILE_KEY } from './profile.js';
 import type { CollectInput, CollectorProvider } from '../collector-provider.js';
@@ -22,14 +22,6 @@ function resolveGotoTimeoutMs(options?: Record<string, unknown>): number {
   const n = typeof raw === 'number' ? raw : Number(raw);
   if (Number.isFinite(n) && n > 0) return Math.min(n, 300_000);
   return getDefaultNavigationTimeoutMs();
-}
-
-function accessCheckEnabled(options?: Record<string, unknown>): boolean {
-  if (options?.accessCheckEnabled === false) return false;
-  if (options?.accessCheckEnabled === '0' || options?.accessCheckEnabled === 'false') {
-    return false;
-  }
-  return true;
 }
 
 function rejectUrlTypeBeforeNav(urlType: PinduoduoUrlType): void {
@@ -60,6 +52,7 @@ class PinduoduoCollectorProvider implements CollectorProvider {
     batchSupported: true,
     urlPatterns: [
       'https://pifa.pinduoduo.com/goods/detail/?gid=*',
+      'https://pifa.pinduoduo.com/goods/detail/?goods_id=*',
     ],
     features: [
       'title',
@@ -92,15 +85,26 @@ class PinduoduoCollectorProvider implements CollectorProvider {
       input.options?.useBrowserProfile === true &&
       profileKey === PINDUODUO_PROFILE_KEY;
     const gotoTimeout = resolveGotoTimeoutMs(input.options);
-    const runAccessCheck = accessCheckEnabled(input.options);
 
     const run = async (page: Page) => {
+      let response;
       try {
-        await page.goto(navUrl, { waitUntil: 'domcontentloaded', timeout: gotoTimeout });
+        response = await page.goto(navUrl, { waitUntil: 'domcontentloaded', timeout: gotoTimeout });
       } catch (e) {
         const err = e instanceof Error ? e.message : String(e);
         if (/timeout/i.test(err)) throw new Error(`TIMEOUT:navigation_${err}`);
         throw new Error(`NAVIGATION_FAILED:${err}`);
+      }
+
+      const status = response?.status();
+      if (status === 404 || status === 410) {
+        throw new Error('PRODUCT_NOT_FOUND:pinduoduo_product_page_unavailable');
+      }
+      if (status === 401 || status === 403 || status === 429) {
+        throw new Error('ACCESS_DENIED:pinduoduo_product_page_restricted');
+      }
+      if (status && status >= 400) {
+        throw new Error(`NAVIGATION_FAILED:upstream_http_${status}`);
       }
 
       await page.waitForLoadState('networkidle', { timeout: Math.min(gotoTimeout, 12_000) }).catch(() => undefined);
@@ -119,13 +123,12 @@ class PinduoduoCollectorProvider implements CollectorProvider {
       if (postNavType === 'goods_detail') {
         throw new Error('UNSUPPORTED_PINDUODUO_URL:goods_detail');
       }
-
-      if (runAccessCheck) {
-        const access = await detectPinduoduoAccessStatus(page, sourceUrl);
-        if (access.status !== 'public') {
-          if (access.errorCode) throwAccessError(access, sourceUrl);
-        }
+      if (postNavType !== 'wholesale_detail' || !validatePinduoduoUrl(page.url())) {
+        throw new Error('UNSUPPORTED_PINDUODUO_URL:redirected_off_wholesale_detail');
       }
+
+      const access = await detectPinduoduoAccessStatus(page, sourceUrl);
+      if (access.status !== 'public') throwAccessError(access, sourceUrl);
 
       const assembled = await extractAndAssemblePinduoduo(page, sourceUrl, urlType);
       const title = assembled.title.trim();

@@ -16,6 +16,7 @@ export const sharedCopyTranslations: Record<string, [string, string, string, str
   '配置不完整': ['Configuration incomplete', '設定が不完全です', '設定不完整', '설정 불완전', 'การตั้งค่าไม่ครบถ้วน'],
   '{value0}：{value1}': ['{value0}: {value1}', '{value0}：{value1}', '{value0}：{value1}', '{value0}: {value1}', '{value0}: {value1}'],
   'Beta': ['Beta', 'ベータ', 'Beta', '베타', 'เบตา'],
+  '已实现': ['Implemented', '実装済み', '已實作', '구현됨', 'พัฒนาแล้ว'],
   '开发者门户': ['Developer portals', '開発者ポータル', '開發者入口網站', '개발자 포털', 'พอร์ทัลนักพัฒนา'],
   '草稿': ['Draft', '下書き', '草稿', '초안', 'ฉบับร่าง'],
   'AI 处理中': ['AI processing', 'AI処理中', 'AI 處理中', 'AI 처리 중', 'AI กำลังประมวลผล'],

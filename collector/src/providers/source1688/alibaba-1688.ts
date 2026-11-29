@@ -5,24 +5,24 @@ import type { CollectInput, CollectorProvider } from '../collector-provider.js';
 import type { CollectFeature } from '../../types/provider-meta.js';
 import type { NormalizedProduct } from '../../types/product.js';
 import { getDefaultNavigationTimeoutMs } from '../../config/env.js';
+import { assert1688PageCollectible, is1688ChallengeUrl, is1688CollectHost } from './access-guard.js';
 
 import { log1688CollectDebug, save1688FailureSnapshot } from './debug-snapshot.js';
 import { assembleParsedProduct, extractBrowserPayload } from './parser.js';
 import { prepare1688OfferPage } from './page-prep.js';
 import type { Parse1688Result } from './types.js';
 
-function is1688Host(hostname: string): boolean {
-  return hostname === '1688.com' || hostname.endsWith('.1688.com');
-}
-
-function isLikelyOfferPath(urlStr: string): boolean {
+export function isLikelyOfferPath(urlStr: string): boolean {
   try {
-    const u = new URL(urlStr);
-    if (!is1688Host(u.hostname)) return false;
+    const url = new URL(urlStr);
+    const host = url.hostname.toLowerCase().replace(/\.$/, '');
+    const match = url.pathname.match(/^\/offer\/(\d+)\.html$/i);
     return (
-      /\/offer\/?/i.test(u.pathname) ||
-      /offerId=/i.test(u.search) ||
-      /offer(?:id)?\.html$/i.test(u.pathname)
+      (url.protocol === 'http:' || url.protocol === 'https:') &&
+      !url.username &&
+      !url.password &&
+      host === 'detail.1688.com' &&
+      Boolean(match?.[1] && /[1-9]/.test(match[1]))
     );
   } catch {
     return false;
@@ -75,21 +75,6 @@ function fieldMissingSummary(assembled: Parse1688Result): Record<string, boolean
   };
 }
 
-function isCaptchaRedirectUrl(href: string): boolean {
-  try {
-    const u = new URL(href);
-    const blob = `${u.hostname}${u.pathname}${u.search}`.toLowerCase();
-    if (/punish|x5secdata|captcha|_____tmd_____|sec\.1688\.com\/.*(?:verify|captcha)/i.test(blob)) {
-      return true;
-    }
-    if (/passport\.1688\.com|login\.1688\.com/i.test(u.hostname) && !isLikelyOfferPath(href)) {
-      return true;
-    }
-  } catch {
-    return false;
-  }
-  return false;
-}
 
 async function isStrictCaptchaSurface(page: Page): Promise<boolean> {
   try {
@@ -116,16 +101,24 @@ function throwBlocked(reason: string): never {
   throw new Error(`PAGE_BLOCKED_OR_VERIFY_REQUIRED:${reason}`);
 }
 
-async function gotoOfferPage(page: Page, navUrl: string, fallbackUrl: string, timeout: number): Promise<void> {
+async function gotoOfferPage(page: Page, navUrl: string, fallbackUrl: string, timeout: number): Promise<number | undefined> {
   try {
-    await page.goto(navUrl, { waitUntil: 'domcontentloaded', timeout });
+    const response = await page.goto(navUrl, { waitUntil: 'domcontentloaded', timeout });
+    return response?.status();
   } catch (firstErr) {
     if (navUrl === fallbackUrl) {
       const err = firstErr instanceof Error ? firstErr.message : String(firstErr);
       if (/timeout/i.test(err)) throw new Error(`TIMEOUT:navigation_${err}`);
       throw new Error(`NAVIGATION_FAILED:${err}`);
     }
-    await page.goto(fallbackUrl, { waitUntil: 'domcontentloaded', timeout });
+    try {
+      const response = await page.goto(fallbackUrl, { waitUntil: 'domcontentloaded', timeout });
+      return response?.status();
+    } catch (fallbackErr) {
+      const err = fallbackErr instanceof Error ? fallbackErr.message : String(fallbackErr);
+      if (/timeout/i.test(err)) throw new Error(`TIMEOUT:navigation_${err}`);
+      throw new Error(`NAVIGATION_FAILED:${err}`);
+    }
   }
 }
 
@@ -201,7 +194,7 @@ class Alibaba1688Provider implements CollectorProvider {
     try {
       const u = new URL(url);
       if (u.protocol !== 'http:' && u.protocol !== 'https:') return false;
-      return is1688Host(u.hostname) && isLikelyOfferPath(url);
+      return is1688CollectHost(u.hostname) && isLikelyOfferPath(url);
     } catch {
       return false;
     }
@@ -213,16 +206,25 @@ class Alibaba1688Provider implements CollectorProvider {
     }
 
     const batchMode = input.options?.batchMode === true;
+    const useBrowserProfile = input.options?.useBrowserProfile === true;
     const sourceUrl = input.url.trim();
     const navUrl = normalizeOfferNavUrl(sourceUrl);
 
-    return with1688BatchGate(batchMode, () =>
-      browser.with1688Page(async (page) => {
+    const run = async (page: Page) => {
         const gotoTimeout = getDefaultNavigationTimeoutMs();
         let loginOrVerifyHit = false;
 
         try {
-          await gotoOfferPage(page, navUrl, sourceUrl, gotoTimeout);
+          const httpStatus = await gotoOfferPage(page, navUrl, sourceUrl, gotoTimeout);
+          if (httpStatus === 404 || httpStatus === 410) {
+            throw new Error('PRODUCT_NOT_FOUND:1688_offer_page_unavailable');
+          }
+          if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) {
+            throw new Error('ACCESS_DENIED:1688_offer_page_restricted');
+          }
+          if (httpStatus && httpStatus >= 400) {
+            throw new Error(`NAVIGATION_FAILED:upstream_http_${httpStatus}`);
+          }
         } catch (e) {
           if (e instanceof Error && /^(TIMEOUT|NAVIGATION_FAILED):/.test(e.message)) {
             throw e;
@@ -236,14 +238,15 @@ class Alibaba1688Provider implements CollectorProvider {
         await prepare1688OfferPage(page, batchMode);
 
         const finalHref = page.url();
-        if (isCaptchaRedirectUrl(finalHref)) {
+        if (is1688ChallengeUrl(finalHref)) {
           loginOrVerifyHit = true;
           throwBlocked('verification_or_login_page_detected');
         }
+        await assert1688PageCollectible(page);
 
         let hostOk = false;
         try {
-          hostOk = is1688Host(new URL(finalHref).hostname);
+          hostOk = is1688CollectHost(new URL(finalHref).hostname);
         } catch {
           hostOk = false;
         }
@@ -252,6 +255,7 @@ class Alibaba1688Provider implements CollectorProvider {
         }
 
         const onOfferPath = isLikelyOfferPath(finalHref);
+        if (!onOfferPath) throw new Error('INVALID_URL:redirected_off_1688_offer_detail');
         let assembled = await extractAssembled(page, sourceUrl);
 
         if (assembled.mainImages.length === 0) {
@@ -264,13 +268,7 @@ class Alibaba1688Provider implements CollectorProvider {
           loginOrVerifyHit ||
           isBlockedPage(assembled) ||
           (await isStrictCaptchaSurface(page)) ||
-          isCaptchaRedirectUrl(finalHref);
-
-        if (!onOfferPath && (isBlockedPage(assembled) || isHardEmptyCollected(assembled))) {
-          if (loginOrVerifyHit) {
-            throwBlocked('verification_or_login_page_detected');
-          }
-        }
+          is1688ChallengeUrl(finalHref);
 
         if (isBlockedPage(assembled) && isHardEmptyCollected(assembled)) {
           throwBlocked('verification_challenge_or_offer_unreadable');
@@ -342,7 +340,16 @@ class Alibaba1688Provider implements CollectorProvider {
             extractDebug: assembled.extractDebug,
           },
         };
-      }),
+    };
+
+    return with1688BatchGate(batchMode, () =>
+      useBrowserProfile
+        ? browser.with1688Page(run)
+        : browser.withUnprofiledPage(run, {
+            locale: 'zh-CN',
+            viewport: { width: 1280, height: 800 },
+            timeoutMs: getDefaultNavigationTimeoutMs(),
+          }),
     );
   }
 }

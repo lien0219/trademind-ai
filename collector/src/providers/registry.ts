@@ -1,7 +1,7 @@
 import type { CollectorProvider } from './collector-provider.js';
 import { aliExpressCollectorProvider } from './sourceAliExpress/index.js';
 import { alibaba1688Provider } from './source1688/alibaba-1688.js';
-import { sourceSheinTemuProvider } from './stub/placeholders.js';
+import { sourceSheinTemuProvider } from './sourceSheinTemu/index.js';
 import type { CollectProviderPublic } from '../types/provider-meta.js';
 import { sourceCustomCollectorProvider } from './sourceCustom/index.js';
 import { pinduoduoCollectorProvider } from './sourcePinduoduo/index.js';

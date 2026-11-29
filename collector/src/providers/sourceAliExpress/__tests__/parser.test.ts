@@ -64,6 +64,15 @@ describe('AliExpress parser regressions', () => {
     expect(product.skus.map((sku) => sku.stock)).toEqual([10, 8]);
   });
 
+  it('does not invent a default currency when the public page has no currency evidence', () => {
+    const product = assembleAeProduct(
+      'https://www.aliexpress.com/item/100500123.html',
+      makePayload({ meta: {} }),
+    );
+
+    expect(product.currency).toBe('');
+  });
+
   it('preserves the blocked signal when a challenge page has no product title', () => {
     const product = assembleAeProduct(
       'https://www.aliexpress.com/item/100500123.html',

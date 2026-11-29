@@ -50,6 +50,13 @@ Synthetic or sanitized parser fixtures do not satisfy the controlled live-sample
 - Validate Pinduoduo wholesale anonymous and optional profile collection; do not imply support for general Pinduoduo consumer URLs unless actually implemented.
 - Validate Taobao/Tmall price, SKU, image, login and partial-result behavior.
 - Validate AliExpress price support, product variants/images and anonymous access; retain beta status until accepted.
-- Assess SHEIN and Temu separately; implement only public, permitted product-page extraction and keep access challenges fail-closed.
+- Keep SHEIN and Temu URL, response, and parser outcomes separately classified even though public structured-data parsing is shared; allow only public-page fields and keep access challenges fail-closed.
 - Make custom-rule quality evidence and status precise without promising general site coverage.
 - Revisit unified field-level quality/provenance data only through a separate API/DTO design; this slice does not change the product payload contract.
+
+
+## Follow-on clarification: anonymous-first collection
+
+- For Pinduoduo Pifa, Taobao/Tmall, and 1688 where supported, a clean anonymous browser context is the default attempt. Persistent browser profiles are used only when the user explicitly opts in; a blocked anonymous attempt must return a clear login/verification outcome and must not silently retry using saved credentials.
+- Batch requests may gain an optional backward-compatible `useBrowserProfile` request flag. Omission/false means anonymous; true means the corresponding source profile, when supported. Update backend DTO/service, Admin request type/form, API docs, and existing contract/unit coverage together.
+- This is a browser-context choice only; it does not change product payloads, task state semantics, import behavior, or allow bypassing platform challenges.

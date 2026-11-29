@@ -136,22 +136,13 @@ export function CollectorTaobaoTmallSection({
         </Form.Item>
 
         <Row gutter={16}>
-          <Col xs={24} sm={12}>
+          <Col xs={24} sm={24}>
             <Form.Item
               label={tr("页面打开超时（毫秒）")}
               name="collect_taobao_tmall_timeout_ms"
               tooltip={tr("留空时使用通用「页面打开超时」，默认 45000ms。")}
             >
               <InputNumber min={0} max={300000} style={{ width: '100%' }} placeholder="45000" />
-            </Form.Item>
-          </Col>
-          <Col xs={24} sm={12}>
-            <Form.Item
-              label={tr("启用可访问状态检测")}
-              name="collect_taobao_tmall_access_check_enabled"
-              valuePropName="checked"
-            >
-              <Switch defaultChecked />
             </Form.Item>
           </Col>
         </Row>

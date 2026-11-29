@@ -1,4 +1,4 @@
-import type { Page } from 'playwright';
+﻿import type { Page } from 'playwright';
 import type { BrowserManager } from '../../browser/manager.js';
 import { getDefaultNavigationTimeoutMs } from '../../config/env.js';
 import type { CollectInput, CollectorProvider } from '../collector-provider.js';
@@ -21,14 +21,6 @@ function resolveGotoTimeoutMs(options?: Record<string, unknown>): number {
   const n = typeof raw === 'number' ? raw : Number(raw);
   if (Number.isFinite(n) && n > 0) return Math.min(n, 300_000);
   return getDefaultNavigationTimeoutMs();
-}
-
-function accessCheckEnabled(options?: Record<string, unknown>): boolean {
-  if (options?.accessCheckEnabled === false) return false;
-  if (options?.accessCheckEnabled === '0' || options?.accessCheckEnabled === 'false') {
-    return false;
-  }
-  return true;
 }
 
 function scrollWaitEnabled(options?: Record<string, unknown>): boolean {
@@ -67,6 +59,7 @@ class TaobaoTmallCollectorProvider implements CollectorProvider {
       'https://detail.tmall.com/item.htm?id=*',
       'https://detail.tmall.hk/item.htm?id=*',
       'https://world.taobao.com/item/*.htm',
+      'https://world.taobao.com/item/*.html',
       'https://chaoshi.tmall.com/item.htm?id=*',
       'https://ju.taobao.com/item.htm?id=*',
     ],
@@ -100,18 +93,30 @@ class TaobaoTmallCollectorProvider implements CollectorProvider {
     const useDedicatedProfile =
       input.options?.useBrowserProfile === true && profileKey === TAOBAO_TMALL_PROFILE_KEY;
     const gotoTimeout = resolveGotoTimeoutMs(input.options);
-    const runAccessCheck = accessCheckEnabled(input.options);
+
     const scrollEnabled = scrollWaitEnabled(input.options);
     const detailWaitMs = resolveDetailWaitMs(input.options);
     const skuOptions = resolveSkuCollectOptions(input.options);
 
     const run = async (page: Page) => {
+      let response;
       try {
-        await page.goto(sourceUrl, { waitUntil: 'domcontentloaded', timeout: gotoTimeout });
+        response = await page.goto(sourceUrl, { waitUntil: 'domcontentloaded', timeout: gotoTimeout });
       } catch (e) {
         const err = e instanceof Error ? e.message : String(e);
         if (/timeout/i.test(err)) throw new Error(`PAGE_LOAD_TIMEOUT:${err}`);
         throw new Error(`NAVIGATION_FAILED:${err}`);
+      }
+
+      const status = response?.status();
+      if (status === 404 || status === 410) {
+        throw new Error('PRODUCT_NOT_FOUND:taobao_tmall_product_page_unavailable');
+      }
+      if (status === 401 || status === 403 || status === 429) {
+        throw new Error('ACCESS_DENIED:taobao_tmall_product_page_restricted');
+      }
+      if (status && status >= 400) {
+        throw new Error(`NAVIGATION_FAILED:upstream_http_${status}`);
       }
 
       await page
@@ -119,11 +124,10 @@ class TaobaoTmallCollectorProvider implements CollectorProvider {
         .catch(() => undefined);
       await page.waitForTimeout(800);
 
-      if (runAccessCheck) {
-        const access = await detectTaobaoAccessStatus(page, sourceUrl);
-        if (access.status !== 'public') {
-          throwAccessError(access);
-        }
+      const access = await detectTaobaoAccessStatus(page, sourceUrl);
+      if (access.status !== 'public') throwAccessError(access);
+      if (classifyTaobaoTmallUrl(page.url()) !== 'product_detail') {
+        throw new Error('INVALID_URL:redirected_off_supported_taobao_detail');
       }
 
       await waitForProductCore(page, gotoTimeout);

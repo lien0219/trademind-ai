@@ -564,7 +564,8 @@ SKU 元数据写接口只允许访问当前租户可见商品；跨租户商品�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `POST` | `/api/v1/collect/tasks` | 创建采集任务。`source=custom` 时若 URL 属于已有 **available/beta** 专用采集器域名，返回业务码 **40002**，`data.errorCode=CUSTOM_COLLECT_PROVIDER_CONFLICT`，含 `recommendedProvider` 与 `message`。 |
+| `POST` | `/api/v1/collect/tasks` | 创建采集任务。`source=custom` 时若 URL 属于已有 **available/beta** 专用采集器域名，返回业务码 **40002**，`data.errorCode=CUSTOM_COLLECT_PROVIDER_CONFLICT`，含 `recommendedProvider` 与 `message`。可选 `useBrowserProfile` 默认 `false`（匿名）；仅 `true` 时显式使用来源 Profile。匿名失败不会自动切换 Profile。 |
+| `POST` | `/api/v1/collect/batches` | 创建采集批次。可选字段 `useBrowserProfile` 默认为 `false`（匿名会话）；仅 `true` 时显式使用来源 Profile。登录、验证、风控或访问拒绝失败不会自动回退到已保存 Profile，也不会自动重试。 |
 | `GET` | `/api/v1/collect/tasks` | 采集任务列表。 |
 | `GET` | `/api/v1/collect/tasks/:id` | 采集任务详情。 |
 | `POST` | `/api/v1/collect/tasks/:id/retry` | 重试采集任务。 |

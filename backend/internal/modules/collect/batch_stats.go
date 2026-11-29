@@ -81,9 +81,6 @@ func isCollectorCodeRetryable(code string, inBatch bool, policy BatchSourcePolic
 		"PARSE_FAILED_TITLE_MISSING", "PARSE_FAILED_IMAGE_MISSING":
 		return false
 	case "PAGE_BLOCKED_OR_VERIFY_REQUIRED", "PAGE_BLOCKED", "VERIFY_REQUIRED", "CAPTCHA":
-		if inBatch && policy.RetryOnBlocked {
-			return true
-		}
 		return false
 	case "TIMEOUT", "PAGE_TIMEOUT", "PAGE_LOAD_TIMEOUT", "NAVIGATION_FAILED":
 		if inBatch && !policy.RetryOnTimeout {

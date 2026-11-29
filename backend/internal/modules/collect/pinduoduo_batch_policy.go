@@ -11,7 +11,6 @@ func (s *Service) envPinduoduoBatchPolicy() BatchSourcePolicy {
 		Concurrency:     1,
 		DelayMinMs:      4000,
 		DelayMaxMs:      9000,
-		RetryOnBlocked:  true,
 		RetryOnTimeout:  true,
 		MaxRetries:      2,
 		BatchRetryBoost: true,
@@ -60,9 +59,6 @@ func (s *Service) pinduoduoBatchPolicyFromSettings(ctx context.Context) BatchSou
 	}
 	if p.DelayMinMs > p.DelayMaxMs {
 		p.DelayMinMs, p.DelayMaxMs = p.DelayMaxMs, p.DelayMinMs
-	}
-	if v, ok := settingsBool(m, "collect_pinduoduo_retry_on_blocked"); ok {
-		p.RetryOnBlocked = v
 	}
 	if v, ok := settingsBool(m, "collect_pinduoduo_retry_on_timeout"); ok {
 		p.RetryOnTimeout = v

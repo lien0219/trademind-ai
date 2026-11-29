@@ -19,6 +19,7 @@ export function classifyPinduoduoUrl(urlStr: string): PinduoduoUrlType {
   try {
     const u = new URL(urlStr.trim());
     if (u.protocol !== 'http:' && u.protocol !== 'https:') return 'unknown';
+    if (u.username || u.password) return 'unknown';
     const host = u.hostname.toLowerCase();
     const path = u.pathname.toLowerCase();
     const search = u.search.toLowerCase();
@@ -41,15 +42,10 @@ export function classifyPinduoduoUrl(urlStr: string): PinduoduoUrlType {
       if (barePath === '/' || barePath === '/index.html') {
         return 'wholesale_homepage';
       }
-      if (path.includes('goods') && gid && /^\d+$/.test(gid)) {
-        return 'wholesale_detail';
-      }
-      if (path.includes('goods/detail')) {
-        return 'wholesale_detail';
-      }
-      if (!path.includes('goods')) {
-        return 'wholesale_homepage';
-      }
+      const isProductDetailPath = /\/goods\/detail\/?$/.test(path);
+      const hasProductId = Boolean(gid && /^\d+$/.test(gid) && /[1-9]/.test(gid));
+      if (isProductDetailPath && hasProductId) return 'wholesale_detail';
+      if (!path.includes('goods')) return 'wholesale_homepage';
       return 'unknown';
     }
 

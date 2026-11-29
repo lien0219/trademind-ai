@@ -100,6 +100,16 @@ export async function runCollectTask(
     };
   }
 
+  if (provider.meta.status === "planned" || provider.meta.status === "disabled") {
+    return {
+      status: "failed",
+      error: {
+        code: "PROVIDER_NOT_AVAILABLE",
+        message: `source "${provider.sourceId}" is not enabled for collection`,
+      },
+    };
+  }
+
   try {
     await assertPublicHttpUrl(url);
   } catch {

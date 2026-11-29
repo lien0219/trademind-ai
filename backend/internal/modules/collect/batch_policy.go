@@ -12,7 +12,6 @@ type BatchSourcePolicy struct {
 	Concurrency     int
 	DelayMinMs      int
 	DelayMaxMs      int
-	RetryOnBlocked  bool
 	RetryOnTimeout  bool
 	MaxRetries      int
 	BatchRetryBoost bool // longer backoff for batch transient failures
@@ -48,12 +47,7 @@ func (s *Service) env1688BatchPolicy() BatchSourcePolicy {
 	if s.Source1688BatchDelayMaxMs > 0 && s.Source1688BatchDelayMinMs > s.Source1688BatchDelayMaxMs {
 		p.DelayMinMs, p.DelayMaxMs = p.DelayMaxMs, p.DelayMinMs
 	}
-	p.RetryOnBlocked = true
-	p.RetryOnTimeout = true
-	if s != nil {
-		p.RetryOnBlocked = s.BatchRetryOnBlocked
-		p.RetryOnTimeout = s.BatchRetryOnTimeout
-	}
+	p.RetryOnTimeout = s.BatchRetryOnTimeout
 	if s.Source1688BatchMaxRetries > 0 {
 		p.MaxRetries = s.Source1688BatchMaxRetries
 	} else {
@@ -96,9 +90,6 @@ func (s *Service) batchPolicyForSource(ctx context.Context, source string) Batch
 	}
 	if p.DelayMinMs > p.DelayMaxMs {
 		p.DelayMinMs, p.DelayMaxMs = p.DelayMaxMs, p.DelayMinMs
-	}
-	if v, ok := settingsBool(m, "collect_batch_retry_on_blocked"); ok {
-		p.RetryOnBlocked = v
 	}
 	if v, ok := settingsBool(m, "collect_batch_retry_on_timeout"); ok {
 		p.RetryOnTimeout = v

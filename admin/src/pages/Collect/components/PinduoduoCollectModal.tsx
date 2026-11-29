@@ -45,16 +45,7 @@ export function PinduoduoCollectModal({ open, onClose, onSubmitted }: Props) {
   const urlType = useMemo(() => classifyPinduoduoUrl(url?.trim() ?? ''), [url]);
   const canSubmit = isPinduoduoCollectSupportedUrl(url?.trim() ?? '');
 
-  useEffect(() => {
-    if (urlType === 'wholesale_detail') {
-      setUseBrowserProfile(true);
-    }
-  }, [urlType]);
-
-  const loginNotReady =
-    (useBrowserProfile || urlType === 'wholesale_detail') &&
-    authStatus != null &&
-    !authStatus.loggedIn;
+  const loginNotReady = useBrowserProfile && (!authStatus || !authStatus.loggedIn);
 
   const handleSubmit = async () => {
     const vals = await form.validateFields();
@@ -67,15 +58,12 @@ export function PinduoduoCollectModal({ open, onClose, onSubmitted }: Props) {
       message.warning(pinduoduoUrlHint(raw) ?? tr("请输入拼多多商品详情页链接"));
       return;
     }
-    if (urlType === 'wholesale_detail' && authStatus && !authStatus.loggedIn) {
-      message.warning(tr("批发页通常需要登录，请先打开拼多多采集浏览器登录后再采集"));
-    }
     setSubmitting(true);
     try {
       await createCollectTask({
         source: 'pinduoduo',
         url: raw,
-        useBrowserProfile: useBrowserProfile || urlType === 'wholesale_detail',
+        useBrowserProfile,
       });
       message.success(COLLECT_SUCCESS_SHOP_HINT, 6);
       onSubmitted?.();
@@ -99,7 +87,7 @@ export function PinduoduoCollectModal({ open, onClose, onSubmitted }: Props) {
       footer={
         <Space>
           <Button onClick={onClose}>{tr("取消")}</Button>
-          <Button type="primary" loading={submitting} disabled={!canSubmit} onClick={() => void handleSubmit()}>
+          <Button type="primary" loading={submitting} disabled={!canSubmit || loginNotReady} onClick={() => void handleSubmit()}>
             {tr("开始采集")}</Button>
         </Space>
       }
@@ -122,16 +110,21 @@ export function PinduoduoCollectModal({ open, onClose, onSubmitted }: Props) {
         />
       ) : null}
       <Space direction="vertical" style={{ width: '100%' }} size="middle">
-        <PinduoduoLoginPanel loginUrl={loginUrl} onAuthChange={setAuthStatus} />
         <Space>
           <Switch
-            checked={useBrowserProfile || urlType === 'wholesale_detail'}
-            disabled={urlType === 'wholesale_detail'}
-            onChange={setUseBrowserProfile}
+            aria-label={tr("使用已登录的采集浏览器（可选）")}
+            checked={useBrowserProfile}
+            onChange={(checked) => {
+              setUseBrowserProfile(checked);
+              if (!checked) setAuthStatus(null);
+            }}
           />
-          <Typography.Text>{tr("使用已登录的采集浏览器")}</Typography.Text>
+          <Typography.Text>{tr("使用已登录的采集浏览器（可选）")}</Typography.Text>
         </Space>
-        {loginNotReady ? (
+        {useBrowserProfile ? (
+          <PinduoduoLoginPanel loginUrl={loginUrl} onAuthChange={setAuthStatus} />
+        ) : null}
+        {useBrowserProfile && authStatus && !authStatus.loggedIn ? (
           <Typography.Text type="warning">
             {tr("当前未检测到登录态，任务可能因需要登录而失败，建议先完成登录后再采集。")}</Typography.Text>
         ) : null}
