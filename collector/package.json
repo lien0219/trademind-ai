@@ -13,10 +13,10 @@
     "test": "vitest run --config vitest.config.ts"
   },
   "dependencies": {
-    "playwright": "^1.64.1"
+    "playwright": "^1.65.1"
   },
   "devDependencies": {
-    "@types/node": "^25.9.2",
+    "@types/node": "^26.6.9",
     "tsx": "^4.19.0",
     "typescript": "^5.4.0"
   }
