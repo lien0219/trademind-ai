@@ -22,6 +22,14 @@ describe("public retail structured-data extraction", () => {
             { "@type": "PropertyValue", name: "Material", value: "Cotton" },
           ],
           offers: { "@type": "Offer", price: "19.99", priceCurrency: "USD" },
+          hasVariant: [
+            {
+              "@type": "Product",
+              name: "Cotton bedding set default",
+              sku: "SKU-1",
+              offers: { price: "19.99", priceCurrency: "USD" },
+            },
+          ],
         }),
       ],
       openGraphTitle: "",
