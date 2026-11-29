@@ -55,7 +55,15 @@ import {
   suggestRuleDomainForHost,
 } from '@/utils/collectRuleMatch';
 import { PinduoduoLoginPanel } from '@/pages/Collect/components/PinduoduoLoginPanel';
-import { classifyPinduoduoUrl, pinduoduoUrlHint } from '@/utils/pinduoduoUrl';
+import { fetch1688AuthStatus } from '@/services/collectAuth';
+import { is1688CollectSupportedUrl } from '@/utils/collectProviderUrl';
+import { TaobaoTmallLoginPanel } from '@/pages/Collect/components/TaobaoTmallLoginPanel';
+import type { ProviderPinduoduoAuthStatus, ProviderTaobaoTmallAuthStatus } from '@/services/collectAuth';
+import {
+  classifyPinduoduoUrl,
+  isPinduoduoCollectSupportedUrl,
+  pinduoduoUrlHint,
+} from '@/utils/pinduoduoUrl';
 
 function providerAllowsSingleCollect(status: CollectProviderStatus) {
   return status === 'available' || status === 'beta';
@@ -116,6 +124,12 @@ export default function CollectTasksPage() {
   const formSource = Form.useWatch('source', form);
   const formUrl = Form.useWatch('url', form);
   const [pddUseBrowserProfile, setPddUseBrowserProfile] = useState(false);
+  const [pddAuthStatus, setPddAuthStatus] = useState<ProviderPinduoduoAuthStatus | null>(null);
+  const [taobaoUseBrowserProfile, setTaobaoUseBrowserProfile] = useState(false);
+  const [taobaoAuthStatus, setTaobaoAuthStatus] = useState<ProviderTaobaoTmallAuthStatus | null>(null);
+  const [use1688BrowserProfile, setUse1688BrowserProfile] = useState(false);
+  const is1688Source = formSource === '1688';
+  const isTaobaoSource = formSource === 'taobao_tmall' || formSource === 'taobao';
   const isPddSource = formSource === 'pinduoduo' || formSource === 'pdd';
   const pddUrlHint = useMemo(() => {
     const u = formUrl?.trim();
@@ -126,6 +140,16 @@ export default function CollectTasksPage() {
     () => (isPddSource ? classifyPinduoduoUrl(formUrl?.trim() ?? '') : 'unknown'),
     [formUrl, isPddSource],
   );
+  const pddUrlSupported =
+    !isPddSource || isPinduoduoCollectSupportedUrl(formUrl?.trim() ?? '');
+
+  useEffect(() => {
+    setPddUseBrowserProfile(false);
+    setPddAuthStatus(null);
+    setTaobaoUseBrowserProfile(false);
+    setTaobaoAuthStatus(null);
+    setUse1688BrowserProfile(false);
+  }, [formSource]);
 
   useEffect(() => {
     const sync = () => setPolling(document.visibilityState === 'hidden' ? undefined : 4000);
@@ -451,6 +475,8 @@ export default function CollectTasksPage() {
           initialValues={{ source: '1688', url: '' }}
           onFinish={async (vals) => {
             if (!canCollect) return;
+            if (isPddSource && pddUseBrowserProfile && !pddAuthStatus?.loggedIn) return;
+            if (isTaobaoSource && taobaoUseBrowserProfile && !taobaoAuthStatus?.loggedIn) return;
             const url = vals.url?.trim();
             const src = vals.source?.trim() || '';
             const p = providers.find((x) => x.source === src);
@@ -460,6 +486,37 @@ export default function CollectTasksPage() {
             }
             if (!url) {
               message.warning(tr("请填写商品链接"));
+              return;
+            }
+            if (is1688Source && !is1688CollectSupportedUrl(url)) {
+              message.warning(tr("请输入有效的商品详情页链接。"));
+              return;
+            }
+            if (is1688Source && use1688BrowserProfile) {
+              setSubmitting(true);
+              try {
+                const auth = await fetch1688AuthStatus();
+                if (auth.needVerification || auth.status === 'verification_required') {
+                  message.error(auth.message);
+                  return;
+                }
+                if (!auth.loggedIn || auth.status !== 'ok') {
+                  message.error(auth.message);
+                  return;
+                }
+              } catch (e) {
+                message.error(e instanceof Error ? e.message : tr("登录状态检测失败"));
+                return;
+              } finally {
+                setSubmitting(false);
+              }
+            }
+
+            if (isPddSource && !isPinduoduoCollectSupportedUrl(url)) {
+              message.warning(
+                pinduoduoUrlHint(url) ??
+                  tr("请输入拼多多批发商品详情链接（pifa.pinduoduo.com/goods/detail/?gid=）。"),
+              );
               return;
             }
             if (src === 'custom') {
@@ -494,10 +551,13 @@ export default function CollectTasksPage() {
                 source: src,
                 url,
                 ...(src === 'custom' ? { ruleId: rid || undefined } : {}),
-                ...(isPddSource
+                ...((is1688Source || isPddSource || isTaobaoSource)
                   ? {
-                      useBrowserProfile:
-                        pddUseBrowserProfile || pddUrlType === 'wholesale_detail',
+                      useBrowserProfile: isPddSource
+                        ? pddUseBrowserProfile
+                        : isTaobaoSource
+                          ? taobaoUseBrowserProfile
+                          : use1688BrowserProfile,
                     }
                   : {}),
               });
@@ -547,7 +607,7 @@ export default function CollectTasksPage() {
             </Col>
             <Col xs={24} sm="auto">
               <Form.Item label=" ">
-                <Button type="primary" htmlType="submit" loading={submitting} disabled={!canCollect}>
+                <Button type="primary" htmlType="submit" loading={submitting} disabled={!canCollect || (is1688Source && Boolean(formUrl?.trim()) && !is1688CollectSupportedUrl(formUrl)) || (isPddSource && !pddUrlSupported) || (isPddSource && pddUseBrowserProfile && !pddAuthStatus?.loggedIn) || (isTaobaoSource && taobaoUseBrowserProfile && !taobaoAuthStatus?.loggedIn)}>
                   {tr("提交")}</Button>
               </Form.Item>
             </Col>
@@ -555,27 +615,39 @@ export default function CollectTasksPage() {
           {isPddSource && pddUrlHint ? (
             <Alert
               type={
-                pddUrlType === 'goods_detail'
-                  ? 'success'
-                  : pddUrlType === 'wholesale_detail'
-                    ? 'warning'
-                    : 'info'
+                pddUrlType === 'wholesale_detail' ? 'warning' : 'info'
               }
               showIcon
               message={pddUrlHint}
               style={{ marginTop: 4, marginBottom: 0 }}
             />
           ) : null}
-          {isPddSource ? (
+          {is1688Source || isPddSource || isTaobaoSource ? (
             <div style={{ marginTop: 16, marginBottom: 12 }}>
-              <PinduoduoLoginPanel loginUrl={formUrl?.trim() || undefined} compact />
-              <Space style={{ marginTop: 16 }} wrap>
+              {isPddSource && pddUseBrowserProfile ? (
+                <PinduoduoLoginPanel loginUrl={formUrl?.trim() || undefined} compact onAuthChange={setPddAuthStatus} />
+              ) : null}
+              {isTaobaoSource && taobaoUseBrowserProfile ? (
+                <TaobaoTmallLoginPanel loginUrl={formUrl?.trim() || undefined} compact onAuthChange={setTaobaoAuthStatus} />
+              ) : null}
+              {is1688Source ? <Link to="/settings/collector">{tr("管理登录状态")}</Link> : null}
+              <Space wrap>
                 <Switch
-                  checked={pddUseBrowserProfile || pddUrlType === 'wholesale_detail'}
-                  disabled={pddUrlType === 'wholesale_detail'}
-                  onChange={setPddUseBrowserProfile}
+                  aria-label={tr("使用已登录的采集浏览器（可选）")}
+                  checked={isPddSource ? pddUseBrowserProfile : isTaobaoSource ? taobaoUseBrowserProfile : use1688BrowserProfile}
+                  onChange={(checked) => {
+                    if (isPddSource) {
+                      setPddUseBrowserProfile(checked);
+                      if (!checked) setPddAuthStatus(null);
+                    } else if (isTaobaoSource) {
+                      setTaobaoUseBrowserProfile(checked);
+                      if (!checked) setTaobaoAuthStatus(null);
+                    } else {
+                      setUse1688BrowserProfile(checked);
+                    }
+                  }}
                 />
-                <Typography.Text>{tr("使用已登录的采集浏览器")}</Typography.Text>
+                <Typography.Text>{tr("使用已登录的采集浏览器（可选）")}</Typography.Text>
               </Space>
             </div>
           ) : null}

@@ -28,6 +28,7 @@ ENV PLAYWRIGHT_BROWSERS_PATH=/ms-playwright
 # The Node base image ships npm with vulnerable bundled CLI dependencies.
 # Collector starts with node, so remove npm only after provisioning Chromium.
 RUN apt-get update \
+  && apt-get upgrade -y --no-install-recommends \
   && apt-get install -y --no-install-recommends fonts-noto-cjk \
   && ./node_modules/.bin/playwright install --with-deps chromium \
   && mkdir -p /workspace/data/browser-profiles /workspace/data/storage-states \

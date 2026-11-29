@@ -22,7 +22,7 @@ export type CollectBatchRow = {
   finishedAt?: string;
 };
 
-export async function createCollectBatch(payload: { source: string; urls: string[] }) {
+export async function createCollectBatch(payload: { source: string; urls: string[]; useBrowserProfile?: boolean }) {
   return postJSON<{
     batch: CollectBatchRow;
     taskCount: number;

@@ -187,7 +187,7 @@ func (s *Service) CreateBatchAsync(c *gin.Context, body CreateBatchBody, adminID
 		if err != nil {
 			return zero, fmt.Errorf("tenant collect policy unavailable: %w", err)
 		}
-		if err := tenantconfig.CheckCollectSource(policy, source); err != nil {
+		if err := checkCollectSourcePolicy(policy, source); err != nil {
 			return zero, err
 		}
 		tenantBatchCap = policy.MaxBatchURLs
@@ -214,10 +214,28 @@ func (s *Service) CreateBatchAsync(c *gin.Context, body CreateBatchBody, adminID
 		if len(rawURLs) == 0 {
 			return zero, fmt.Errorf("no valid taobao_tmall product detail urls")
 		}
-		if err := s.ensureTaobaoTmallBatchReady(ctx, rawURLs[0]); err != nil {
-			return zero, err
+		if body.UseBrowserProfile {
+			if err := s.ensureTaobaoTmallBatchReady(ctx, rawURLs[0]); err != nil {
+				return zero, err
+			}
 		}
 		s.logTaobaoTmallBatchSkippedURLs(ctx, adminID, skippedURLs)
+	}
+	if isPinduoduoCollectSource(source) {
+		valid, skipped := filterPinduoduoBatchURLs(body.URLs)
+		skippedURLs = skipped
+		rawURLs = valid
+		if len(rawURLs) == 0 {
+			return zero, fmt.Errorf("no valid pinduoduo Pifa product detail urls")
+		}
+	}
+	if is1688CollectSource(source) {
+		valid, skipped := filter1688BatchURLs(body.URLs)
+		skippedURLs = append(skippedURLs, skipped...)
+		rawURLs = valid
+		if len(rawURLs) == 0 {
+			return zero, fmt.Errorf("no valid 1688 offer detail urls")
+		}
 	}
 
 	maxURLs := s.batchMaxURLsForSource(ctx, source)
@@ -260,9 +278,11 @@ func (s *Service) CreateBatchAsync(c *gin.Context, body CreateBatchBody, adminID
 		for _, u := range urls {
 			var reqOpts datatypes.JSON
 			if isPinduoduoCollectSource(source) {
-				reqOpts = s.buildPinduoduoRequestOptions(ctx, u, true)
+				reqOpts = s.buildPinduoduoRequestOptions(ctx, u, body.UseBrowserProfile)
 			} else if isTaobaoTmallCollectSource(source) {
-				reqOpts = s.buildTaobaoTmallRequestOptions(ctx, u, true)
+				reqOpts = s.buildTaobaoTmallRequestOptions(ctx, u, body.UseBrowserProfile)
+			} else if is1688CollectSource(source) {
+				reqOpts = build1688RequestOptions(body.UseBrowserProfile)
 			}
 			task := CollectTask{
 				TenantID:       tenantID,

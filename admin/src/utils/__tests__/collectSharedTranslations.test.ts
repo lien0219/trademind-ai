@@ -60,8 +60,8 @@ describe('shared collector labels', () => {
   });
 
   it('preserves collector status presentation semantics', () => {
-    expect(collectProviderStatusPresentation('custom', 'beta')).toEqual({ text: '基础可用', color: 'blue' });
-    expect(collectProviderStatusPresentation('1688', 'available')).toEqual({ text: '已可用', color: 'success' });
+    expect(collectProviderStatusPresentation('custom', 'beta')).toEqual({ text: '\u6D4B\u8BD5\u4E2D', color: 'processing' });
+    expect(collectProviderStatusPresentation('1688', 'available')).toEqual({ text: '\u5DF2\u5B9E\u73B0', color: 'success' });
     expect(collectProviderStatusPresentation('1688', 'planned')).toEqual({ text: '规划中', color: 'default' });
   });
 });

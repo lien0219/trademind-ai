@@ -18,8 +18,9 @@ type CreateTaskBody struct {
 
 // CreateBatchBody binds POST /collect/batches.
 type CreateBatchBody struct {
-	Source string   `json:"source"`
-	URLs   []string `json:"urls"`
+	Source            string   `json:"source"`
+	URLs              []string `json:"urls"`
+	UseBrowserProfile bool     `json:"useBrowserProfile,omitempty"`
 }
 
 // BatchListQuery binds GET /collect/batches.

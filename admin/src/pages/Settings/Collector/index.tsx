@@ -2,7 +2,6 @@ import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { ProCard } from '@ant-design/pro-components';
 import { TmPageContainer } from '@/components/ui';
-import { PAGE_COPY } from '@/constants/copywriting';
 import { formatDateTime } from '@/utils/formatTime';
 import { history, useLocation } from '@umijs/max';
 import {
@@ -61,21 +60,15 @@ const FIELDS: Record<string, FieldSpec> = {
   collect_batch_concurrency_1688: {},
   collect_batch_delay_min_ms_1688: {},
   collect_batch_delay_max_ms_1688: {},
-  collect_batch_retry_on_blocked: {},
   collect_batch_retry_on_timeout: {},
   collect_batch_max_retries_1688: {},
   collect_custom_access_check_enabled: {},
   collect_custom_profile_enabled: {},
   collect_custom_batch_enabled: {},
   collect_rule_ai_enabled: {},
-  collect_aliexpress_timeout_ms: {},
-  collect_aliexpress_retry_on_timeout: {},
-  collect_aliexpress_batch_enabled: {},
   collect_pinduoduo_timeout_ms: {},
   collect_pinduoduo_auth_check_url: {},
-  collect_pinduoduo_access_check_enabled: {},
   collect_pinduoduo_retry_on_timeout: {},
-  collect_pinduoduo_retry_on_blocked: {},
   collect_pinduoduo_batch_enabled: {},
   collect_pinduoduo_batch_concurrency: {},
   collect_pinduoduo_batch_delay_min_ms: {},
@@ -83,7 +76,6 @@ const FIELDS: Record<string, FieldSpec> = {
   collect_pinduoduo_batch_max_retries: {},
   collect_taobao_tmall_timeout_ms: {},
   collect_taobao_tmall_auth_check_url: {},
-  collect_taobao_tmall_access_check_enabled: {},
   collect_taobao_tmall_retry_on_failure: {},
   collect_taobao_tmall_max_retries: {},
   collect_taobao_tmall_scroll_wait_enabled: {},
@@ -105,7 +97,7 @@ const PROVIDER_CARD_DESC: Record<CollectSettingsProviderKey, string> = {
   get aliexpress() { return tr("Beta 单条采集与重试策略"); },
   get pinduoduo() { return tr("拼多多登录态、访问检测与批量限速"); },
   get taobao_tmall() { return tr("淘宝/天猫登录态、单品与批量采集限速"); },
-  get shein_temu() { return tr("暂未开放，预留配置入口"); },
+  get shein_temu() { return tr("规划中"); },
   get custom() { return tr("登录状态、采集规则与页面访问检测"); },
 };
 
@@ -334,15 +326,6 @@ function Collector1688Section({
         <Row gutter={16}>
           <Col xs={24} sm={12}>
             <Form.Item
-              label={tr("遇风控 / 验证页自动重试")}
-              name="collect_batch_retry_on_blocked"
-              valuePropName="checked"
-            >
-              <Switch />
-            </Form.Item>
-          </Col>
-          <Col xs={24} sm={12}>
-            <Form.Item
               label={tr("遇超时 / 导航失败自动重试")}
               name="collect_batch_retry_on_timeout"
               valuePropName="checked"
@@ -371,11 +354,6 @@ function CollectorCustomSection({ providerRow }: { providerRow?: CollectProvider
             </Space>
           </div>
         ) : null}
-        <Alert
-          type="info"
-          showIcon
-          message={tr("用于采集没有专用采集器的网站商品页")}
-        />
         <Space wrap className="tm-action-space">
           <Button type="primary" onClick={() => history.push('/collect/browser-profiles')}>{tr("管理登录状态")}</Button>
           <Button onClick={() => history.push('/collect/rules')}>{tr("采集规则")}</Button>
@@ -423,81 +401,14 @@ function CollectorCustomSection({ providerRow }: { providerRow?: CollectProvider
 
 function CollectorAliExpressSection({ providerRow }: { providerRow?: CollectProviderRow }) {
   useLanguage();
-  const isBeta = providerRow?.status === 'beta';
-
   return (
-    <ProCard title={tr("速卖通专属配置")} variant="outlined" className="tm-collector-settings__panel">
-      <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <div className="tm-collector-auth-panel">
-          <Space wrap>
-            <Typography.Text strong>{tr("AliExpress 采集状态")}</Typography.Text>
-            <Badge
-              status={providerRow?.status === 'available' ? 'success' : 'processing'}
-              text={
-                providerRow?.status === 'available'
-                  ? tr("已可用")
-                  : providerRow?.status === 'beta'
-                    ? tr("测试中（beta）")
-                    : tr("状态未知")
-              }
-            />
-          </Space>
-        </div>
-
-        {isBeta ? (
-          <Alert
-            type="warning"
-            showIcon
-            message={tr("速卖通采集器当前为 beta，部分页面可能因页面结构或网络原因采集不完整。")}
-          />
-        ) : null}
-
-        <Alert
-          type="info"
-          showIcon
-          message={tr("商品信息提取")}
-          description={tr("专用采集器会尝试提取标题、主图、详情图、商品参数与商品规格。请先单条采集验证是否完整。")}
-        />
-
-        <Row gutter={16}>
-          <Col xs={24} sm={12}>
-            <Form.Item
-              label={tr("页面超时覆盖（毫秒）")}
-              name="collect_aliexpress_timeout_ms"
-              tooltip={tr("留空或 0 时使用通用「页面打开超时」。")}
-            >
-              <InputNumber min={0} max={300000} style={{ width: '100%' }} placeholder={tr("使用通用超时")} />
-            </Form.Item>
-          </Col>
-          <Col xs={24} sm={12}>
-            <Form.Item
-              label={tr("超时 / 导航失败自动重试")}
-              name="collect_aliexpress_retry_on_timeout"
-              valuePropName="checked"
-            >
-              <Switch />
-            </Form.Item>
-          </Col>
-        </Row>
-
-        <Alert
-          type="warning"
-          showIcon
-          message={
-            providerRow?.batchSupported
-              ? tr("速卖通批量采集已开放")
-              : tr("速卖通批量采集暂未开放，当前仅支持单条采集")
-          }
-        />
-        <Form.Item
-          label={tr("启用速卖通批量采集（预留）")}
-          name="collect_aliexpress_batch_enabled"
-          valuePropName="checked"
-          hidden={!providerRow?.batchSupported}
-        >
-          <Switch disabled={!providerRow?.batchSupported} />
-        </Form.Item>
-      </Space>
+    <ProCard title={tr("\u901f\u5356\u901a\u4e13\u5c5e\u914d\u7f6e")} variant="outlined" className="tm-collector-settings__panel">
+      <Alert
+        type="warning"
+        showIcon
+        message={tr("\u901f\u5356\u901a\u91c7\u96c6\u5668\u5f53\u524d\u4e3a beta\uff0c\u90e8\u5206\u9875\u9762\u53ef\u80fd\u56e0\u9875\u9762\u7ed3\u6784\u6216\u7f51\u7edc\u539f\u56e0\u91c7\u96c6\u4e0d\u5b8c\u6574\u3002")}
+        description={providerRow?.notes ? tr(providerRow.notes) : undefined}
+      />
     </ProCard>
   );
 }
@@ -619,27 +530,8 @@ function CollectorPinduoduoSection({
           </Col>
           <Col xs={24} sm={12}>
             <Form.Item
-              label={tr("启用访问状态检测")}
-              name="collect_pinduoduo_access_check_enabled"
-              valuePropName="checked"
-              tooltip={tr("检测登录页、验证页、App 引导页等访问状态。")}
-            >
-              <Switch />
-            </Form.Item>
-          </Col>
-          <Col xs={24} sm={12}>
-            <Form.Item
               label={tr("超时 / 导航失败自动重试")}
               name="collect_pinduoduo_retry_on_timeout"
-              valuePropName="checked"
-            >
-              <Switch />
-            </Form.Item>
-          </Col>
-          <Col xs={24} sm={12}>
-            <Form.Item
-              label={tr("风控 / 验证页自动重试")}
-              name="collect_pinduoduo_retry_on_blocked"
               valuePropName="checked"
             >
               <Switch />
@@ -687,7 +579,7 @@ function CollectorPinduoduoSection({
   );
 }
 
-function CollectorPlannedSection({ providerLabel }: { providerLabel: string }) {
+function CollectorPlannedSection({ providerLabel, notes }: { providerLabel: string; notes?: string }) {
   useLanguage();
   return (
     <ProCard variant="outlined" className="tm-collector-settings__panel">
@@ -809,7 +701,6 @@ export default function CollectorSettingsPage() {
         collect_batch_delay_max_ms_1688: g.collect_batch_delay_max_ms_1688
           ? Number(g.collect_batch_delay_max_ms_1688)
           : 5000,
-        collect_batch_retry_on_blocked: parseBoolSetting(g.collect_batch_retry_on_blocked),
         collect_batch_retry_on_timeout: parseBoolSetting(g.collect_batch_retry_on_timeout),
         collect_batch_max_retries_1688: g.collect_batch_max_retries_1688
           ? Number(g.collect_batch_max_retries_1688)
@@ -818,19 +709,11 @@ export default function CollectorSettingsPage() {
         collect_custom_profile_enabled: parseBoolSetting(g.collect_custom_profile_enabled),
         collect_custom_batch_enabled: g.collect_custom_batch_enabled === '1' || g.collect_custom_batch_enabled === 'true',
         collect_rule_ai_enabled: g.collect_rule_ai_enabled !== '0' && g.collect_rule_ai_enabled !== 'false',
-        collect_aliexpress_timeout_ms: g.collect_aliexpress_timeout_ms
-          ? Number(g.collect_aliexpress_timeout_ms)
-          : undefined,
-        collect_aliexpress_retry_on_timeout: parseBoolSetting(g.collect_aliexpress_retry_on_timeout),
-        collect_aliexpress_batch_enabled:
-          g.collect_aliexpress_batch_enabled === '1' || g.collect_aliexpress_batch_enabled === 'true',
         collect_pinduoduo_timeout_ms: g.collect_pinduoduo_timeout_ms
           ? Number(g.collect_pinduoduo_timeout_ms)
           : undefined,
         collect_pinduoduo_auth_check_url: g.collect_pinduoduo_auth_check_url || '',
-        collect_pinduoduo_access_check_enabled: parseBoolSetting(g.collect_pinduoduo_access_check_enabled),
         collect_pinduoduo_retry_on_timeout: parseBoolSetting(g.collect_pinduoduo_retry_on_timeout),
-        collect_pinduoduo_retry_on_blocked: parseBoolSetting(g.collect_pinduoduo_retry_on_blocked),
         collect_pinduoduo_batch_enabled:
           g.collect_pinduoduo_batch_enabled !== '0' && g.collect_pinduoduo_batch_enabled !== 'false',
         collect_pinduoduo_batch_concurrency: g.collect_pinduoduo_batch_concurrency
@@ -849,9 +732,6 @@ export default function CollectorSettingsPage() {
           ? Number(g.collect_taobao_tmall_timeout_ms)
           : 45000,
         collect_taobao_tmall_auth_check_url: g.collect_taobao_tmall_auth_check_url || '',
-        collect_taobao_tmall_access_check_enabled: parseBoolSetting(
-          g.collect_taobao_tmall_access_check_enabled,
-        ),
         collect_taobao_tmall_retry_on_failure: parseBoolSetting(g.collect_taobao_tmall_retry_on_failure),
         collect_taobao_tmall_max_retries: g.collect_taobao_tmall_max_retries
           ? Number(g.collect_taobao_tmall_max_retries)
@@ -965,27 +845,18 @@ export default function CollectorSettingsPage() {
         collect_batch_concurrency_1688: String(values.collect_batch_concurrency_1688 ?? 1),
         collect_batch_delay_min_ms_1688: String(values.collect_batch_delay_min_ms_1688 ?? 1500),
         collect_batch_delay_max_ms_1688: String(values.collect_batch_delay_max_ms_1688 ?? 5000),
-        collect_batch_retry_on_blocked: values.collect_batch_retry_on_blocked ? '1' : '0',
         collect_batch_retry_on_timeout: values.collect_batch_retry_on_timeout ? '1' : '0',
         collect_batch_max_retries_1688: String(values.collect_batch_max_retries_1688 ?? 2),
         collect_custom_access_check_enabled: values.collect_custom_access_check_enabled ? '1' : '0',
         collect_custom_profile_enabled: values.collect_custom_profile_enabled ? '1' : '0',
         collect_custom_batch_enabled: values.collect_custom_batch_enabled ? '1' : '0',
         collect_rule_ai_enabled: values.collect_rule_ai_enabled ? '1' : '0',
-        collect_aliexpress_timeout_ms:
-          values.collect_aliexpress_timeout_ms != null && values.collect_aliexpress_timeout_ms !== ''
-            ? String(values.collect_aliexpress_timeout_ms)
-            : '',
-        collect_aliexpress_retry_on_timeout: values.collect_aliexpress_retry_on_timeout ? '1' : '0',
-        collect_aliexpress_batch_enabled: values.collect_aliexpress_batch_enabled ? '1' : '0',
         collect_pinduoduo_timeout_ms:
           values.collect_pinduoduo_timeout_ms != null && values.collect_pinduoduo_timeout_ms !== ''
             ? String(values.collect_pinduoduo_timeout_ms)
             : '',
         collect_pinduoduo_auth_check_url: String(values.collect_pinduoduo_auth_check_url ?? '').trim(),
-        collect_pinduoduo_access_check_enabled: values.collect_pinduoduo_access_check_enabled ? '1' : '0',
         collect_pinduoduo_retry_on_timeout: values.collect_pinduoduo_retry_on_timeout ? '1' : '0',
-        collect_pinduoduo_retry_on_blocked: values.collect_pinduoduo_retry_on_blocked ? '1' : '0',
         collect_pinduoduo_batch_enabled: values.collect_pinduoduo_batch_enabled ? '1' : '0',
         collect_pinduoduo_batch_concurrency: String(values.collect_pinduoduo_batch_concurrency ?? 1),
         collect_pinduoduo_batch_delay_min_ms: String(values.collect_pinduoduo_batch_delay_min_ms ?? 4000),
@@ -993,9 +864,6 @@ export default function CollectorSettingsPage() {
         collect_pinduoduo_batch_max_retries: String(values.collect_pinduoduo_batch_max_retries ?? 2),
         collect_taobao_tmall_timeout_ms: String(values.collect_taobao_tmall_timeout_ms ?? 45000),
         collect_taobao_tmall_auth_check_url: String(values.collect_taobao_tmall_auth_check_url ?? ''),
-        collect_taobao_tmall_access_check_enabled: values.collect_taobao_tmall_access_check_enabled
-          ? '1'
-          : '0',
         collect_taobao_tmall_retry_on_failure: values.collect_taobao_tmall_retry_on_failure ? '1' : '0',
         collect_taobao_tmall_max_retries: String(values.collect_taobao_tmall_max_retries ?? 2),
         collect_taobao_tmall_scroll_wait_enabled: values.collect_taobao_tmall_scroll_wait_enabled ? '1' : '0',
@@ -1030,7 +898,7 @@ export default function CollectorSettingsPage() {
   };
 
   const providerSpecificSection = planned ? (
-    <CollectorPlannedSection providerLabel={providerOption.label} />
+    <CollectorPlannedSection providerLabel={providerOption.label} notes={providerRow?.notes} />
   ) : providerKey === '1688' ? (
     <Collector1688Section
       authStatus={authStatus}
@@ -1066,7 +934,7 @@ export default function CollectorSettingsPage() {
   ) : null;
 
   return (
-    <TmPageContainer title={tr("采集设置")} subTitle={PAGE_COPY.collectorSettings.description}>
+    <TmPageContainer title={tr("采集设置")}>
       <div className="tm-collector-settings">
         <ProCard variant="outlined" className="tm-collector-settings__selector" title={tr("采集器类型")}>
           <CollectorProviderSelector

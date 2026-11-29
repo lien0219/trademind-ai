@@ -20,6 +20,10 @@ const collectTaskId = 'e2e-collect-task-long-url';
 
 async function routeLongCollectContent(page: Page) {
   await page.route('**/api/v1/collect/**', async (route) => {
+    if (route.request().method() !== 'GET') {
+      await route.fallback();
+      return;
+    }
     const url = new URL(route.request().url());
     const pagination = { page: 1, pageSize: 20, total: 1, totalPages: 1 };
 
@@ -29,6 +33,26 @@ async function routeLongCollectContent(page: Page) {
         contentType: 'application/json',
         body: JSON.stringify(
           ok([
+            {
+              source: '1688',
+              name: '\u0031\u0036\u0038\u0038\u91c7\u96c6\u5668',
+              description: '1688 product collection',
+              status: 'available',
+              batchSupported: true,
+              urlPatterns: ['https://detail.1688.com/offer/*.html'],
+              features: ['title', 'mainImages'],
+              notes: '',
+            },
+            {
+              source: 'pinduoduo',
+              name: '拼多多采集器',
+              description: '采集拼多多批发商品详情。',
+              status: 'available',
+              batchSupported: true,
+              urlPatterns: ['https://pifa.pinduoduo.com/goods/detail/?gid=*'],
+              features: ['title', 'price', 'mainImages', 'descriptionImages', 'attributes', 'skus'],
+              notes: '',
+            },
             {
               source: 'custom',
               name: longProviderName,
@@ -184,6 +208,92 @@ test.describe('@smoke @collect-hub-responsive 采集中心长文本', () => {
   }
 });
 
+test.describe('@smoke @collect-pinduoduo-url-boundary', () => {
+  for (const viewport of viewports) {
+    test(`prevents unsupported consumer URLs from creating collection tasks at ${viewport.width}x${viewport.height}`, async ({ admin, page }) => {
+      await page.setViewportSize(viewport);
+      await routeLongCollectContent(page);
+      admin.writeGuard.allow({
+        operation: 'pinduoduo-login-check',
+        method: 'POST',
+        path: /^\/api\/collector\/providers\/pinduoduo\/check-login$/,
+        response: ok({
+          provider: 'pinduoduo',
+          status: 'ok',
+          loggedIn: true,
+          needVerification: false,
+          message: 'signed in',
+          lastCheckedAt: '2026-11-29T00:00:00Z',
+        }),
+      });
+      await admin.goto('/collect/hub');
+
+      const providerCard = page.locator('.tm-collect-source-card').filter({ hasText: '拼多多采集器' });
+      await providerCard.getByRole('button', { name: '开始采集' }).click();
+      const modal = page.getByRole('dialog', { name: '拼多多采集' });
+      const modalUrl = modal.getByLabel('商品链接');
+      await expect(modal.getByRole('switch', { name: "使用已登录的采集浏览器（可选）" })).not.toBeChecked();
+      await modalUrl.fill('https://mobile.yangkeduo.com/goods.html?goods_id=123');
+      await expect(modal.getByRole('button', { name: '开始采集' })).toBeDisabled();
+      await expect(modal.getByText(/当前版本暂不支持该页面/)).toBeVisible();
+      await expectNoRootOverflow(page);
+      await modalUrl.fill('https://pifa.pinduoduo.com/goods/detail/?gid=123');
+      await expect(modal.getByRole('button', { name: '开始采集' })).toBeEnabled();
+
+      await admin.goto('/collect/tasks?source=1688');
+      const offerTaskUrl = page.locator('#url');
+      await expect(page.getByRole('switch', { name: "使用已登录的采集浏览器（可选）" })).not.toBeChecked();
+      await expect(offerTaskUrl).toBeVisible();
+      await offerTaskUrl.fill('https://detail.1688.com/offer/not-an-id.html');
+      await expect(page.locator('button[type="submit"]')).toBeDisabled();
+      await offerTaskUrl.fill('https://detail.1688.com/offer/1048021652334.html');
+      await expect(page.locator('button[type="submit"]')).toBeEnabled();
+
+      await admin.goto('/collect/tasks?source=pinduoduo');
+      const taskUrl = page.locator('#url');
+      await expect(page.getByRole('switch', { name: "使用已登录的采集浏览器（可选）" })).not.toBeChecked();
+      await expect(taskUrl).toHaveAttribute('placeholder', /pifa\.pinduoduo\.com\/goods\/detail/);
+      await taskUrl.fill('https://mobile.yangkeduo.com/goods.html?goods_id=123');
+      await expect(page.locator('button[type="submit"]')).toBeDisabled();
+      await taskUrl.fill('https://pifa.pinduoduo.com/goods/detail/?gid=123');
+      await expect(page.locator('button[type="submit"]')).toBeEnabled();
+      await expectNoRootOverflow(page);
+      await admin.goto('/collect/batches?source=pinduoduo');
+      await expect(page.getByRole('switch', { name: "使用已登录的采集浏览器（可选）" })).not.toBeChecked();
+      const batchPayloads: unknown[] = [];
+      admin.writeGuard.allow({
+        operation: 'create-pinduoduo-batch',
+        method: 'POST',
+        path: /^\/api\/v1\/collect\/batches$/,
+        response: async (record) => {
+          batchPayloads.push(record.postDataJSON);
+          return ok({ batch: { id: 'e2e-pinduoduo-batch' }, taskCount: 1 });
+        },
+      });
+      const batchUrls = page.locator('textarea').first();
+      await batchUrls.fill('https://pifa.pinduoduo.com/goods/detail/?gid=123');
+      await page.locator('button[type="submit"]').click();
+      await admin.writeGuard.expectRequestCount('create-pinduoduo-batch', 1);
+      expect(batchPayloads[0]).toMatchObject({
+        source: 'pinduoduo',
+        urls: ['https://pifa.pinduoduo.com/goods/detail/?gid=123'],
+        useBrowserProfile: false,
+      });
+
+      await page.getByRole('switch', { name: "使用已登录的采集浏览器（可选）" }).check();
+      await batchUrls.fill('https://pifa.pinduoduo.com/goods/detail/?gid=123');
+      await page.locator('button[type="submit"]').click();
+      await admin.writeGuard.expectRequestCount('create-pinduoduo-batch', 2);
+      await admin.writeGuard.expectRequestCount('pinduoduo-login-check', 1);
+      expect(batchPayloads[1]).toMatchObject({
+        source: 'pinduoduo',
+        urls: ['https://pifa.pinduoduo.com/goods/detail/?gid=123'],
+        useBrowserProfile: true,
+      });
+      await admin.writeGuard.expectRequestCount('unexpected', 0);
+    });
+  }
+});
 test.describe('@smoke @collect-drawer-responsive 采集任务抽屉', () => {
   for (const viewport of viewports) {
     test(`uses the responsive project width at ${viewport.width}x${viewport.height}`, async ({

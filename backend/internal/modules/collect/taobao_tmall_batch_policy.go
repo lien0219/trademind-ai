@@ -20,7 +20,6 @@ func (s *Service) envTaobaoTmallBatchPolicy() BatchSourcePolicy {
 		Concurrency:     taobaoTmallBatchConcurrencyDefault,
 		DelayMinMs:      taobaoTmallBatchDelayMinDefault,
 		DelayMaxMs:      taobaoTmallBatchDelayMaxDefault,
-		RetryOnBlocked:  false,
 		RetryOnTimeout:  true,
 		MaxRetries:      taobaoTmallBatchMaxRetriesDefault,
 		BatchRetryBoost: true,

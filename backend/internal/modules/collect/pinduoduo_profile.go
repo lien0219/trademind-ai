@@ -3,6 +3,7 @@ package collect
 import (
 	"context"
 	"encoding/json"
+	"fmt"
 	"net/url"
 	"strconv"
 	"strings"
@@ -20,14 +21,53 @@ func isPifaPinduoduoURL(raw string) bool {
 	return host == "pifa.pinduoduo.com" || strings.HasSuffix(host, ".pifa.pinduoduo.com")
 }
 
-func shouldUsePinduoduoDedicatedProfile(sourceURL string, useBrowserProfile bool) bool {
-	return useBrowserProfile || isPifaPinduoduoURL(sourceURL)
+func isPinduoduoCollectURL(raw string) bool {
+	u, err := url.Parse(strings.TrimSpace(raw))
+	if err != nil || u.User != nil || (u.Scheme != "http" && u.Scheme != "https") || !isPifaPinduoduoURL(raw) {
+		return false
+	}
+	path := strings.ToLower(u.Path)
+	if path != "/goods/detail" && path != "/goods/detail/" {
+		return false
+	}
+	id := strings.TrimSpace(u.Query().Get("gid"))
+	if id == "" {
+		id = strings.TrimSpace(u.Query().Get("goods_id"))
+	}
+	return id != "" && strings.Trim(id, "0123456789") == "" && strings.ContainsAny(id, "123456789")
 }
 
-func (s *Service) buildPinduoduoRequestOptions(ctx context.Context, sourceURL string, useBrowserProfile bool) []byte {
-	opts := map[string]any{}
-	if shouldUsePinduoduoDedicatedProfile(sourceURL, useBrowserProfile) {
-		opts["useBrowserProfile"] = true
+func validatePinduoduoCollectURL(raw string) error {
+	if !isPinduoduoCollectURL(raw) {
+		return fmt.Errorf("UNSUPPORTED_PINDUODUO_URL: use a Pifa product detail link with a numeric gid")
+	}
+	return nil
+}
+
+func filterPinduoduoBatchURLs(urls []string) (valid []string, skipped []string) {
+	seen := make(map[string]struct{}, len(urls))
+	for _, raw := range urls {
+		value := strings.TrimSpace(raw)
+		if value == "" {
+			continue
+		}
+		if !isPinduoduoCollectURL(value) {
+			skipped = append(skipped, value)
+			continue
+		}
+		key := strings.ToLower(value)
+		if _, exists := seen[key]; exists {
+			continue
+		}
+		seen[key] = struct{}{}
+		valid = append(valid, value)
+	}
+	return valid, skipped
+}
+
+func (s *Service) buildPinduoduoRequestOptions(ctx context.Context, _sourceURL string, useBrowserProfile bool) []byte {
+	opts := map[string]any{"useBrowserProfile": useBrowserProfile}
+	if useBrowserProfile {
 		opts["profileKey"] = PinduoduoProfileKey
 	}
 	if s != nil && s.Settings != nil {
@@ -42,15 +82,7 @@ func (s *Service) buildPinduoduoRequestOptions(ctx context.Context, sourceURL st
 					opts["gotoTimeoutMs"] = n
 				}
 			}
-			if v, ok := settingsBool(m, "collect_pinduoduo_access_check_enabled"); ok {
-				opts["accessCheckEnabled"] = v
-			} else {
-				opts["accessCheckEnabled"] = true
-			}
 		}
-	}
-	if len(opts) == 0 {
-		return nil
 	}
 	blob, _ := json.Marshal(opts)
 	return blob

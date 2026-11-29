@@ -6,7 +6,7 @@ import { formatDateTime } from '@/utils/formatTime';
 import { ProCard } from '@ant-design/pro-components';
 import { history, useLocation } from '@umijs/max';
 import { Link } from '@umijs/renderer-react';
-import { Button, Drawer, Form, Input, message, Space, Tag, Alert, Select, Typography } from 'antd';
+import { Button, Drawer, Form, Input, message, Space, Tag, Alert, Select, Switch, Typography } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COLLECT_BATCH_STATUS, COLLECT_TASK_STATUS } from '@/constants/status';
 import { commonStatusLabel } from '@/constants/copywriting';
@@ -22,7 +22,9 @@ import {
 import type { CollectProviderRow } from '@/services/collectProviders';
 import { queryCollectProviders } from '@/services/collectProviders';
 import { retryCollectTask, type CollectTaskRow } from '@/services/collectTasks';
-import { checkTaobaoTmallLogin } from '@/services/collectAuth';
+import { checkPinduoduoLogin, checkTaobaoTmallLogin, fetch1688AuthStatus } from '@/services/collectAuth';
+import { isPinduoduoCollectSupportedUrl, pinduoduoUrlHint } from '@/utils/pinduoduoUrl';
+import { is1688CollectSupportedUrl } from '@/utils/collectProviderUrl';
 import {
   parseTaobaoTmallBatchUrls,
   TAOBAO_TMALL_BATCH_HINT,
@@ -68,6 +70,7 @@ export default function CollectBatchesPage() {
   const actionRef = useRef<ActionType>();
   const taskActionRef = useRef<ActionType>();
   const [form] = Form.useForm<{ source: string; urls: string }>();
+  const [useBrowserProfile, setUseBrowserProfile] = useState(false);
   const [submitting, setSubmitting] = useState(false);
   const [polling, setPolling] = useState<number | undefined>(POLL_MS);
   const [taskPolling, setTaskPolling] = useState<number | undefined>(undefined);
@@ -78,6 +81,11 @@ export default function CollectBatchesPage() {
   const [providers, setProviders] = useState<CollectProviderRow[]>([]);
   const urlsWatch = Form.useWatch('urls', form) as string | undefined;
   const formSourceWatch = Form.useWatch('source', form) as string | undefined;
+  const profileSource =
+    formSourceWatch === '1688' ||
+    formSourceWatch === 'pinduoduo' ||
+    formSourceWatch === 'pdd' ||
+    isTaobaoTmallSource(formSourceWatch);
 
   const batchProviders = useMemo(
     () => providers.filter((p) => p.batchSupported && p.status === 'available'),
@@ -129,6 +137,10 @@ export default function CollectBatchesPage() {
       }
     })();
   }, []);
+
+  useEffect(() => {
+    setUseBrowserProfile(false);
+  }, [formSourceWatch]);
 
   useEffect(() => {
     if (!batchProviders.length) return;
@@ -280,7 +292,7 @@ export default function CollectBatchesPage() {
               message.success(trFormat("已重新入队 {retried} 条失败任务", { retried: r.retried }));
               actionRef.current?.reload();
             } catch (e) {
-              message.error(e instanceof Error ? e.message : tr("重试失败"));
+                message.error(e instanceof Error ? e.message : tr("重试失败"));
             }
           }}
         >
@@ -424,7 +436,7 @@ export default function CollectBatchesPage() {
                   taskActionRef.current?.reload();
                   actionRef.current?.reload();
                 } catch (e) {
-                  message.error(e instanceof Error ? e.message : tr("重试失败"));
+                message.error(e instanceof Error ? e.message : tr("重试失败"));
                 }
               }}
             >
@@ -452,7 +464,6 @@ export default function CollectBatchesPage() {
   return (
     <TmPageContainer
       title={tr("批量采集")}
-      subTitle={tr("一次提交多条商品链接，批量采集并生成商品草稿。")}
     >
       <ProCard variant="outlined" style={{ marginBottom: 16 }} bodyStyle={{ paddingBottom: 8 }}>
         {sourceFromQuery &&
@@ -503,22 +514,24 @@ export default function CollectBatchesPage() {
                 message.warning(trFormat("每批最多 {batchMaxItems} 条，请分批提交", { batchMaxItems: batchMaxItems }));
                 return;
               }
-              setSubmitting(true);
-              try {
-                const auth = await checkTaobaoTmallLogin({ url: urls[0] });
-                if (auth.needVerification || auth.status === 'verify_required') {
-                  message.error(TAOBAO_TMALL_BATCH_VERIFY_BLOCK_MSG);
-                  return;
-                }
-                if (!auth.loggedIn && auth.status !== 'logged_in') {
-                  message.error(TAOBAO_TMALL_BATCH_LOGIN_BLOCK_MSG);
-                  return;
-                }
-              } catch (e) {
+              if (useBrowserProfile) {
+                setSubmitting(true);
+                try {
+                  const auth = await checkTaobaoTmallLogin({ url: urls[0] });
+                  if (auth.needVerification || auth.status === 'verify_required') {
+                    message.error(TAOBAO_TMALL_BATCH_VERIFY_BLOCK_MSG);
+                    return;
+                  }
+                  if (!auth.loggedIn && auth.status !== 'logged_in') {
+                    message.error(TAOBAO_TMALL_BATCH_LOGIN_BLOCK_MSG);
+                    return;
+                  }
+                } catch (e) {
                 message.error(e instanceof Error ? e.message : tr("登录状态检测失败"));
-                return;
-              } finally {
-                setSubmitting(false);
+                  return;
+                } finally {
+                  setSubmitting(false);
+                }
               }
             } else {
               urls = parseUrlsFromTextarea(vals.urls ?? '');
@@ -532,9 +545,82 @@ export default function CollectBatchesPage() {
               }
             }
 
+            if (src === '1688') {
+              const validUrls = urls.filter(is1688CollectSupportedUrl);
+              const skippedCount = urls.length - validUrls.length;
+              if (skippedCount > 0) {
+                message.warning(trFormat("已跳过 {count} 条无效或不支持的链接，仅提交 {count1} 条有效商品详情页链接", { count: skippedCount, count1: validUrls.length }));
+              }
+              if (validUrls.length === 0) {
+                message.warning(tr("请输入有效的商品详情页链接。"));
+                return;
+              }
+              urls = validUrls;
+            }
+
+            if (src === 'pinduoduo' || src === 'pdd') {
+              const validUrls = urls.filter(isPinduoduoCollectSupportedUrl);
+              const skippedCount = urls.length - validUrls.length;
+              if (skippedCount > 0) {
+                message.warning(
+                  trFormat("已跳过 {count} 条无效或不支持的链接，仅提交 {count1} 条有效商品详情页链接", {
+                    count: skippedCount,
+                    count1: validUrls.length,
+                  }),
+                );
+              }
+              if (validUrls.length === 0) {
+                const unsupported = urls.find((url) => !isPinduoduoCollectSupportedUrl(url));
+                message.warning(pinduoduoUrlHint(unsupported ?? '') ?? tr("请输入拼多多商品详情页链接"));
+                return;
+              }
+              urls = validUrls;
+            }
+
+            if (useBrowserProfile && src === '1688') {
+              setSubmitting(true);
+              try {
+                const auth = await fetch1688AuthStatus();
+                if (auth.needVerification || auth.status === 'verification_required') {
+                  message.error(auth.message);
+                  return;
+                }
+                if (!auth.loggedIn || auth.status !== 'ok') {
+                  message.error(auth.message);
+                  return;
+                }
+              } catch (e) {
+                message.error(e instanceof Error ? e.message : tr("登录状态检测失败"));
+                return;
+              } finally {
+                setSubmitting(false);
+              }
+            }
+            if (useBrowserProfile && (src === 'pinduoduo' || src === 'pdd')) {
+              setSubmitting(true);
+              try {
+                const authUrl = urls.find(isPinduoduoCollectSupportedUrl);
+                if (!authUrl) return;
+                const auth = await checkPinduoduoLogin({ url: authUrl });
+                if (auth.needVerification || auth.status === 'verification_required') {
+                  message.error(tr("拼多多页面可能出现验证码或安全验证，请在采集浏览器中手动完成验证后重试。"));
+                  return;
+                }
+                if (!auth.loggedIn) {
+                  message.error(tr("当前未检测到登录态，任务可能因需要登录而失败，建议先完成登录后再采集。"));
+                  return;
+                }
+              } catch (e) {
+                message.error(e instanceof Error ? e.message : tr("登录状态检测失败"));
+                return;
+              } finally {
+                setSubmitting(false);
+              }
+            }
+
             setSubmitting(true);
             try {
-              const res = await createCollectBatch({ source: src, urls });
+              const res = await createCollectBatch({ source: src, urls, useBrowserProfile });
               const skipped = res.skippedCount ?? 0;
               message.success(
                 skipped > 0
@@ -576,6 +662,19 @@ export default function CollectBatchesPage() {
                 placeholder={tr("选择批量采集平台")}
               />
             </Form.Item>
+            {profileSource ? (
+              <Space>
+                <Switch
+                  aria-label={tr("使用已登录的采集浏览器（可选）")}
+                  checked={useBrowserProfile}
+                  onChange={setUseBrowserProfile}
+                />
+                <Typography.Text>
+                  {tr("使用已登录的采集浏览器（可选）")}
+                </Typography.Text>
+                {useBrowserProfile ? <Link to="/settings/collector">{tr("管理登录状态")}</Link> : null}
+              </Space>
+            ) : null}
             <Form.Item
               label={
                 <span>

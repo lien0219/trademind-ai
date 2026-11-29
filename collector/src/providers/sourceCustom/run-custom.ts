@@ -3,7 +3,7 @@ import type { BrowserManager } from '../../browser/manager.js';
 import type { CustomAccessReport, ExtractedFieldsSummary, QualityScoreSummary } from '../../types/access-status.js';
 import { getDefaultNavigationTimeoutMs } from '../../config/env.js';
 import { prepare1688OfferPage } from '../source1688/page-prep.js';
-import { assert1688PageCollectible, is1688CollectHost } from '../shared/page-guard.js';
+import { assert1688PageCollectible, is1688CollectHost } from '../source1688/access-guard.js';
 import {
   accessStatusToErrorCode,
   buildAccessSuggestion,
@@ -104,9 +104,8 @@ function fieldSummary(
     warnings.push('attributes_empty');
   }
 
-  warnings.push(SKU_LIMITATION_HINT);
-
   const qs = buildQualityScore(product, titleDiag);
+  if (!qs.skuSupported) warnings.push(SKU_LIMITATION_HINT);
   const qualityScore: QualityScoreSummary = {
     titleOk: qs.titleOk,
     priceOk: qs.priceOk,
@@ -247,7 +246,10 @@ export async function runCustomCollect(
       return '';
     }
   })();
-  const use1688Session = is1688CollectHost(host);
+  const profileKey = opts.profileKey?.trim() ?? '';
+  const useCustomProfile = Boolean(opts.useBrowserProfile && profileKey);
+  const is1688Source = is1688CollectHost(host);
+  const use1688Session = is1688Source && opts.useBrowserProfile === true && !useCustomProfile;
 
   const run = async (page: Page): Promise<CustomRunResult> => {
     const { httpStatus, navError } = await navigatePage(page, urlStr);
@@ -286,7 +288,7 @@ export async function runCustomCollect(
       throw new CustomCollectError(report.errorCode ?? 'NAVIGATION_FAILED', report, navError);
     }
 
-    if (use1688Session) {
+    if (is1688Source) {
       await prepare1688OfferPage(page, false);
     } else {
       await prepareGenericProductPage(page, urlStr);
@@ -295,14 +297,16 @@ export async function runCustomCollect(
     const signals = await evaluateGenericPageAccess(page, httpStatus);
     let accessStatus = resolveAccessStatusFromSignals(signals);
 
-    if (use1688Session && accessStatus === 'public') {
+    if (is1688Source && accessStatus === 'public') {
       try {
         await assert1688PageCollectible(page);
       } catch (e) {
         const msg = e instanceof Error ? e.message : String(e);
-        if (/PAGE_BLOCKED|VERIFY|verification/i.test(msg)) {
-          accessStatus = 'verify_required';
-        }
+        accessStatus = /LOGIN_REQUIRED|login_required/i.test(msg)
+          ? 'login_required'
+          : /PAGE_BLOCKED|VERIFY|verification/i.test(msg)
+            ? 'verify_required'
+            : 'blocked';
       }
     }
 
@@ -347,9 +351,7 @@ export async function runCustomCollect(
     };
   };
 
-  const profileKey = opts.profileKey?.trim() ?? '';
-  const useProfile = Boolean(opts.useBrowserProfile && profileKey);
-  if (useProfile) {
+  if (useCustomProfile) {
     return browser.withCustomProfilePage(profileKey, run);
   }
   return use1688Session ? browser.with1688Page(run) : browser.withPage(run);

@@ -32,10 +32,35 @@ func IsTaobaoEcosystemHost(hostname string) bool {
 	return false
 }
 
+func hasPositiveNumericTaobaoItemID(value string) bool {
+	id := strings.TrimSpace(value)
+	return id != "" && strings.Trim(id, "0123456789") == "" && strings.ContainsAny(id, "123456789")
+}
+
+func isTaobaoTmallProductDetailURL(u *url.URL, host string) bool {
+	path := strings.TrimSpace(u.Path)
+	if host == "world.taobao.com" {
+		parts := strings.Split(strings.Trim(path, "/"), "/")
+		if len(parts) != 2 || !strings.EqualFold(parts[0], "item") {
+			return false
+		}
+		item := parts[1]
+		lower := strings.ToLower(item)
+		for _, suffix := range []string{".htm", ".html"} {
+			if strings.HasSuffix(lower, suffix) {
+				id := item[:len(item)-len(suffix)]
+				return hasPositiveNumericTaobaoItemID(id)
+			}
+		}
+		return false
+	}
+	return strings.EqualFold(path, "/item.htm") && hasPositiveNumericTaobaoItemID(u.Query().Get("id"))
+}
+
 // ClassifyTaobaoTmallURL returns product_detail, unsupported_taobao, or empty when not taobao ecosystem.
 func ClassifyTaobaoTmallURL(urlStr string) string {
 	u, err := url.Parse(strings.TrimSpace(urlStr))
-	if err != nil {
+	if err != nil || u.User != nil || (!strings.EqualFold(u.Scheme, "http") && !strings.EqualFold(u.Scheme, "https")) {
 		return ""
 	}
 	host := strings.ToLower(strings.TrimSpace(u.Hostname()))
@@ -43,7 +68,10 @@ func ClassifyTaobaoTmallURL(urlStr string) string {
 		return ""
 	}
 	if _, ok := taobaoTmallSupportedProductHosts[host]; ok {
-		return "product_detail"
+		if isTaobaoTmallProductDetailURL(u, host) {
+			return "product_detail"
+		}
+		return "unsupported_taobao"
 	}
 	if IsTaobaoEcosystemHost(host) {
 		return "unsupported_taobao"

@@ -6,26 +6,21 @@ export type CollectProviderStatusPresentation = {
 };
 
 const COLLECT_PROVIDER_STATUS_TEXT = {
-  available: '已可用',
-  customBeta: '基础可用',
+  available: '\u5DF2\u5B9E\u73B0',
   beta: '测试中',
   planned: '规划中',
   disabled: '已禁用',
 } as const;
 
-/** Hub / 采集设置：按 source + status 展示采集器状态文案（custom+beta → 基础可用）。 */
+/** Hub / collection settings: display implementation status without claiming live production acceptance. */
 export function collectProviderStatusPresentation(
-  source: string,
+  _source: string,
   status: CollectProviderStatus,
 ): CollectProviderStatusPresentation {
-  const src = source.trim().toLowerCase();
   switch (status) {
     case 'available':
       return { text: COLLECT_PROVIDER_STATUS_TEXT.available, color: 'success' };
     case 'beta':
-      if (src === 'custom') {
-        return { text: COLLECT_PROVIDER_STATUS_TEXT.customBeta, color: 'blue' };
-      }
       return { text: COLLECT_PROVIDER_STATUS_TEXT.beta, color: 'processing' };
     case 'planned':
       return { text: COLLECT_PROVIDER_STATUS_TEXT.planned, color: 'default' };

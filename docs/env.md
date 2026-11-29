@@ -99,6 +99,8 @@ docker compose -f docker-compose.full.yml up -d --build
 | `DB_PASSWORD` | 明显占位值 | backend | 是 | 数据库密码；真实值只写入 `.env` 或 Secret Store。 |
 | `DB_NAME` | `trademind` | backend | 否 | 数据库名。 |
 | `DB_TIMEZONE` | `UTC` | backend | 否 | 数据库时区。 |
+| `MIGRATION_RUN_ON_STARTUP` | `true` | backend | 否 | 控制本地启动迁移锁。`staging` 和 `production` 的 PostgreSQL 始终加锁。 |
+| `MIGRATION_LOCK_TIMEOUT_SECONDS` | `120` | backend | 否 | PostgreSQL 分配固定会话并等待迁移锁的预算。 |
 | `DB_MAX_OPEN_CONNECTIONS` | `100` | backend | 否 | P7 数据库连接池最大打开连接数；生产非法配置 fail-fast。 |
 | `DB_MAX_IDLE_CONNECTIONS` | `10` | backend | 否 | P7 数据库连接池最大空闲连接数。 |
 | `DB_CONN_MAX_LIFETIME_SECONDS` | `3600` | backend | 否 | P7 单连接最大生命周期。 |
@@ -111,7 +113,7 @@ docker compose -f docker-compose.full.yml up -d --build
 
 ## Redis
 
-使用 Redis 7，与 Compose / CI 保持一致；本机服务和 `TEST_REDIS_URL` 指向的隔离实例也适用。OAuth 状态消费使用 `GETDEL`，Redis 5 / 6.0 不支持该命令。
+使用 Redis 7，与 Compose 和 CI 保持一致，也适用于 `TEST_REDIS_URL` 指向的隔离实例。OAuth 状态消费使用 `GETDEL`。`staging` 和 `production` 要求 Redis 连接成功才会继续启动，运行期间 Redis 异常会使 `/health/ready` 返回 503。
 
 | 变量 | 示例 / 默认 | 服务 | 敏感 | 说明 |
 | --- | --- | --- | --- | --- |
@@ -143,7 +145,7 @@ docker compose -f docker-compose.full.yml up -d --build
 
 | 变量前缀 | 示例变量 | 服务 | 说明 |
 | --- | --- | --- | --- |
-| `COLLECT_*` | `COLLECT_QUEUE_ENABLED`、`COLLECT_WORKER_CONCURRENCY`、`COLLECT_QUEUE_NAME`、`COLLECT_BATCH_MAX_URLS`、`COLLECT_BATCH_CONCURRENCY_1688`、`COLLECT_BATCH_DELAY_MIN_MS_1688`、`COLLECT_BATCH_DELAY_MAX_MS_1688`、`COLLECT_BATCH_RETRY_ON_BLOCKED`、`COLLECT_BATCH_RETRY_ON_TIMEOUT`、`COLLECT_BATCH_MAX_RETRIES_1688` | backend | 采集任务队列、批量 URL 限制、1688 批量节流与重试。settings **`collector`** 分组可覆盖 1688 批量项。 |
+| `COLLECT_*` | `COLLECT_QUEUE_ENABLED`、`COLLECT_WORKER_CONCURRENCY`、`COLLECT_QUEUE_NAME`、`COLLECT_BATCH_MAX_URLS`、`COLLECT_BATCH_CONCURRENCY_1688`、`COLLECT_BATCH_DELAY_MIN_MS_1688`、`COLLECT_BATCH_DELAY_MAX_MS_1688`、`COLLECT_BATCH_RETRY_ON_TIMEOUT`、`COLLECT_BATCH_MAX_RETRIES_1688` | backend | 采集任务队列、批量 URL 限制、1688 批量节流与重试。settings **`collector`** 分组可覆盖 1688 批量项。 |
 | `IMAGE_*` | `IMAGE_QUEUE_ENABLED`、`IMAGE_TASK_TIMEOUT_SECONDS` | backend | 图片任务队列与单次任务 Provider 调用超时。 |
 | `TRANSLATE_FONT_PATH` | — | backend | 可选。图片文字翻译程序绘制所用字体（TTF/TTC）；未设置时自动查找 Noto CJK / 微软雅黑 / 内置英文字体。Docker 镜像默认安装 `fonts-noto-cjk`。 |
 | `ORDER_SYNC_*` | `ORDER_SYNC_QUEUE_ENABLED`、`ORDER_SYNC_QUEUE_NAME` | backend | 平台订单同步任务。 |
@@ -205,7 +207,7 @@ docker compose -f docker-compose.full.yml up -d --build
 
 P10 reuses `APP_ENV=staging` as the only pre-production profile. Do not introduce a second `preproduction` runtime value. `.env.example` is the canonical non-secret contract; the target host copies it to `.env`, while database, Redis, application-key, JWT, and immutable-image values are injected externally.
 
-For pre-production, copy `.env.example` to `.env`, set `APP_ENV=staging`, and fill the target host's non-secret identities. The P10 preflight requires explicit, pairwise-distinct identities for development/test, pre-production, and production database and Redis resources. It also requires a distinct session namespace, non-overlapping cookie domains, distinct Admin/API endpoints, a non-local staging storage mode, a matching credentialed CORS origin, explicit migration/backup/restore targets, previous immutable images, and external secret references. Inline secret values, missing or unknown environments, and production targets fail closed.
+For pre-production, copy `.env.example` to `.env`, set `APP_ENV=staging`, and fill the target host's non-secret identities. The P10 preflight requires explicit, pairwise-distinct identities for development/test, pre-production, and production database and Redis resources. It also requires a distinct session namespace, non-overlapping cookie domains, distinct Admin/API endpoints, a non-local staging storage mode, a matching credentialed CORS origin, explicit migration, backup and restore targets, three immutable application images, and external secret references. The first deployment needs the current images. Rollback additionally needs the previous image set and a compatibility confirmation.
 
 `P10_PRODUCTION_RESTORE_ENABLED` must remain `false`. All real Provider/network/read/write, mutation, queue/worker, and automatic business retry flags remain disabled at L0. L3 exists only as an externally approved single-tenant, single-allowlisted-shop Douyin platform-draft write profile; it does not allow publishing online, inventory mutation, automatic business retry, unreviewed execution, or multi-shop expansion. Run the non-secret contract check with:
 
@@ -213,7 +215,9 @@ For pre-production, copy `.env.example` to `.env`, set `APP_ENV=staging`, and fi
 node scripts/preproduction-preflight.mjs --mode config
 ```
 
-Operational values must be supplied by the target host or managed secret system and must never be committed or printed in evidence.
+Set `PREPRODUCTION_DB_PASSWORD`, `PREPRODUCTION_REDIS_PASSWORD`, `PREPRODUCTION_APP_MASTER_KEY`, `PREPRODUCTION_JWT_SECRET` and `PREPRODUCTION_COLLECTOR_SERVICE_TOKEN` through the target host's managed secret source. The Collector token must contain at least 32 printable non-space ASCII characters, and Compose shares it only with the backend and Collector. Set `P10_COLLECTOR_SERVICE_TOKEN_REF` to the managed reference. Keep the general `COLLECTOR_SERVICE_TOKEN` empty for this environment.
+
+`P10_API_IMAGE`, `P10_ADMIN_IMAGE` and `P10_COLLECTOR_IMAGE` select the current release. `P10_PREVIOUS_API_IMAGE`, `P10_PREVIOUS_ADMIN_IMAGE` and `P10_PREVIOUS_COLLECTOR_IMAGE` select the rollback release. The host HTTPS reverse proxy reaches Admin at `127.0.0.1:18000` by default. `P10_ADMIN_BIND_PORT` changes this loopback port.
 
 历史阶段报告与冻结证据已从当前工作树清理；需要追溯时使用 Git 历史。当前运行说明只以 `.env`、`.env.example` 和本文件为准。
 

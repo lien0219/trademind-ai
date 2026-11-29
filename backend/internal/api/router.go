@@ -464,7 +464,6 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 		collectSvc.Source1688BatchConcurrency = dep.Config.CollectBatchConcurrency1688
 		collectSvc.Source1688BatchDelayMinMs = dep.Config.CollectBatchDelayMinMs1688
 		collectSvc.Source1688BatchDelayMaxMs = dep.Config.CollectBatchDelayMaxMs1688
-		collectSvc.BatchRetryOnBlocked = dep.Config.CollectBatchRetryOnBlocked
 		collectSvc.BatchRetryOnTimeout = dep.Config.CollectBatchRetryOnTimeout
 		collectSvc.Source1688BatchMaxRetries = dep.Config.CollectBatchMaxRetries1688
 		collectSvc.Settings = settingsSvc

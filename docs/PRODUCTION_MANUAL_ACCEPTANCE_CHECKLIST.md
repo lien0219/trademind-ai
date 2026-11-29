@@ -71,9 +71,9 @@ Automated regression is owned by GitHub Actions and does not complete this manua
 
 ## G. Recovery and Operations
 
-- [ ] Review `backup-preproduction.sh` artifact, checksum, metadata, retention configuration and environment guard.
+- [ ] Use `backup-preproduction.sh` and confirm restore with the dump and checksum copied to a different path. Confirm that a corrupted copy fails before any database is created.
 - [ ] Review `restore-preproduction.sh` explicit isolated target identity and production-restore denial.
-- [ ] Review `rollback-preproduction.sh` previous immutable image selection, readiness check and non-implicit database restore.
+- [ ] Use `rollback-preproduction.sh` to roll back all three application images to one compatible previous release. Verify service readiness and confirm that the database and volumes retain their contents.
 - [ ] Execute timed backup/restore/rollback and five kill-switch drills only after independent pre-production exists.
 - [ ] Record measured RPO/RTO, alert fire/recovery and dedicated-host performance evidence; do not infer these from code/build checks.
 
@@ -114,6 +114,28 @@ Status: **not signed off**. These checks do not authorize real platform writes.
 - [ ] Verify the exact delivery HEAD passes required CI, PostgreSQL/Redis isolation, migration compatibility, Race and relevant E2E/security checks before signing off. Skipped or cancelled checks remain outstanding.
 
 No schema migration is introduced by the localization changes. Rolling back code restores earlier behavior; the browser regional-display key may be cleared independently. Existing tenant migration and backup/restore requirements still apply.
+
+## J. Existing Business Workflows
+
+Use an isolated preproduction target with its own fresh database, Redis, uploads and Collector browser-profile/storage-state volumes; also verify a representative upgraded database. Record the tested source or image revision and the results in the release work order. Never point acceptance task creation or product sample collection at the production backend or production data volumes.
+
+- [ ] Deploy the three images from one Release to the isolated preproduction target. Confirm readiness with PostgreSQL and Redis, fail startup with Redis absent, and observe readiness failure and recovery during a Redis interruption. Verify performance test mode is disabled and no performance accounts are created. Exercise Admin and its API proxy through the preproduction HTTPS ingress, then verify the authenticated Collector probe and Chromium in the isolated network. Production deployment may receive its separately approved health/readiness smoke only; it is not a product-collection test target.
+- [ ] Run two concurrent PostgreSQL startups and verify migration serialization. Restore the verified off-host backup to an isolated target and confirm application rollback compatibility and the measured recovery objectives.
+
+### Collector live-sample boundary
+
+Collector tasks persist task status, diagnostics and raw collection results inside TradeMind even when the external product page is only being read. Therefore, live product-page samples belong in isolated preproduction, never in production. The external platform must not receive business mutations from acceptance.
+
+- [ ] Before a live sample, confirm the isolated target/release revision, approved provider and URL type, permitted platform access, a dedicated revocable test account when login is required, one controlled sample URL, business-required fields, and a reviewer. Begin with a clean anonymous browser context; test a dedicated browser Profile separately only when required. Never use production cookies, browser profiles, shops or credentials.
+- [ ] Collect one URL at a time with batch collection disabled and the lowest approved concurrency. Use only the provider's documented throttle. Do not manually replay requests or trigger batch retries for live samples. If an unexpected retry or repeated navigation occurs, stop the sample and review it in the isolated environment.
+- [ ] Review the product page and the Collector result side by side for title, price/currency, main/detail images, attributes and SKU/stock only where those fields are required and publicly/authorizedly exposed. Missing, ambiguous or inaccessible fields remain missing/partial; do not infer or fabricate values. Record per-source pass/partial/fail and the field-level discrepancy in the existing release work order, not a new repository artifact.
+- [ ] Stop immediately on login walls, CAPTCHA, bot challenges, access denial, unexpected redirects or uncertain external request semantics. Record the access outcome as blocked/login/verification-required and the missing fields; do not bypass challenges, rotate identities, evade rate limits, or try another account to defeat a block.
+- [ ] Confirm no platform-side product, listing, order, shop-setting or other business write occurred. If page behavior or outbound requests make read-only intent uncertain, stop and do not sign off that provider.
+- [ ] Exercise collection through product draft and AI review/apply/undo only against isolated preproduction data, including expired test browser sessions, provider errors, partial results and on-screen recovery. Run each approved provider separately with controlled samples. SHEIN/Temu remain out of live acceptance while their status is planned; record unsupported providers as not applicable, not passed.
+- [ ] Exercise registration, invitation, password reset and task notification through a controlled SMTP mailbox. Verify language, delivery, expiry, session revocation and failed delivery feedback.
+- [ ] Reconcile a paid order through SKU matching, single-warehouse reservation, picking, pack verification, shipment and a return. Interrupt and manually resume fulfillment. Verify one shipment, one stock deduction, retained audit facts and rejection of SKU changes after a successful inventory event.
+- [ ] Verify purchase approval, partial receipt and original-receipt return with separate roles. Reconcile warehouse balances and immutable movement quantities after duplicate submission and a stale revision.
+- [ ] Import and reconcile controlled settlement, carrier, warehouse and advertising fee samples. Check refund status, historical cost gaps, ambiguous currency, confirmed exchange-rate snapshots and CSV values against source records.
 
 ## Real Platform Acceptance
 

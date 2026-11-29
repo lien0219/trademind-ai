@@ -20,10 +20,10 @@ for (const viewport of [
 ]) {
   test(`@smoke keeps the page title readable above its description at ${viewport.width}`, async ({ admin, page }) => {
     await page.setViewportSize(viewport);
-    await admin.goto("/orders/sku-matches");
+    await admin.goto("/collect/browser-profiles");
     const title = page.locator(".tm-page-container .ant-page-header-heading-title");
     const description = page.locator(".tm-page-container .ant-page-header-heading-sub-title");
-    await expect(title).toHaveText("规格绑定");
+    await expect(title).toHaveText("\u91c7\u96c6\u6d4f\u89c8\u5668\u767b\u5f55\u72b6\u6001");
     await expect(description).toBeVisible();
     const metrics = await title.evaluate((element) => ({
       clientWidth: element.clientWidth,
@@ -1019,6 +1019,8 @@ test.describe("@smoke Admin route smoke", () => {
     const avatar = page.locator(".tm-app-top-nav__avatar");
 
     await expect(sendTestButton).toBeVisible();
+    await expect(page.getByText("测试邮件 - TradeMind", { exact: true })).toBeVisible();
+    await expect(page.getByText("预览使用安全沙箱，不会发送邮件。模板修改需要单独保存。", { exact: true })).toHaveCount(0);
     await expect(avatar).toBeVisible();
     await expect(avatar).toHaveText("E");
 
