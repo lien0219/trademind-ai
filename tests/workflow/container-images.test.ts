@@ -22,6 +22,7 @@ const packageJson = JSON.parse(readFileSync(path.join(root, 'package.json'), 'ut
 };
 const pnpmVersion = packageJson.packageManager.replace(/^pnpm@/u, '');
 const nodeDockerfiles = ['admin/Dockerfile', 'collector/Dockerfile'];
+const backendDockerfile = readFileSync(path.join(root, 'backend', 'Dockerfile'), 'utf8');
 const collectorDockerfile = readFileSync(path.join(root, 'collector', 'Dockerfile'), 'utf8');
 const workflowConfig = parse(workflow) as { jobs: { scan: { steps: Array<{ id?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string }> } } };
 const postinstallScript = 'scripts/patch-pro-field-antd-select.mjs';
@@ -30,6 +31,24 @@ const dockerIgnorePatterns = readFileSync(path.join(root, '.dockerignore'), 'utf
   .filter(Boolean);
 
 describe('container image release workflow', () => {
+  it('upgrades Debian base packages in backend and collector runtime images', () => {
+    const backendRuntime = backendDockerfile.slice(backendDockerfile.indexOf('FROM debian:bookworm-slim AS runtime'));
+    const collectorRuntime = collectorDockerfile.slice(collectorDockerfile.indexOf('FROM node:24-bookworm-slim AS runtime'));
+
+    for (const [name, runtime] of [
+      ['backend', backendRuntime],
+      ['collector', collectorRuntime],
+    ] as const) {
+      const updateIndex = runtime.indexOf('apt-get update');
+      const upgradeIndex = runtime.indexOf('apt-get upgrade -y --no-install-recommends');
+      const installIndex = runtime.indexOf('apt-get install -y --no-install-recommends');
+
+      expect(updateIndex, `${name} runtime must refresh Debian package indexes`).toBeGreaterThanOrEqual(0);
+      expect(upgradeIndex, `${name} runtime must apply available Debian security updates`).toBeGreaterThan(updateIndex);
+      expect(installIndex, `${name} runtime must install its runtime dependencies after updating base packages`).toBeGreaterThan(upgradeIndex);
+    }
+  });
+
   it('installs the repository pnpm version without relying on Corepack', () => {
     for (const dockerfile of nodeDockerfiles) {
       const source = readFileSync(path.join(root, dockerfile), 'utf8');

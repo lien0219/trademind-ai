@@ -13,6 +13,7 @@ RUN CGO_ENABLED=0 go build -trimpath -ldflags="-s -w" -o /out/trademind-backend 
 FROM debian:bookworm-slim AS runtime
 
 RUN apt-get update \
+  && apt-get upgrade -y --no-install-recommends \
   && apt-get install -y --no-install-recommends ca-certificates tzdata curl \
     fonts-noto-cjk fonts-dejavu-core fontconfig \
   && fc-cache -f \
