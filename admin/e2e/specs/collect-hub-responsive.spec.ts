@@ -242,6 +242,7 @@ test.describe('@smoke @collect-pinduoduo-url-boundary', () => {
 
       await admin.goto('/collect/tasks?source=1688');
       const offerTaskUrl = page.getByLabel('\u94fe\u63a5');
+      await expect(page.getByRole('switch', { name: "使用已登录的采集浏览器（可选）" })).not.toBeChecked();
       await expect(offerTaskUrl).toBeVisible();
       await offerTaskUrl.fill('https://detail.1688.com/offer/not-an-id.html');
       await expect(page.getByRole('button', { name: '\u63d0\u4ea4' })).toBeDisabled();
