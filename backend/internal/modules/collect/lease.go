@@ -79,42 +79,21 @@ func (s *Service) finishCollectTask(ctx context.Context, taskID uuid.UUID, worke
 
 // RecoverLeaseExpired is invoked by the task reaper when locked_until passes.
 func (s *Service) RecoverLeaseExpired(ctx context.Context, taskID uuid.UUID) error {
-	if s == nil || s.DB == nil {
-		return fmt.Errorf("collect: no db")
-	}
 	now := time.Now().UTC()
-	var task CollectTask
-	if err := s.DB.WithContext(ctx).First(&task, "id = ?", taskID).Error; err != nil {
-		return err
-	}
-	if task.Status != StatusRunning || task.LockedUntil == nil || !task.LockedUntil.Before(now) {
-		return nil
-	}
-	_ = s.DB.WithContext(ctx).Model(&CollectTask{}).Where("id = ?", taskID).
-		Updates(map[string]interface{}{
-			"locked_by":    nil,
-			"locked_until": nil,
-			"execution_id": nil,
-			"heartbeat_at": nil,
-			"updated_at":   now,
-		}).Error
-	if err := s.DB.WithContext(ctx).First(&task, "id = ?", taskID).Error; err != nil {
-		return err
-	}
-	s.RecordTaskEvent(ctx, &task, TaskEventInput{
-		EventType:    EventWorkerLeaseExpired,
-		FromStatus:   StatusRunning,
-		Message:      "worker lease expired",
-		ErrorMessage: "worker lease expired",
-		RetryCount:   task.RetryCount,
-		MaxRetries:   s.effectiveMaxRetries(&task),
-	})
-	s.handleCollectJobError(ctx, &task, fmt.Errorf("worker lease expired"), "", nil)
-	return nil
+	return s.recoverUnconfirmedCollectTask(ctx, taskID,
+		"locked_until < ?", now, EventWorkerLeaseExpired)
 }
 
 // RecoverLegacyRunning handles historical running rows without lease metadata.
 func (s *Service) RecoverLegacyRunning(ctx context.Context, taskID uuid.UUID, legacyCutoff time.Time) error {
+	return s.recoverUnconfirmedCollectTask(ctx, taskID,
+		"(locked_by IS NULL OR locked_until IS NULL) AND updated_at < ?", legacyCutoff, EventWorkerLeaseRecovered)
+}
+
+// No durable marker proves whether an interrupted worker already dispatched a
+// request. Do not replay it automatically, and do not race a renewed lease or a
+// completed import with a separate unconditional status update.
+func (s *Service) recoverUnconfirmedCollectTask(ctx context.Context, taskID uuid.UUID, condition string, cutoff time.Time, event string) error {
 	if s == nil || s.DB == nil {
 		return fmt.Errorf("collect: no db")
 	}
@@ -122,36 +101,29 @@ func (s *Service) RecoverLegacyRunning(ctx context.Context, taskID uuid.UUID, le
 	if err := s.DB.WithContext(ctx).First(&task, "id = ?", taskID).Error; err != nil {
 		return err
 	}
-	if task.Status != StatusRunning {
-		return nil
-	}
-	if task.LockedBy != nil && task.LockedUntil != nil {
-		return nil
-	}
-	if !task.UpdatedAt.Before(legacyCutoff) {
-		return nil
-	}
+	outcome := uncertainCollectOutcome(nil)
 	now := time.Now().UTC()
-	_ = s.DB.WithContext(ctx).Model(&CollectTask{}).Where("id = ?", taskID).
-		Updates(map[string]interface{}{
-			"locked_by":    nil,
-			"locked_until": nil,
-			"execution_id": nil,
-			"heartbeat_at": nil,
-			"updated_at":   now,
-		}).Error
-	if err := s.DB.WithContext(ctx).First(&task, "id = ?", taskID).Error; err != nil {
-		return err
+	res := s.DB.WithContext(ctx).Model(&CollectTask{}).
+		Where("id = ? AND status = ? AND lock_version = ?", taskID, StatusRunning, task.LockVersion).
+		Where(condition, cutoff).
+		Updates(map[string]any{
+			"status": StatusFailed, "error_message": outcome.Message, "finished_at": now,
+			"next_retry_at": nil, "retry_enqueued_at": nil,
+			"locked_by": nil, "locked_until": nil, "execution_id": nil, "heartbeat_at": nil,
+			"updated_at": now,
+		})
+	if res.Error != nil || res.RowsAffected == 0 {
+		return res.Error
 	}
 	s.RecordTaskEvent(ctx, &task, TaskEventInput{
-		EventType:    EventWorkerLeaseRecovered,
-		FromStatus:   StatusRunning,
-		Message:      "legacy running task recovered (no lease)",
-		ErrorMessage: "legacy running task recovered",
-		RetryCount:   task.RetryCount,
-		MaxRetries:   s.effectiveMaxRetries(&task),
+		EventType: event, FromStatus: StatusRunning, ToStatus: StatusFailed,
+		Message: outcome.Message, ErrorMessage: outcome.Message,
+		RetryCount: task.RetryCount, MaxRetries: s.effectiveMaxRetries(&task),
 	})
-	s.handleCollectJobError(ctx, &task, fmt.Errorf("legacy running task recovered"), "", nil)
+	s.observeCollectWorkerEvent(&task, "worker_interrupted")
+	payload := collectorRejectExtras(outcome)
+	payload["retryable"] = false
+	s.recordCollectTaskFailure(ctx, &task, StatusRunning, outcome.Message, payload)
 	return nil
 }
 

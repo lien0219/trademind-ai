@@ -49,7 +49,7 @@ func (h *Handler) ListProviders(c *gin.Context) {
 		response.Fail(c, 500, response.CodeInternalError, "collect unavailable")
 		return
 	}
-	out := h.Svc.ResolveCollectProviders(c.Request.Context())
+	out := h.Svc.collectProviderCatalog(c.Request.Context())
 	response.OK(c, out)
 }
 
@@ -66,7 +66,7 @@ func (h *Handler) Create(c *gin.Context) {
 	}
 	out, err := h.Svc.CreateTaskAsync(c, body, collectAdminUUID(c))
 	if err != nil {
-		if errors.Is(err, ErrRedisQueueUnavailable) || errors.Is(err, ErrCollectQueueDisabled) {
+		if errors.Is(err, ErrRedisQueueUnavailable) || errors.Is(err, ErrCollectQueueDisabled) || errors.Is(err, ErrCollectCatalogUnavailable) {
 			response.Fail(c, http.StatusServiceUnavailable, response.CodeServiceUnavailable, err.Error())
 			return
 		}

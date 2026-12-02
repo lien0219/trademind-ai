@@ -1,28 +1,43 @@
-/** 采集字段英文名 → 用户可见中文 */
-const COLLECT_FIELD_TITLE_LABEL = '商品标题';
+import { tr } from '@/i18n';
 
-export const COLLECT_FIELD_LABELS: Record<string, string> = {
-  title: COLLECT_FIELD_TITLE_LABEL,
-  price: '商品价格',
-  mainImage: '商品主图',
-  mainImages: '商品主图',
-  descriptionImages: '详情图片',
-  detailImages: '详情图片',
-  detailImagesCount: '详情图片',
-  attributes: '商品参数',
-  attributesCount: '商品参数',
-  skus: '商品规格',
-};
+/** Collection field keys mapped to localized display labels. */
+const collectFieldLabelEntries = [
+  ['title', '标题'],
+  ['price', '价格'],
+  ['mainImage', '主图'],
+  ['mainImages', '主图'],
+  ['main_images', '主图'],
+  ['descriptionImages', '详情图'],
+  ['description_images', '详情图'],
+  ['detailImages', '详情图'],
+  ['detail_images', '详情图'],
+  ['detailImagesCount', '详情图'],
+  ['attributes', '属性'],
+  ['attributesCount', '属性'],
+  ['skus', '规格'],
+  ['sku', '规格'],
+  ['stock', '库存'],
+] as const;
+
+export const COLLECT_FIELD_LABELS = Object.fromEntries(collectFieldLabelEntries) as Record<string, string>;
 
 export function mapCollectFieldLabel(field: string): string {
   const key = field.trim();
-  return COLLECT_FIELD_LABELS[key] ?? key;
+  const label = COLLECT_FIELD_LABELS[key];
+  return label ? tr(label) : key;
 }
 
 /** 采集/规则测试错误码 → 用户可见短标题（不展示英文码） */
 export function mapCollectorErrorCodeLabel(code?: string | null): string {
   const c = (code ?? '').trim().toUpperCase();
   switch (c) {
+    case 'RATE_LIMITED':
+      return '访问限流';
+    case 'COLLECTOR_RESPONSE_TIMEOUT':
+    case 'COLLECTOR_OUTCOME_UNKNOWN':
+      return '采集结果未确认';
+    case 'COLLECTOR_AUTH_REJECTED':
+      return '采集服务鉴权失败';
     case 'LOGIN_REQUIRED':
       return '页面需要登录';
     case 'PAGE_BLOCKED_OR_VERIFY_REQUIRED':
@@ -98,6 +113,13 @@ export function mapCollectorErrorCodeDetail(code?: string | null, source?: strin
   const isTb = src === 'taobao_tmall' || src === 'taobao';
 
   switch (c) {
+    case 'RATE_LIMITED':
+      return '目标来源限制了访问频率，确认访问策略后再试。';
+    case 'COLLECTOR_RESPONSE_TIMEOUT':
+    case 'COLLECTOR_OUTCOME_UNKNOWN':
+      return '先确认上一轮采集已结束，再手动重试。';
+    case 'COLLECTOR_AUTH_REJECTED':
+      return '请联系管理员检查采集服务配置。';
     case 'LOGIN_REQUIRED':
       return isPdd
         ? '该页面需要登录后才能采集。请打开拼多多采集浏览器完成登录或微信扫码授权后重试。'
@@ -188,6 +210,19 @@ export function mapCollectorErrorCodeDetail(code?: string | null, source?: strin
 export function mapCollectErrorMessage(err: unknown, source?: string | null): string {
   const raw = err instanceof Error ? err.message : String(err ?? '');
   const upper = raw.toUpperCase();
+
+  if (raw.includes('collector catalog unavailable')) {
+    return '采集来源加载失败';
+  }
+  if (raw.includes('verify the previous attempt before retrying')) {
+    return mapCollectorErrorCodeDetail('COLLECTOR_OUTCOME_UNKNOWN', source);
+  }
+  if (raw.includes('collector service authentication rejected')) {
+    return mapCollectorErrorCodeDetail('COLLECTOR_AUTH_REJECTED', source);
+  }
+  if (upper.includes('RATE_LIMITED') || raw.includes('is rate limited') || raw.includes('returned HTTP 429')) {
+    return mapCollectorErrorCodeDetail('RATE_LIMITED', source);
+  }
 
   if (
     upper.includes('CUSTOM_COLLECT_PROVIDER_CONFLICT') ||

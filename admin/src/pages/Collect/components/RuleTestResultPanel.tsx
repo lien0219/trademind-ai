@@ -179,7 +179,7 @@ export function RuleTestResultPanel({ result, showProduct = true, compact = fals
           <Descriptions.Item label={tr("未识别项")}>
             <Space wrap>
               {result.missingFields.map((f) => (
-                <Tag key={f}>{tr(mapCollectFieldLabel(f))}</Tag>
+                <Tag key={f}>{mapCollectFieldLabel(f)}</Tag>
               ))}
             </Space>
           </Descriptions.Item>

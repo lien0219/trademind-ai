@@ -352,73 +352,76 @@ func (c *CollectorClient) CollectWithTimeout(ctx context.Context, source, rawURL
 	req.Header.Set("Content-Type", "application/json")
 	c.authorize(req)
 
-	httpClient := c.Client
-	if timeout > 0 {
-		httpClient = &http.Client{Timeout: timeout}
-	}
-
-	resp, err := httpClient.Do(req)
+	resp, err := c.doCollectRequest(req, timeout)
 	if err != nil {
-		return nil, fmt.Errorf("collector request: %w", err)
+		return nil, uncertainCollectOutcome(err)
 	}
 	defer resp.Body.Close()
 
+	switch resp.StatusCode {
+	case http.StatusTooManyRequests:
+		return nil, &CollectorRejectedError{Code: "RATE_LIMITED", Message: "collection is rate limited; retry only after reviewing the source policy"}
+	case http.StatusUnauthorized, http.StatusForbidden:
+		return nil, &CollectorRejectedError{Code: "COLLECTOR_AUTH_REJECTED", Message: "collector service authentication rejected; check service configuration"}
+	case http.StatusGatewayTimeout:
+		return nil, uncertainCollectOutcome(context.DeadlineExceeded)
+	case http.StatusOK, http.StatusUnprocessableEntity:
+	default:
+		return nil, uncertainCollectOutcome(nil)
+	}
 	respBody, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		return nil, fmt.Errorf("collector read body: %w", err)
+		return nil, uncertainCollectOutcome(err)
 	}
-
 	var env collectEnvelope
 	if err := json.Unmarshal(respBody, &env); err != nil {
-		return nil, fmt.Errorf("collector invalid json (http %d): %w", resp.StatusCode, err)
+		return nil, uncertainCollectOutcome(nil)
 	}
+	if !env.OK && env.Error != nil && strings.TrimSpace(env.Error.Code) != "" {
+		return nil, &CollectorRejectedError{Code: env.Error.Code, Message: env.Error.Message, AccessReport: env.Data}
+	}
+	if resp.StatusCode != http.StatusOK || !env.OK || env.Error != nil {
+		return nil, uncertainCollectOutcome(nil)
+	}
+	var wrap collectDataProduct
+	if err := json.Unmarshal(env.Data, &wrap); err != nil || len(wrap.Product) == 0 || bytes.Equal(wrap.Product, []byte("null")) {
+		return nil, uncertainCollectOutcome(nil)
+	}
+	return &CollectOutcome{ProductJSON: wrap.Product}, nil
+}
 
-	switch resp.StatusCode {
-	case http.StatusOK:
-		if !env.OK || env.Error != nil {
-			msg := "collector returned error"
-			code := "UNKNOWN"
-			if env.Error != nil {
-				if env.Error.Message != "" {
-					msg = env.Error.Message
-				}
-				if env.Error.Code != "" {
-					code = env.Error.Code
-				}
-			}
-			return nil, &CollectorRejectedError{Code: code, Message: msg}
-		}
-		var wrap collectDataProduct
-		if err := json.Unmarshal(env.Data, &wrap); err != nil {
-			return nil, fmt.Errorf("collector parse data: %w", err)
-		}
-		if len(wrap.Product) == 0 {
-			return nil, errors.New("collector returned empty product")
-		}
-		return &CollectOutcome{ProductJSON: wrap.Product}, nil
+// A service redirect is not part of the Collector contract. In particular, do not
+// submit a second POST or forward the service credential to a redirect target.
+func (c *CollectorClient) doCollectRequest(req *http.Request, timeout time.Duration) (*http.Response, error) {
+	client := *c.Client
+	client.CheckRedirect = func(*http.Request, []*http.Request) error { return http.ErrUseLastResponse }
+	if timeout > 0 {
+		client.Timeout = timeout
+	}
+	return client.Do(req)
+}
 
-	case http.StatusUnprocessableEntity:
-		rej := &CollectorRejectedError{Code: "UNPROCESSABLE", Message: string(respBody)}
-		if env.Error != nil {
-			rej.Code = env.Error.Code
-			rej.Message = env.Error.Message
-		}
-		if len(env.Data) > 0 {
-			rej.AccessReport = env.Data
-		}
-		return nil, rej
+func uncertainCollectOutcome(err error) *CollectorRejectedError {
+	const msg = "collector outcome unknown; verify the previous attempt before retrying"
+	var timeout interface{ Timeout() bool }
+	if errors.Is(err, context.DeadlineExceeded) || (errors.As(err, &timeout) && timeout.Timeout()) {
+		return &CollectorRejectedError{Code: "COLLECTOR_RESPONSE_TIMEOUT", Message: "collector response timed out; verify the previous attempt before retrying"}
+	}
+	return &CollectorRejectedError{Code: "COLLECTOR_OUTCOME_UNKNOWN", Message: msg}
+}
 
+func isUncertainCollectOutcome(err error) bool {
+	switch collectorErrorCode(err) {
+	case "COLLECTOR_OUTCOME_UNKNOWN", "COLLECTOR_RESPONSE_TIMEOUT":
+		return true
 	default:
-		if env.Error != nil && env.Error.Message != "" {
-			return nil, fmt.Errorf("collector http %d: %s", resp.StatusCode, env.Error.Message)
-		}
-		return nil, fmt.Errorf("collector http %d: %s", resp.StatusCode, strings.TrimSpace(string(respBody)))
+		return false
 	}
 }
 
 // FetchProviders calls GET /v1/providers with a short timeout (independent of Collect timeout).
 func (c *CollectorClient) FetchProviders(parent context.Context) ([]CollectProviderDTO, error) {
-	if c == nil || strings.TrimSpace(c.BaseURL) == "" {
+	if c == nil || c.Client == nil || strings.TrimSpace(c.BaseURL) == "" {
 		return nil, fmt.Errorf("collector client unavailable")
 	}
 	ctx := parent
@@ -433,8 +436,7 @@ func (c *CollectorClient) FetchProviders(parent context.Context) ([]CollectProvi
 		return nil, err
 	}
 	c.authorize(req)
-	client := &http.Client{Timeout: 3 * time.Second}
-	resp, err := client.Do(req)
+	resp, err := c.doCollectRequest(req, 3*time.Second)
 	if err != nil {
 		return nil, err
 	}

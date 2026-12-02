@@ -105,3 +105,38 @@ func TestRecoverStalePendingKeysetIncludesIdenticalTimestamps(t *testing.T) {
 	require.Len(t, second, 1)
 	require.Equal(t, rows[len(rows)-1].ID, second[0].ID)
 }
+
+func TestCollectWorkerRecoveryDoesNotReplayUnconfirmedNavigation(t *testing.T) {
+	for _, leased := range []bool{false, true} {
+		t.Run(fmt.Sprint(leased), func(t *testing.T) {
+			db := openCollectRecoveryTestDB(t)
+			svc := &Service{DB: db, AutoRetryEnabled: true}
+			old := time.Now().UTC().Add(-time.Hour)
+			task := CollectTask{Source: "1688", SourceURL: "https://detail.1688.com/offer/1.html", Status: StatusRunning}
+			if leased {
+				worker := "dead-worker"
+				run := uuid.NewString()
+				task.LockedBy, task.LockedUntil, task.ExecutionID = &worker, &old, &run
+			}
+			require.NoError(t, db.Create(&task).Error)
+			require.NoError(t, db.Model(&task).UpdateColumn("updated_at", old).Error)
+			for i := 0; i < 2; i++ {
+				if leased {
+					require.NoError(t, svc.RecoverLeaseExpired(t.Context(), task.ID))
+				} else {
+					require.NoError(t, svc.RecoverLegacyRunning(t.Context(), task.ID, old.Add(time.Minute)))
+				}
+			}
+			var stored CollectTask
+			require.NoError(t, db.First(&stored, "id = ?", task.ID).Error)
+			require.Equal(t, StatusFailed, stored.Status)
+			require.Nil(t, stored.NextRetryAt)
+			require.Nil(t, stored.LockedBy)
+			require.Zero(t, stored.RetryCount)
+			var events []CollectTaskEvent
+			require.NoError(t, db.Where("task_id = ? AND event_type = ?", task.ID, EventTaskFailed).Find(&events).Error)
+			require.Len(t, events, 1)
+			require.Contains(t, string(events[0].Payload), "COLLECTOR_OUTCOME_UNKNOWN")
+		})
+	}
+}

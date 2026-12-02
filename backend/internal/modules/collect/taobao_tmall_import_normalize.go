@@ -47,12 +47,15 @@ func normalizeTaobaoTmallImport(source string, n *normalizedProduct, fullJSON js
 		params.SKUs[i].ImageURL = normalizeTaobaoTmallImageURL(params.SKUs[i].ImageURL)
 	}
 
+	generatedCompatibilitySKU := false
 	if len(params.SKUs) == 0 && raw.Raw.ProductPrice != nil && *raw.Raw.ProductPrice > 0 {
 		price := *raw.Raw.ProductPrice
 		params.SKUs = []product.ImportSKUParams{{
 			SKUName: "默认规格",
 			Price:   &price,
+			RawSKU:  compatibilityPlaceholderSKUData(),
 		}}
+		generatedCompatibilitySKU = true
 	}
 
 	fullJSON = mergeRawExtractProvider(
@@ -65,6 +68,9 @@ func normalizeTaobaoTmallImport(source string, n *normalizedProduct, fullJSON js
 		raw.Raw.PriceMax,
 		raw.Raw.PriceRange,
 	)
+	if generatedCompatibilitySKU {
+		fullJSON = markCompatibilitySKUAsPartialResult(fullJSON)
+	}
 
 	return params, fullJSON
 }

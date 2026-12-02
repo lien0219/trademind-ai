@@ -131,22 +131,5 @@ export function detectCustomCollectPlatform(urlStr: string): CustomCollectPlatfo
 }
 
 
-export const CUSTOM_COLLECT_CARD_NOTES =
-  '商品规格、库存、动态价格不保证完整。使用前建议先测试采集规则。已支持的平台请优先使用专用采集器；自定义链接批量采集暂未开放。';
-
-export const DEDICATED_COLLECT_CARD_NOTES =
-  '专用采集器适合采集完整商品数据，含商品规格与库存；已针对平台页面结构专门适配，识别更稳定。';
-
-export const COLLECT_HUB_TYPE_HINT = {
-  dedicated: {
-    get title() { return tr('专用采集器'); },
-    get summary() { return tr('适合采集完整商品数据（含规格、库存等），已针对平台专门适配。'); },
-  },
-  custom: {
-    get title() { return tr('自定义采集器'); },
-    get summary() { return tr('适合采集页面基础信息（标题、价格、图片、参数）；SKU / 库存 / 动态价格不保证完整。'); },
-  },
-} as const;
-
 export const CUSTOM_BATCH_DISABLED_TOOLTIP =
-  '已支持的平台请优先使用专用采集器；自定义链接批量采集暂未开放。';
+  '自定义采集规则按网站单独配置，暂不支持批量。';

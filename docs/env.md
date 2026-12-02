@@ -126,7 +126,7 @@ docker compose -f docker-compose.full.yml up -d --build
 | 变量 | 示例 / 默认 | 服务 | 敏感 | 说明 |
 | --- | --- | --- | --- | --- |
 | `COLLECTOR_BASE_URL` | `http://127.0.0.1:3100` | backend | 否 | Go API 调用 Collector 的基础地址。 |
-| `COLLECTOR_TIMEOUT_SECONDS` | `120` | backend | 否 | 后端调用 Collector 超时；淘宝/天猫任务会按页面打开超时自动放宽（约 `gotoTimeoutMs + 90s`）。 |
+| `COLLECTOR_TIMEOUT_SECONDS` | `120` | backend | 否 | 后端调用 Collector 超时；普通采集任务上限 300 秒，淘宝/天猫可按 `gotoTimeoutMs + 90s` 放宽，但不超过该上限。 |
 | `COLLECTOR_SERVICE_TOKEN` | 空 | backend / collector | 是 | 后端与 Collector 共用的内部 Bearer Token。Collector 除 `/health` 外的接口均要求该 Token；production 必须使用至少 32 字符的独立随机值，完整 Compose 启动时必须显式提供。 |
 | `COLLECTOR_HTTP_ADDR` | `:3100` / `:3001` | collector | 否 | Collector 监听地址。 |
 | `COLLECTOR_MAX_REQUEST_BODY_BYTES` | `1048576` | collector | 否 | Collector JSON 请求体上限，允许 1 KiB 至 16 MiB；非法配置回退为 1 MiB。 |
@@ -145,7 +145,7 @@ docker compose -f docker-compose.full.yml up -d --build
 
 | 变量前缀 | 示例变量 | 服务 | 说明 |
 | --- | --- | --- | --- |
-| `COLLECT_*` | `COLLECT_QUEUE_ENABLED`、`COLLECT_WORKER_CONCURRENCY`、`COLLECT_QUEUE_NAME`、`COLLECT_BATCH_MAX_URLS`、`COLLECT_BATCH_CONCURRENCY_1688`、`COLLECT_BATCH_DELAY_MIN_MS_1688`、`COLLECT_BATCH_DELAY_MAX_MS_1688`、`COLLECT_BATCH_RETRY_ON_TIMEOUT`、`COLLECT_BATCH_MAX_RETRIES_1688` | backend | 采集任务队列、批量 URL 限制、1688 批量节流与重试。settings **`collector`** 分组可覆盖 1688 批量项。 |
+| `COLLECT_*` | `COLLECT_QUEUE_ENABLED`、`COLLECT_WORKER_CONCURRENCY`、`COLLECT_QUEUE_NAME`、`COLLECT_BATCH_MAX_URLS`、`COLLECT_BATCH_CONCURRENCY_1688`、`COLLECT_BATCH_DELAY_MIN_MS_1688`、`COLLECT_BATCH_DELAY_MAX_MS_1688`、`COLLECT_BATCH_RETRY_ON_TIMEOUT`、`COLLECT_BATCH_MAX_RETRIES_1688` | backend | 采集任务队列、批量 URL 限制、来源派发与重试。settings **`collector`** 分组可覆盖 1688 批量项。来源并发与最小派发间隔同时约束单条和批次，批次随机延时仍单独保留。见 [派发与异常恢复](provider.md#采集派发与异常恢复)。 |
 | `IMAGE_*` | `IMAGE_QUEUE_ENABLED`、`IMAGE_TASK_TIMEOUT_SECONDS` | backend | 图片任务队列与单次任务 Provider 调用超时。 |
 | `TRANSLATE_FONT_PATH` | — | backend | 可选。图片文字翻译程序绘制所用字体（TTF/TTC）；未设置时自动查找 Noto CJK / 微软雅黑 / 内置英文字体。Docker 镜像默认安装 `fonts-noto-cjk`。 |
 | `ORDER_SYNC_*` | `ORDER_SYNC_QUEUE_ENABLED`、`ORDER_SYNC_QUEUE_NAME` | backend | 平台订单同步任务。 |

@@ -10,11 +10,13 @@ import (
 
 // BatchStatsDTO aggregates derived counters and error-code histogram for a batch.
 type BatchStatsDTO struct {
-	RetryingCount    int            `json:"retryingCount"`
-	BlockedCount     int            `json:"blockedCount"`
-	TimeoutCount     int            `json:"timeoutCount"`
-	ParseFailedCount int            `json:"parseFailedCount"`
-	ErrorSummary     map[string]int `json:"errorSummary"`
+	RetryingCount      int            `json:"retryingCount"`
+	BlockedCount       int            `json:"blockedCount"`
+	RateLimitedCount   int            `json:"rateLimitedCount"`
+	TimeoutCount       int            `json:"timeoutCount"`
+	ParseFailedCount   int            `json:"parseFailedCount"`
+	PartialResultCount int            `json:"partialResultCount"`
+	ErrorSummary       map[string]int `json:"errorSummary"`
 }
 
 func blockedErrorCodes() map[string]struct{} {
@@ -26,11 +28,16 @@ func blockedErrorCodes() map[string]struct{} {
 	}
 }
 
+func rateLimitedErrorCodes() map[string]struct{} {
+	return map[string]struct{}{"RATE_LIMITED": {}}
+}
+
 func timeoutErrorCodes() map[string]struct{} {
 	return map[string]struct{}{
-		"TIMEOUT":           {},
-		"PAGE_TIMEOUT":      {},
-		"PAGE_LOAD_TIMEOUT": {},
+		"TIMEOUT":                    {},
+		"PAGE_TIMEOUT":               {},
+		"PAGE_LOAD_TIMEOUT":          {},
+		"COLLECTOR_RESPONSE_TIMEOUT": {},
 	}
 }
 
@@ -80,7 +87,8 @@ func isCollectorCodeRetryable(code string, inBatch bool, policy BatchSourcePolic
 		"CUSTOM_RULE_MISSING", "CUSTOM_RULE_INVALID",
 		"PARSE_FAILED_TITLE_MISSING", "PARSE_FAILED_IMAGE_MISSING":
 		return false
-	case "PAGE_BLOCKED_OR_VERIFY_REQUIRED", "PAGE_BLOCKED", "VERIFY_REQUIRED", "CAPTCHA":
+	case "PAGE_BLOCKED_OR_VERIFY_REQUIRED", "PAGE_BLOCKED", "VERIFY_REQUIRED", "CAPTCHA",
+		"RATE_LIMITED", "COLLECTOR_AUTH_REJECTED", "COLLECTOR_RESPONSE_TIMEOUT", "COLLECTOR_OUTCOME_UNKNOWN":
 		return false
 	case "TIMEOUT", "PAGE_TIMEOUT", "PAGE_LOAD_TIMEOUT", "NAVIGATION_FAILED":
 		if inBatch && !policy.RetryOnTimeout {
@@ -99,6 +107,15 @@ func collectFailureHint(code, source string, sameURLSucceeded bool) string {
 	src := strings.TrimSpace(strings.ToLower(source))
 	isPdd := src == "pinduoduo" || src == "pdd"
 	isTb := src == "taobao_tmall" || src == "taobao"
+	// A prior success does not settle a just-interrupted execution.
+	switch code {
+	case "RATE_LIMITED":
+		return "目标来源限制了访问频率，确认访问策略后再试。"
+	case "COLLECTOR_RESPONSE_TIMEOUT", "COLLECTOR_OUTCOME_UNKNOWN":
+		return "先确认上一轮采集已结束，再手动重试。"
+	case "COLLECTOR_AUTH_REJECTED":
+		return "请联系管理员检查采集服务配置。"
+	}
 	if sameURLSucceeded {
 		return "该链接单独采集成功，批量失败可能由并发、访问频率或目标站点风控导致。建议降低批量并发或稍后重试。"
 	}
@@ -191,8 +208,6 @@ func (s *Service) computeBatchStats(ctx context.Context, batchID uuid.UUID) Batc
 	if err := s.DB.WithContext(ctx).First(&batch, "id = ?", batchID).Error; err != nil {
 		return out
 	}
-	policy := s.batchPolicyForSource(ctx, batch.Source)
-
 	var tasks []CollectTask
 	if err := s.DB.WithContext(ctx).
 		Where("tenant_id = ? AND batch_id = ?", batch.TenantID, batchID).
@@ -202,7 +217,10 @@ func (s *Service) computeBatchStats(ctx context.Context, batchID uuid.UUID) Batc
 
 	blocked := blockedErrorCodes()
 	timeouts := timeoutErrorCodes()
+	rateLimited := rateLimitedErrorCodes()
 	parseFailed := parseFailedErrorCodes()
+
+	out.PartialResultCount = countPartialCollectorResults(tasks)
 
 	for i := range tasks {
 		t := &tasks[i]
@@ -226,7 +244,9 @@ func (s *Service) computeBatchStats(ctx context.Context, batchID uuid.UUID) Batc
 		if _, ok := parseFailed[code]; ok {
 			out.ParseFailedCount++
 		}
-		_ = policy
+		if _, ok := rateLimited[code]; ok {
+			out.RateLimitedCount++
+		}
 	}
 	return out
 }
@@ -265,7 +285,22 @@ func inferCodeFromMessage(msg string) string {
 		return ""
 	}
 	upper := strings.ToUpper(msg)
+	// Keep unconfirmed outcomes non-retryable even if the diagnostic event could not be saved.
+	switch {
+	case strings.HasPrefix(upper, "COLLECTOR RESPONSE TIMED OUT;"):
+		return "COLLECTOR_RESPONSE_TIMEOUT"
+	case strings.HasPrefix(upper, "COLLECTOR OUTCOME UNKNOWN;"):
+		return "COLLECTOR_OUTCOME_UNKNOWN"
+	case strings.HasPrefix(upper, "COLLECTOR SERVICE AUTHENTICATION REJECTED;"):
+		return "COLLECTOR_AUTH_REJECTED"
+	case strings.HasPrefix(upper, "COLLECTION IS RATE LIMITED;"):
+		return "RATE_LIMITED"
+	}
 	for _, code := range []string{
+		"COLLECTOR_RESPONSE_TIMEOUT",
+		"COLLECTOR_OUTCOME_UNKNOWN",
+		"COLLECTOR_AUTH_REJECTED",
+		"RATE_LIMITED",
 		"LOGIN_REQUIRED",
 		"PROFILE_LOGIN_REQUIRED",
 		"UNSUPPORTED_PINDUODUO_URL",

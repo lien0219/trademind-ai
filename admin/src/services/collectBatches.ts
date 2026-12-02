@@ -12,8 +12,10 @@ export type CollectBatchRow = {
   cancelledCount: number;
   retryingCount?: number;
   blockedCount?: number;
+  rateLimitedCount?: number;
   timeoutCount?: number;
   parseFailedCount?: number;
+  partialResultCount?: number;
   errorSummary?: Record<string, number>;
   status: string;
   createdBy?: string;

@@ -1,46 +1,27 @@
-import type { CollectProviderStatus } from '@/services/collectProviders';
+import type { CollectProviderRow, CollectProviderStatus } from '@/services/collectProviders';
 
-export type CollectProviderStatusPresentation = {
-  text: string;
-  color: 'success' | 'processing' | 'default' | 'error' | 'blue';
-};
-
-const COLLECT_PROVIDER_STATUS_TEXT = {
-  available: '\u5DF2\u5B9E\u73B0',
-  beta: '测试中',
-  planned: '规划中',
-  disabled: '已禁用',
-} as const;
-
-/** Hub / collection settings: display implementation status without claiming live production acceptance. */
-export function collectProviderStatusPresentation(
-  _source: string,
-  status: CollectProviderStatus,
-): CollectProviderStatusPresentation {
-  switch (status) {
-    case 'available':
-      return { text: COLLECT_PROVIDER_STATUS_TEXT.available, color: 'success' };
-    case 'beta':
-      return { text: COLLECT_PROVIDER_STATUS_TEXT.beta, color: 'processing' };
-    case 'planned':
-      return { text: COLLECT_PROVIDER_STATUS_TEXT.planned, color: 'default' };
-    case 'disabled':
-      return { text: COLLECT_PROVIDER_STATUS_TEXT.disabled, color: 'error' };
-    default:
-      return { text: status, color: 'default' };
-  }
+/** Keep provider implementation stages internal; only executable sources get collection entry points. */
+export function isCollectProviderVisible(status: CollectProviderStatus): boolean {
+  return status === 'available' || status === 'beta';
 }
 
-/** 自定义链接采集器展示的能力标签（不含 SKU / 库存）。 */
-const CUSTOM_COLLECT_TITLE_LABEL = '商品标题';
+/** Offline rows are display-only even if an inconsistent gateway reports an executable status. */
+export function hasFallbackCollectCatalog(rows: readonly CollectProviderRow[]): boolean {
+  return rows.some((row) => row.catalogOrigin === 'fallback');
+}
 
-export const CUSTOM_COLLECT_FEATURE_LABEL: Record<string, string> = {
-  title: CUSTOM_COLLECT_TITLE_LABEL,
-  price: '商品价格',
-  mainImages: '商品主图',
-  descriptionImages: '详情图片',
-  attributes: '商品参数',
-};
+/** Short field labels keep capability chips scannable across the six supported locales. */
+const collectFeatureLabelEntries = [
+  ['title', '标题'],
+  ['price', '价格'],
+  ['mainImages', '主图'],
+  ['descriptionImages', '详情图'],
+  ['attributes', '属性'],
+  ['skus', '规格'],
+  ['stock', '库存（尽力识别）'],
+] as const;
+
+export const COLLECT_FEATURE_LABEL = Object.fromEntries(collectFeatureLabelEntries) as Record<string, string>;
 
 export const CUSTOM_COLLECT_DISPLAY_FEATURES = [
   'title',

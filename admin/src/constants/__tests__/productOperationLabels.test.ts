@@ -1,5 +1,9 @@
-import { describe, expect, it } from 'vitest';
+import { afterEach, describe, expect, it } from 'vitest';
+import { setLanguage } from '@/i18n';
+import { supportedLanguages, translateMessage } from '@/i18n/dictionaries';
 import { localizeCollectWarningCode, localizePublishCheckItem, readinessGroupLabel, readinessStatusLabel } from '../productOperationLabels';
+
+afterEach(() => setLanguage('zh-CN'));
 
 describe('product operation labels', () => {
   it('normalizes readiness status labels with safe fallback', () => {
@@ -25,6 +29,26 @@ describe('product operation labels', () => {
       message: '请重新检查',
       severity: 'warning',
     });
+  });
+
+  it('localizes compatibility-placeholder readiness checks instead of exposing backend-language text', () => {
+    const title = '商品规格尚未核实';
+    const message = '当前 SKU 仅为兼容占位项，不代表来源页面观察到的实际规格。';
+    for (const language of supportedLanguages) {
+      setLanguage(language);
+      const copy = localizePublishCheckItem({
+        code: 'sku.compatibility_placeholder',
+        title,
+        message,
+        level: 'error',
+      });
+      expect(copy.title).toBe(translateMessage(language, title));
+      expect(copy.message).toBe(translateMessage(language, message));
+      if (language !== 'zh-CN') {
+        expect(copy.title).not.toBe(title);
+        expect(copy.message).not.toBe(message);
+      }
+    }
   });
 
   it('maps machine collect warning codes to actionable user copy', () => {

@@ -5,6 +5,7 @@ import type { CollectInput, CollectorProvider } from '../collector-provider.js';
 import type { CollectFeature } from '../../types/provider-meta.js';
 import type { NormalizedProduct } from '../../types/product.js';
 import { detectTaobaoAccessStatus, throwAccessError } from './access-detect.js';
+import { throwIfUpstreamRateLimited } from '../shared/http-status.js';
 import { extractAndAssembleTaobao, validateTaobaoCollectQuality } from './parser.js';
 import { TAOBAO_TMALL_PROFILE_KEY, TAOBAO_TMALL_PROVIDER } from './profile.js';
 import {
@@ -112,7 +113,8 @@ class TaobaoTmallCollectorProvider implements CollectorProvider {
       if (status === 404 || status === 410) {
         throw new Error('PRODUCT_NOT_FOUND:taobao_tmall_product_page_unavailable');
       }
-      if (status === 401 || status === 403 || status === 429) {
+      throwIfUpstreamRateLimited(status, 'taobao_tmall');
+      if (status === 401 || status === 403) {
         throw new Error('ACCESS_DENIED:taobao_tmall_product_page_restricted');
       }
       if (status && status >= 400) {

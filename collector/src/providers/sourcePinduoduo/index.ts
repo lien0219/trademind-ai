@@ -6,6 +6,7 @@ import type { CollectFeature } from '../../types/provider-meta.js';
 import type { NormalizedProduct } from '../../types/product.js';
 import { getDefaultNavigationTimeoutMs } from '../../config/env.js';
 import { detectPinduoduoAccessStatus, throwAccessError } from './access-detect.js';
+import { throwIfUpstreamRateLimited } from '../shared/http-status.js';
 import { extractAndAssemblePinduoduo } from './parser.js';
 import { isPlatformTitle } from './wholesale-detail-shared.js';
 import { validateWholesaleCollectQuality } from './wholesale-detail.js';
@@ -100,7 +101,8 @@ class PinduoduoCollectorProvider implements CollectorProvider {
       if (status === 404 || status === 410) {
         throw new Error('PRODUCT_NOT_FOUND:pinduoduo_product_page_unavailable');
       }
-      if (status === 401 || status === 403 || status === 429) {
+      throwIfUpstreamRateLimited(status, 'pinduoduo');
+      if (status === 401 || status === 403) {
         throw new Error('ACCESS_DENIED:pinduoduo_product_page_restricted');
       }
       if (status && status >= 400) {

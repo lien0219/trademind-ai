@@ -6,6 +6,7 @@ import type { CollectFeature } from '../../types/provider-meta.js';
 import { getDefaultNavigationTimeoutMs } from '../../config/env.js';
 import { assembleAeProduct, extractBrowserPayload } from './parser.js';
 import { isCaptchaRedirectUrl, isLoginRedirectUrl } from '../shared/page-guard.js';
+import { throwIfUpstreamRateLimited } from '../shared/http-status.js';
 import { assessAliExpressQuality } from './quality.js';
 
 function isAllowedAliExpressHostname(hostname: string): boolean {
@@ -77,7 +78,8 @@ export const aliExpressCollectorProvider: CollectorProvider = new (class AE impl
       if (status === 404 || status === 410) {
         throw new Error('PRODUCT_NOT_FOUND:aliexpress_product_page_unavailable');
       }
-      if (status === 401 || status === 403 || status === 429) {
+      throwIfUpstreamRateLimited(status, 'aliexpress');
+      if (status === 401 || status === 403) {
         throw new Error('ACCESS_DENIED:aliexpress_product_page_restricted');
       }
       if (status && status >= 400) {

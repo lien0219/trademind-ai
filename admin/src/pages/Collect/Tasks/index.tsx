@@ -31,8 +31,10 @@ import {
   resolveCollectPlatformFromQuery,
 } from '@/utils/urlState';
 import { CollectTaskEventDrawer } from '@/pages/Collect/components/CollectTaskEventDrawer';
-import type { CollectProviderRow, CollectProviderStatus } from '@/services/collectProviders';
+import { CollectResultQualityTag } from '@/pages/Collect/components/CollectResultQualityTag';
+import type { CollectProviderRow } from '@/services/collectProviders';
 import { queryCollectProviders } from '@/services/collectProviders';
+import { hasFallbackCollectCatalog, isCollectProviderVisible } from '@/utils/collectProviderStatus';
 import {
   createCollectTask,
   fetchCollectTasks,
@@ -64,10 +66,6 @@ import {
   isPinduoduoCollectSupportedUrl,
   pinduoduoUrlHint,
 } from '@/utils/pinduoduoUrl';
-
-function providerAllowsSingleCollect(status: CollectProviderStatus) {
-  return status === 'available' || status === 'beta';
-}
 
 const COLLECT_TASK_QUERY_KEYS = [
   'page',
@@ -219,10 +217,10 @@ export default function CollectTasksPage() {
     if (!providers.length) return;
     const fromQs = collectPlatformFromQuery;
     const picked =
-      fromQs && providers.some((p) => p.source === fromQs && (mayManagePlatform || p.source !== 'custom') && providerAllowsSingleCollect(p.status))
+      fromQs && providers.some((p) => p.source === fromQs && (mayManagePlatform || p.source !== 'custom') && isCollectProviderVisible(p.status))
         ? fromQs
-        : providers.find((p) => p.source === '1688' && providerAllowsSingleCollect(p.status))?.source ??
-          providers.find((p) => (mayManagePlatform || p.source !== 'custom') && providerAllowsSingleCollect(p.status))?.source;
+        : providers.find((p) => p.source === '1688' && isCollectProviderVisible(p.status))?.source ??
+          providers.find((p) => (mayManagePlatform || p.source !== 'custom') && isCollectProviderVisible(p.status))?.source;
     if (!picked) return;
     form.setFieldsValue({
       source: picked,
@@ -237,10 +235,13 @@ export default function CollectTasksPage() {
     return pat && pat.length > 0 ? pat : 'https://detail.1688.com/offer/...';
   }, [providers, formSource]);
 
+  const catalogOffline = hasFallbackCollectCatalog(providers);
+  const selectedProvider = providers.find((p) => p.source === formSource);
+  const sourceCanCollect = !catalogOffline && selectedProvider != null && isCollectProviderVisible(selectedProvider.status);
   const providerSelectOptions = providers.filter((p) => mayManagePlatform || p.source !== 'custom').map((p) => ({
     label: `${p.name}（${p.source}）`,
     value: p.source,
-    disabled: !providerAllowsSingleCollect(p.status),
+    disabled: catalogOffline || !isCollectProviderVisible(p.status),
   }));
 
   const tableSourceEnum = useMemo(() => {
@@ -295,7 +296,7 @@ export default function CollectTasksPage() {
     {
       title: tr("状态"),
       dataIndex: 'status',
-      width: 112,
+      width: 176,
       valueType: 'select',
       valueEnum: {
         ...Object.fromEntries(
@@ -303,10 +304,17 @@ export default function CollectTasksPage() {
         ),
         pending: { text: tr("等待处理（排队）") },
         running: { text: tr("处理中") },
+        success: { text: tr("执行成功") },
       },
       render: (_, row) => {
         const m = COLLECT_TASK_STATUS[row.status as keyof typeof COLLECT_TASK_STATUS];
-        return <Tag color={m?.color}>{m?.text ?? commonStatusLabel(row.status)}</Tag>;
+        const statusLabel = row.status === 'success' ? tr("执行成功") : m?.text ?? commonStatusLabel(row.status);
+        return (
+          <Space wrap size={4}>
+            <Tag color={m?.color}>{statusLabel}</Tag>
+            <CollectResultQualityTag quality={row.resultQuality} />
+          </Space>
+        );
       },
     },
     {
@@ -459,7 +467,8 @@ export default function CollectTasksPage() {
     >
       <KeywordSafetyHint visible={showSensitiveHint} />
       <ProCard variant="outlined" style={{ marginBottom: 16 }} bodyStyle={{ paddingBottom: 8 }}>
-        {formSource === 'custom' ? (
+        {catalogOffline ? <Alert type="warning" showIcon style={{ marginBottom: 12 }} message={tr("采集来源加载失败")} /> : null}
+        {formSource === 'custom' && !catalogOffline ? (
           <Alert
             type="info"
             showIcon
@@ -474,13 +483,13 @@ export default function CollectTasksPage() {
           className="tm-collect-task-form"
           initialValues={{ source: '1688', url: '' }}
           onFinish={async (vals) => {
-            if (!canCollect) return;
+            if (!canCollect || catalogOffline) return;
             if (isPddSource && pddUseBrowserProfile && !pddAuthStatus?.loggedIn) return;
             if (isTaobaoSource && taobaoUseBrowserProfile && !taobaoAuthStatus?.loggedIn) return;
             const url = vals.url?.trim();
             const src = vals.source?.trim() || '';
             const p = providers.find((x) => x.source === src);
-            if (!p || !providerAllowsSingleCollect(p.status)) {
+            if (!p || !isCollectProviderVisible(p.status)) {
               message.warning(tr("请先选择一个可用的采集平台"));
               return;
             }
@@ -607,7 +616,7 @@ export default function CollectTasksPage() {
             </Col>
             <Col xs={24} sm="auto">
               <Form.Item label=" ">
-                <Button type="primary" htmlType="submit" loading={submitting} disabled={!canCollect || (is1688Source && Boolean(formUrl?.trim()) && !is1688CollectSupportedUrl(formUrl)) || (isPddSource && !pddUrlSupported) || (isPddSource && pddUseBrowserProfile && !pddAuthStatus?.loggedIn) || (isTaobaoSource && taobaoUseBrowserProfile && !taobaoAuthStatus?.loggedIn)}>
+                <Button type="primary" htmlType="submit" loading={submitting} disabled={!canCollect || !sourceCanCollect || (is1688Source && Boolean(formUrl?.trim()) && !is1688CollectSupportedUrl(formUrl)) || (isPddSource && !pddUrlSupported) || (isPddSource && pddUseBrowserProfile && !pddAuthStatus?.loggedIn) || (isTaobaoSource && taobaoUseBrowserProfile && !taobaoAuthStatus?.loggedIn)}>
                   {tr("提交")}</Button>
               </Form.Item>
             </Col>

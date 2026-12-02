@@ -6,6 +6,7 @@ import type { CollectFeature } from '../../types/provider-meta.js';
 import type { NormalizedProduct } from '../../types/product.js';
 import { getDefaultNavigationTimeoutMs } from '../../config/env.js';
 import { assert1688PageCollectible, is1688ChallengeUrl, is1688CollectHost } from './access-guard.js';
+import { throwIfUpstreamRateLimited } from '../shared/http-status.js';
 
 import { log1688CollectDebug, save1688FailureSnapshot } from './debug-snapshot.js';
 import { assembleParsedProduct, extractBrowserPayload } from './parser.js';
@@ -219,14 +220,15 @@ class Alibaba1688Provider implements CollectorProvider {
           if (httpStatus === 404 || httpStatus === 410) {
             throw new Error('PRODUCT_NOT_FOUND:1688_offer_page_unavailable');
           }
-          if (httpStatus === 401 || httpStatus === 403 || httpStatus === 429) {
+          throwIfUpstreamRateLimited(httpStatus, '1688');
+          if (httpStatus === 401 || httpStatus === 403) {
             throw new Error('ACCESS_DENIED:1688_offer_page_restricted');
           }
           if (httpStatus && httpStatus >= 400) {
             throw new Error(`NAVIGATION_FAILED:upstream_http_${httpStatus}`);
           }
         } catch (e) {
-          if (e instanceof Error && /^(TIMEOUT|NAVIGATION_FAILED):/.test(e.message)) {
+          if (e instanceof Error && /^(TIMEOUT|NAVIGATION_FAILED|RATE_LIMITED|ACCESS_DENIED):/.test(e.message)) {
             throw e;
           }
           const err = e instanceof Error ? e.message : String(e);

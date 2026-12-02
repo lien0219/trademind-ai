@@ -1,4 +1,28 @@
 # TradeMind 当前维护状态
+
+## 采集运行可靠性与离线门控（2026-12-02）
+
+继续同一生产候选计划 Task 10–11：单条、批次与重试在派发前共享规范来源的 Redis 并发槽和间隔；断连/超时关闭本次采集页面，但不把断连当作任务结束。结果不确定时保留槽至 TTL，Worker 中断按失败落账不自动重放。实时目录不可用时仅返回只读回退，既有任务可查看；新建单条与批次返回 503。访问限流单独计数。来源时延、失败、缺失字段及派发事件进入内部指标，未启用新的通知或自动告警。
+
+- 用户体验：离线时不展示可提交的来源，访问限流与验证分别提示；先核对上一轮结果再手动重试。
+- 开发体验：共享来源槽与页面取消有明确测试入口；复用隔离 Redis、HTTP stub 和五档 Admin E2E，不依赖真实平台或测试写入生产。
+- AI Agent 体验：API、配置和观测文档记录了派发/导入/真实字段验收的不同边界；从现有计划与工单可定位未完成证据。
+
+本地通过 Go 格式、受影响包 Vet、后端构建、Admin 与 Collector 构建、Admin TypeScript 检查（0 个诊断）、严格 UI 文案、六语言审计（0 个未迁移文案）、架构（无新增违规）、敏感差异和文档检查。Go、Collector、Admin 和 Redis 回归交由现有 CI；未运行本地浏览器验收。现有计划的多实例实际演练、目标端指标抓取和告警签收、逐来源真实样本（Task 12）均未完成，不能据此宣布生产可用。
+
+## 采集中心能力优先呈现与企业级生产闭环（2026-12-02）
+
+按“能力优先展示、真实生产验收最后签收”的顺序推进。采集中心与采集设置不再向用户显示采集器实现阶段标签；采集入口只列出当前代码接受任务的来源，平台来源阶段仍只用于内部调用门控。采集字段使用统一短标签和六语言文案；重复的来源类型、风险与管理入口说明已精简；来源卡片调整为页面主宽度，长 URL 收拢并可查看完整值。自定义规则、价格/库存缺失和批量限速等影响操作的限制仍保留。
+
+- 用户体验改善：去掉阶段标签和重复说明；字段标签缩短；未开放来源不再以禁用卡片误导用户；来源卡片拥有稳定宽度，URL 不再挤压能力与操作区域。成功任务与字段质量分开显示；缺失字段可查看，价格兼容占位 SKU 会在发布检查中阻断并给出替换操作。
+- 开发体验改善：Provider 可见条件与字段标签集中管理；能力说明使用显式六语言目录；任务结果质量摘要保持向后兼容；默认规格 provenance 复用既有 SKU rawData，不新增 schema。
+- AI Agent 使用体验改善：生产能力目录与 UI 阶段显示分离；API 文档说明 price/currency/raw 证据边界；计划明确质量摘要、SKU 兼容占位、多实例限速、运行时目录和来源观测的完成边界。
+
+已为成功任务增加可选 `resultQuality` 摘要，并为批次详情增加非零 `partialResultCount`：分别呈现任务执行状态与字段质量，展示已知缺失字段及去重后的质量提醒数量；历史质量元数据缺失时保守标为 `unknown`。该响应扩展不改任务状态机、创建请求、商品 payload、导入语义或数据库。未改变 SHEIN/Temu 等来源的执行门控。
+
+本轮已定义价格/币种与 raw 诊断字段边界，标记价格兼容 SKU 为未观察到的占位项，并让来源质量显示 partial、发布前检查阻断未核实规格；注册能力目录也保持保守并由跨服务 fixture 覆盖。这些本地契约仍不替代真实字段准确性验收。企业级生产闭环仍有多实例单条/批次限速、Collector 不可达时的静态目录回退策略、来源级延迟/阻断/字段完整率观测及逐来源隔离预生产样本待完成。详见 docs/superpowers/plans/2026-11-28-collector-all-sources-production-candidate.md 的 Task 10–12 和 [预生产人工验收清单](PRODUCTION_MANUAL_ACCEPTANCE_CHECKLIST.md)。
+
+本轮本地验证：`pnpm --filter @trademind/admin i18n:audit:strict`（未迁移文案 0）、`pnpm check:ui-copy --strict`、`pnpm quality:baseline:admin-ts`（当前诊断 0，无新增）、`pnpm architecture:check`（历史违规 15，无新增）、`pnpm build:admin`、`pnpm build:collector`、`go vet ./internal/modules/collect ./internal/modules/productcheck ./internal/pkg/opslabels ./internal/modules/productpublish`、`git diff --check` 均通过；Admin 构建仍提示仓库既有 bundle size 建议。相关 Playwright 用例仅执行发现，共 17 项；Go 单元测试、Admin Vitest、Collector Vitest、契约测试和浏览器 E2E 本轮未运行，交由现有 CI。未访问真实平台、未启用真实凭据、未创建实时采集任务。Task 10–12 的多实例/恢复、运行时目录与指标、逐来源隔离预生产样本、精确 revision CI、维护者人工验收及生产签收仍待完成；当前不可声明所有采集器已经生产可用。
 ## 采集器生产候选继续实施（2026-11-29）
 
 本轮继续在 `dev` 上推进采集器代码与接口边界，不表示生产验收完成。1688、拼多多批发与淘宝/天猫的新建单条和批次任务默认使用匿名上下文，只有用户显式选择时才使用对应持久化 Profile；登录/验证/访问拒绝检查为强制边界，相关失败不再自动重试。Pinduoduo 与 1688 链接均在 Admin、backend 与 Collector 侧校验商品详情形态；淘宝/天猫识别商品路径及数字 ID。AliExpress 保持 beta 且不再宣称商品主价格能力；缺失字段会保留 partial 警告。SHEIN/Temu 已加入公开 JSON-LD、微数据和 Open Graph 解析候选代码，但 Provider 保持 planned、任务入口禁用，直到两个平台分别完成隔离预生产验收。

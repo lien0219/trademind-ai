@@ -10,21 +10,18 @@ import {
   Button,
   Col,
   Divider,
-  Empty,
   Form,
   Input,
   InputNumber,
   Row,
   Space,
   Switch,
-  Tag,
   Typography,
   message,
 } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import type { CollectProviderRow } from '@/services/collectProviders';
 import { queryCollectProviders } from '@/services/collectProviders';
-import { collectProviderStatusPresentation } from '@/utils/collectProviderStatus';
 import {
   checkPinduoduoLogin,
   checkTaobaoTmallLogin,
@@ -43,12 +40,10 @@ import { fetchSettingsList, saveSettingsItems } from '@/services/settings';
 import {
   COLLECT_SETTINGS_PROVIDER_OPTIONS,
   findCollectSettingsOption,
-  isPlannedCollectProvider,
   resolveCollectSettingsProvider,
   type CollectSettingsProviderKey,
 } from '@/utils/collectSettingsProvider';
 import { pickGroup, toPutItems, type FieldSpec } from '@/utils/settingsForm';
-import { isProductionBuild } from '@/utils/runtimeEnvironment';
 
 const GROUP = 'collector';
 
@@ -94,10 +89,10 @@ const FIELDS: Record<string, FieldSpec> = {
 
 const PROVIDER_CARD_DESC: Record<CollectSettingsProviderKey, string> = {
   get '1688'() { return tr("登录态检测与批量采集节流"); },
-  get aliexpress() { return tr("Beta 单条采集与重试策略"); },
+  get aliexpress() { return tr("单条采集与重试策略"); },
   get pinduoduo() { return tr("拼多多登录态、访问检测与批量限速"); },
   get taobao_tmall() { return tr("淘宝/天猫登录态、单品与批量采集限速"); },
-  get shein_temu() { return tr("规划中"); },
+  get shein_temu() { return tr("平台专属参数"); },
   get custom() { return tr("登录状态、采集规则与页面访问检测"); },
 };
 
@@ -185,55 +180,41 @@ function parseBoolSetting(v: string | undefined, defaultTrue = true): boolean {
   return v === '1' || v === 'true';
 }
 
-function providerStatusTag(row?: CollectProviderRow) {
-  if (!row?.status) return null;
-  const tag = collectProviderStatusPresentation(row.source, row.status);
-  return <Tag color={tag.color}>{tr(tag.text)}</Tag>;
-}
-
 function CollectorProviderSelector({
   activeKey,
-  providers,
   onChange,
 }: {
   activeKey: CollectSettingsProviderKey;
-  providers: CollectProviderRow[];
   onChange: (key: CollectSettingsProviderKey) => void;
 }) {
   useLanguage();
   return (
     <div className="tm-collector-provider-grid">
-      {COLLECT_SETTINGS_PROVIDER_OPTIONS.filter((option) => !isProductionBuild || !option.planned).map((option) => {
-        const row = providers.find((p) => p.source.toLowerCase() === option.source.toLowerCase());
-        const planned = row ? row.status === 'planned' : !!option.planned;
-        return (
-          <div
-            key={option.key}
-            role="button"
-            tabIndex={0}
-            className={[
-              'tm-collector-provider-card',
-              activeKey === option.key ? 'is-active' : '',
-              planned ? 'is-planned' : '',
-            ]
-              .filter(Boolean)
-              .join(' ')}
-            onClick={() => onChange(option.key)}
-            onKeyDown={(e) => {
-              if (e.key === 'Enter' || e.key === ' ') {
-                e.preventDefault();
-                onChange(option.key);
-              }
-            }}
-          >
-            <div className="tm-collector-provider-card__head">
-              <span className="tm-collector-provider-card__title">{tr(option.label)}</span>
-              {providerStatusTag(row) ?? (planned ? <Tag>{tr("规划中")}</Tag> : null)}
-            </div>
-            <span className="tm-collector-provider-card__desc">{PROVIDER_CARD_DESC[option.key]}</span>
+      {COLLECT_SETTINGS_PROVIDER_OPTIONS.filter((option) => !option.planned).map((option) => (
+        <div
+          key={option.key}
+          role="button"
+          tabIndex={0}
+          className={[
+            'tm-collector-provider-card',
+            activeKey === option.key ? 'is-active' : '',
+          ]
+            .filter(Boolean)
+            .join(' ')}
+          onClick={() => onChange(option.key)}
+          onKeyDown={(e) => {
+            if (e.key === 'Enter' || e.key === ' ') {
+              e.preventDefault();
+              onChange(option.key);
+            }
+          }}
+        >
+          <div className="tm-collector-provider-card__head">
+            <span className="tm-collector-provider-card__title">{tr(option.label)}</span>
           </div>
-        );
-      })}
+          <span className="tm-collector-provider-card__desc">{PROVIDER_CARD_DESC[option.key]}</span>
+        </div>
+      ))}
     </div>
   );
 }
@@ -339,21 +320,12 @@ function Collector1688Section({
   );
 }
 
-function CollectorCustomSection({ providerRow }: { providerRow?: CollectProviderRow }) {
+function CollectorCustomSection() {
   useLanguage();
-  const statusTag = providerRow ? collectProviderStatusPresentation(providerRow.source, providerRow.status) : null;
 
   return (
     <ProCard title={tr("自定义链接专属配置")} variant="outlined" className="tm-collector-settings__panel">
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        {statusTag ? (
-          <div className="tm-collector-auth-panel">
-            <Space wrap>
-              <Typography.Text strong>{tr("自定义链接采集状态")}</Typography.Text>
-              <Tag color={statusTag.color}>{statusTag.text}</Tag>
-            </Space>
-          </div>
-        ) : null}
         <Space wrap className="tm-action-space">
           <Button type="primary" onClick={() => history.push('/collect/browser-profiles')}>{tr("管理登录状态")}</Button>
           <Button onClick={() => history.push('/collect/rules')}>{tr("采集规则")}</Button>
@@ -399,15 +371,15 @@ function CollectorCustomSection({ providerRow }: { providerRow?: CollectProvider
   );
 }
 
-function CollectorAliExpressSection({ providerRow }: { providerRow?: CollectProviderRow }) {
+function CollectorAliExpressSection() {
   useLanguage();
   return (
     <ProCard title={tr("\u901f\u5356\u901a\u4e13\u5c5e\u914d\u7f6e")} variant="outlined" className="tm-collector-settings__panel">
       <Alert
         type="warning"
         showIcon
-        message={tr("\u901f\u5356\u901a\u91c7\u96c6\u5668\u5f53\u524d\u4e3a beta\uff0c\u90e8\u5206\u9875\u9762\u53ef\u80fd\u56e0\u9875\u9762\u7ed3\u6784\u6216\u7f51\u7edc\u539f\u56e0\u91c7\u96c6\u4e0d\u5b8c\u6574\u3002")}
-        description={providerRow?.notes ? tr(providerRow.notes) : undefined}
+        message={tr("部分字段可能受页面结构或访问限制影响。")}
+        description={tr("速卖通当前仅支持单条采集，导入前请核对所需字段。")}
       />
     </ProCard>
   );
@@ -431,7 +403,6 @@ function CollectorPinduoduoSection({
   onOpenLogin: () => void;
 }) {
   useLanguage();
-  const isBeta = providerRow?.status === 'beta';
   const authKey = resolvePddDisplayStatus(authStatus, authChecking, authLoaded);
 
   return (
@@ -447,21 +418,6 @@ function CollectorPinduoduoSection({
       }
     >
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <div className="tm-collector-auth-panel">
-          <Space wrap>
-            <Typography.Text strong>{tr("拼多多采集器状态")}</Typography.Text>
-            <Badge
-              status={providerRow?.status === 'available' ? 'success' : 'processing'}
-              text={
-                providerRow?.status === 'available'
-                  ? tr("已可用")
-                  : providerRow?.status === 'beta'
-                    ? tr("测试中（beta）")
-                    : tr("状态未知")
-              }
-            />
-          </Space>
-        </div>
 
         <div className={`tm-collector-auth-panel tm-collector-auth-panel--${authKey}`}>
           <Space direction="vertical" size={4} style={{ width: '100%' }}>
@@ -494,21 +450,11 @@ function CollectorPinduoduoSection({
           </Space>
         </div>
 
-        {providerRow?.status === 'available' ? (
-          <Alert
-            type="info"
-            showIcon
-            message={tr("拼多多采集器已可用")}
-            description={tr("页面可能因登录、风控或结构变化导致部分字段不完整，请发布前检查标题、价格、主图、规格与库存。")}
-          />
-        ) : isBeta ? (
-          <Alert
-            type="warning"
-            showIcon
-            message={tr("拼多多采集器当前为测试中")}
-            description={tr("适合单链接验证；批量采集与发布前检查请在稳定后使用。")}
-          />
-        ) : null}
+        <Alert
+          type="warning"
+          showIcon
+          message={tr("采集结果可能不完整，导入或发布前请核对关键字段。")}
+        />
 
         <Form.Item
           label={tr("用于检测的商品链接")}
@@ -579,25 +525,6 @@ function CollectorPinduoduoSection({
   );
 }
 
-function CollectorPlannedSection({ providerLabel, notes }: { providerLabel: string; notes?: string }) {
-  useLanguage();
-  return (
-    <ProCard variant="outlined" className="tm-collector-settings__panel">
-      <Empty
-        image={Empty.PRESENTED_IMAGE_SIMPLE}
-        description={
-          <Space direction="vertical" size="small">
-            <Typography.Text>{trFormat("{value0}暂未开放，当前仅保留配置入口。", { value0: tr(providerLabel) })}</Typography.Text>
-            <Typography.Text type="secondary">{tr("后续支持后，可在这里配置登录态、并发、重试和字段提取策略。")}</Typography.Text>
-          </Space>
-        }
-      >
-        <Button type="primary" onClick={() => history.push('/collect/hub')}>{tr("返回采集中心")}</Button>
-      </Empty>
-    </ProCard>
-  );
-}
-
 export default function CollectorSettingsPage() {
   const language = useLanguage();
   const location = useLocation();
@@ -619,15 +546,11 @@ export default function CollectorSettingsPage() {
   const providerKey = useMemo(
     () => {
       const selected = resolveCollectSettingsProvider(new URLSearchParams(location.search || '').get('provider'));
-      return isProductionBuild && findCollectSettingsOption(selected).planned ? '1688' : selected;
+      return findCollectSettingsOption(selected).planned ? '1688' : selected;
     },
     [location.search, language],
   );
   const providerOption = useMemo(() => findCollectSettingsOption(providerKey), [providerKey, language]);
-  const planned = useMemo(
-    () => isPlannedCollectProvider(providers, providerOption),
-    [providers, providerOption, language],
-  );
   const providerRow = useMemo(
     () => providers.find((p) => p.source.toLowerCase() === providerOption.source.toLowerCase()),
     [providers, providerOption.source, language],
@@ -897,9 +820,7 @@ export default function CollectorSettingsPage() {
     }
   };
 
-  const providerSpecificSection = planned ? (
-    <CollectorPlannedSection providerLabel={providerOption.label} notes={providerRow?.notes} />
-  ) : providerKey === '1688' ? (
+  const providerSpecificSection = providerKey === '1688' ? (
     <Collector1688Section
       authStatus={authStatus}
       authChecking={authChecking}
@@ -908,9 +829,9 @@ export default function CollectorSettingsPage() {
       onOpenLogin={handleOpenLoginBrowser}
     />
   ) : providerKey === 'custom' ? (
-    <CollectorCustomSection providerRow={providerRow} />
+    <CollectorCustomSection />
   ) : providerKey === 'aliexpress' ? (
-    <CollectorAliExpressSection providerRow={providerRow} />
+    <CollectorAliExpressSection />
   ) : providerKey === 'pinduoduo' ? (
     <CollectorPinduoduoSection
       providerRow={providerRow}
@@ -939,68 +860,61 @@ export default function CollectorSettingsPage() {
         <ProCard variant="outlined" className="tm-collector-settings__selector" title={tr("采集器类型")}>
           <CollectorProviderSelector
             activeKey={providerKey}
-            providers={providers}
             onChange={handleProviderChange}
           />
         </ProCard>
 
         <Form form={form} layout="vertical" onFinish={handleSave}>
-          {planned ? (
-            providerSpecificSection
-          ) : (
-            <Row gutter={[16, 16]} align="stretch">
-              <Col xs={24} xl={10}>
-                <ProCard
-                  title={tr("通用采集设置")}
-                  variant="outlined"
-                  className="tm-collector-settings__panel"
-                  extra={
-                    <Typography.Text type="secondary" style={{ fontSize: 12 }}>{tr("影响所有采集器")}</Typography.Text>
-                  }
+          <Row gutter={[16, 16]} align="stretch">
+            <Col xs={24} xl={10}>
+              <ProCard
+                title={tr("通用采集设置")}
+                variant="outlined"
+                className="tm-collector-settings__panel"
+                extra={
+                  <Typography.Text type="secondary" style={{ fontSize: 12 }}>{tr("影响所有采集器")}</Typography.Text>
+                }
+              >
+                <Form.Item label={tr("主服务 URL")} name="main_service_url" rules={[{ required: true }]}>
+                  <Input placeholder="http://127.0.0.1:8080" />
+                </Form.Item>
+                <Form.Item
+                  label={tr("采集服务监听地址")}
+                  name="collector_http_addr"
+                  rules={[{ required: true }]}
                 >
-                  <Form.Item label={tr("主服务 URL")} name="main_service_url" rules={[{ required: true }]}>
-                    <Input placeholder="http://127.0.0.1:8080" />
-                  </Form.Item>
-                  <Form.Item
-                    label={tr("采集服务监听地址")}
-                    name="collector_http_addr"
-                    rules={[{ required: true }]}
-                  >
-                    <Input placeholder=":3100" />
-                  </Form.Item>
-                  <Row gutter={16}>
-                    <Col xs={24} sm={12}>
-                      <Form.Item
-                        label={tr("页面打开超时（毫秒）")}
-                        name="goto_timeout_ms"
-                        rules={[{ required: true }]}
-                      >
-                        <InputNumber min={1000} max={300000} style={{ width: '100%' }} />
-                      </Form.Item>
-                    </Col>
-                    <Col xs={24} sm={12}>
-                      <Form.Item label={tr("无头模式")} name="headless" valuePropName="checked">
-                        <Switch />
-                      </Form.Item>
-                    </Col>
-                  </Row>
-                </ProCard>
-              </Col>
-              <Col xs={24} xl={14}>
-                {providerSpecificSection}
-              </Col>
-            </Row>
-          )}
+                  <Input placeholder=":3100" />
+                </Form.Item>
+                <Row gutter={16}>
+                  <Col xs={24} sm={12}>
+                    <Form.Item
+                      label={tr("页面打开超时（毫秒）")}
+                      name="goto_timeout_ms"
+                      rules={[{ required: true }]}
+                    >
+                      <InputNumber min={1000} max={300000} style={{ width: '100%' }} />
+                    </Form.Item>
+                  </Col>
+                  <Col xs={24} sm={12}>
+                    <Form.Item label={tr("无头模式")} name="headless" valuePropName="checked">
+                      <Switch />
+                    </Form.Item>
+                  </Col>
+                </Row>
+              </ProCard>
+            </Col>
+            <Col xs={24} xl={14}>
+              {providerSpecificSection}
+            </Col>
+          </Row>
 
-          {!planned ? (
-            <ProCard variant="outlined" className="tm-collector-settings__footer">
-              <Space wrap className="tm-action-space">
-                <Button type="primary" htmlType="submit" loading={loading}>{tr("保存配置")}</Button>
-                <Button onClick={load} disabled={loading}>{tr("重新加载")}</Button>
-                <Button type="link" onClick={() => history.push('/collect/hub')} style={{ paddingInline: 0 }}>{tr("返回采集中心")}</Button>
-              </Space>
-            </ProCard>
-          ) : null}
+          <ProCard variant="outlined" className="tm-collector-settings__footer">
+            <Space wrap className="tm-action-space">
+              <Button type="primary" htmlType="submit" loading={loading}>{tr("保存配置")}</Button>
+              <Button onClick={load} disabled={loading}>{tr("重新加载")}</Button>
+              <Button type="link" onClick={() => history.push('/collect/hub')} style={{ paddingInline: 0 }}>{tr("返回采集中心")}</Button>
+            </Space>
+          </ProCard>
         </Form>
       </div>
     </TmPageContainer>

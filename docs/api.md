@@ -497,7 +497,7 @@ SKU 元数据写接口只允许访问当前租户可见商品；跨租户商品�
 
 `settings` 分组 **`pricing`**：默认加价方式/比例/倍率、固定运费、按重量运费单价（预留）、平台佣金、最低利润、最低利润率、汇率、尾数、平台覆盖、`batch_max_size`（默认 500）。**不**创建刊登任务、**不**调用平台 API。
 
-发布前检查 `GET /api/v1/products/:id/readiness` 返回兼容字段 `status=ready|warning|blocked`，并新增 `result=passed|warning|failed`，以及用户可见 `statusLabel` / `resultLabel`。每个 `checks[]` 项含 `title`、`message`、`severity`（同 `level`）与 `technicalDetails.rawCode`（内部码，前端默认折叠）。`failed` 阻止创建刊登任务；`warning` 可继续但前端必须人工确认。采集 warning 码（如 `DETAIL_IMAGES_INCOMPLETE`）在后端统一中文化。
+发布前检查 `GET /api/v1/products/:id/readiness` 返回兼容字段 `status=ready|warning|blocked`，并新增 `result=passed|warning|failed`，以及用户可见 `statusLabel` / `resultLabel`。每个 `checks[]` 项含 `title`、`message`、`severity`（同 `level`）与 `technicalDetails.rawCode`（内部码，前端默认折叠）。采集生成的价格兼容占位 SKU 会返回 `sku.compatibility_placeholder` 错误：占位行不代表来源页面观察到的实际规格，检查会阻止创建刊登任务；删除占位行并按来源页面核对后新增实际规格，再重新检查。`failed` 阻止创建刊登任务；`warning` 可继续但前端必须人工确认。采集 warning 码（如 `DETAIL_IMAGES_INCOMPLETE`）在后端统一中文化。
 
 **多平台刊登中心（Phase A1.2）**
 
@@ -564,6 +564,7 @@ SKU 元数据写接口只允许访问当前租户可见商品；跨租户商品�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
+| `GET` | `/api/v1/collect/providers` | 返回采集来源数组。`catalogOrigin=live` 表示本次已从 Collector 成功读取；`fallback` 只用于展示，所有行返回 `status=disabled` 和 `batchSupported=false`。目录可达不代表浏览器就绪或字段已通过验收。 |
 | `POST` | `/api/v1/collect/tasks` | 创建采集任务。`source=custom` 时若 URL 属于已有 **available/beta** 专用采集器域名，返回业务码 **40002**，`data.errorCode=CUSTOM_COLLECT_PROVIDER_CONFLICT`，含 `recommendedProvider` 与 `message`。可选 `useBrowserProfile` 默认 `false`（匿名）；仅 `true` 时显式使用来源 Profile。匿名失败不会自动切换 Profile。 |
 | `POST` | `/api/v1/collect/batches` | 创建采集批次。可选字段 `useBrowserProfile` 默认为 `false`（匿名会话）；仅 `true` 时显式使用来源 Profile。登录、验证、风控或访问拒绝失败不会自动回退到已保存 Profile，也不会自动重试。 |
 | `GET` | `/api/v1/collect/tasks` | 采集任务列表。 |
@@ -580,6 +581,12 @@ SKU 元数据写接口只允许访问当前租户可见商品；跨租户商品�
 | `POST` | `/api/v1/collect/providers/taobao_tmall/check-login` | 淘宝/天猫登录态检测（批量采集开始前也会调用）。body 可选 `{ "url": "商品详情链接", "testUrl": "设置页检测链接" }`；未登录返回业务错误文案；需安全验证时阻止批量开始。 |
 | `POST` | `/api/collector/providers/taobao_tmall/check-login` | 同上（`/api/collector` 别名）。 |
 | `POST` | `/api/collector/providers/taobao_tmall/open-login-browser` | 打开淘宝/天猫采集浏览器手动登录；body 可选 `{ "url": "商品链接" }`。 |
+
+新建单条或批次时，实时目录不可用返回 HTTP 503，不创建任务或写入队列。历史任务与配置仍可读。HTTP 429、登录/验证/访问拒绝以及 Collector 响应超时、断连或 Worker 中断造成的结果不确定均不会自动重放。仅 Collector 已返回完成的页面超时错误时，才沿用既有自动重试开关和来源策略。任务表单与商品 payload 不变，手动重试前须先核对上一轮是否结束。
+
+成功任务在任务列表、详情及批次子任务响应中附带兼容性扩展字段 `resultQuality`：`status` 为 `complete`、`partial` 或 `unknown`；`missingFields` 列出已知缺失字段，`warningCount` 汇总去重后的质量提醒数量。历史结果缺少质量元数据时为 `unknown`，不推断为完整。任务 `status` 仍表示执行状态（如 `success` / `failed`），失败任务不会被改写为成功；成功只表示采集与导入任务执行完成，不代表字段完整。
+
+`GET /api/v1/collect/batches/:id` 在存在部分结果时附带 `partialResultCount`，仅统计执行成功且质量为 `partial` 的子任务。同一详情接口用 `rateLimitedCount` 单独统计访问限流失败，不计入挑战/风控数；计数为零时可省略。该扩展不修改创建请求、标准商品 payload、任务状态机或导入语义，无数据库迁移；旧客户端忽略未知响应字段即可。
 
 以上是 backend 鉴权代理接口。Collector 原生 `/v1/*` 不对浏览器或公网开放，除 `/health` 外均要求 backend 使用 `COLLECTOR_SERVICE_TOKEN` Bearer 鉴权；完整 Compose 不发布 Collector 宿主机端口。采集 URL 仅允许公网 HTTP/HTTPS，解析到私网、回环、链路本地、保留地址或在浏览器阶段转向受限地址时拒绝。
 

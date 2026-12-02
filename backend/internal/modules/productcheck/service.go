@@ -208,6 +208,20 @@ func checkProductBasics(p product.Product) []CheckItem {
 	return out
 }
 
+func isCompatibilityPlaceholderSKU(sku product.ProductSKU) bool {
+	if len(sku.RawData) == 0 {
+		return false
+	}
+	var metadata struct {
+		CompatibilityPlaceholder bool   `json:"compatibilityPlaceholder"`
+		Source                   string `json:"source"`
+	}
+	if err := json.Unmarshal(sku.RawData, &metadata); err != nil {
+		return false
+	}
+	return metadata.CompatibilityPlaceholder || strings.EqualFold(strings.TrimSpace(metadata.Source), "product-level-price")
+}
+
 func checkSKUBasics(p product.Product) []CheckItem {
 	var out []CheckItem
 	if len(p.SKUs) == 0 {
@@ -222,6 +236,17 @@ func checkSKUBasics(p product.Product) []CheckItem {
 	}
 	for _, s := range p.SKUs {
 		sid := s.ID.String()
+		if isCompatibilityPlaceholderSKU(s) {
+			out = append(out, CheckItem{
+				Group:               "sku",
+				Code:                "sku.compatibility_placeholder",
+				Level:               levelError,
+				Message:             "当前 SKU 仅为兼容占位项，不代表来源页面观察到的实际规格。",
+				Suggestion:          "删除该占位 SKU，并按来源页面核对后新增实际规格，再运行发布检查。",
+				RelatedResourceType: "product_sku",
+				RelatedResourceID:   sid,
+			})
+		}
 		if s.Price == nil {
 			continue
 		}
