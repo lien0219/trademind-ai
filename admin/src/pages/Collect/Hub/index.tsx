@@ -1,13 +1,13 @@
 import { useLanguage } from '@/i18n/useLanguage';
-import { tr } from '@/i18n';
+import { tr, trFormat } from '@/i18n';
 import {
+  ExclamationCircleOutlined,
   FileSearchOutlined,
   HistoryOutlined,
   ReloadOutlined,
-  SafetyCertificateOutlined,
   SettingOutlined,
 } from '@ant-design/icons';
-import { history } from '@umijs/max';
+import { history, Link } from '@umijs/max';
 import { Alert, Button, Col, List, Result, Row, Skeleton, Space, Tag, Typography, message } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PAGE_COPY, commonStatusLabel } from '@/constants/copywriting';
@@ -440,7 +440,7 @@ export default function CollectHubPage() {
                 <Result
                   status="warning"
                   title={tr("采集来源加载失败")}
-                  subTitle={tr("请检查采集服务配置或稍后重试。已有任务可继续在采集任务页面查看。")}
+                  subTitle={tr("请检查采集服务配置或稍后重试。已有任务可以继续在采集任务页面查看。")}
                   extra={
                     <Space wrap>
                       <Button type="primary" onClick={() => history.push('/settings/collector')}>
@@ -494,14 +494,22 @@ export default function CollectHubPage() {
           </Col>
         </Row>
 
-        <Row gutter={[16, 16]}>
+        <Row gutter={[16, 16]} className="tm-collect-hub__overview">
           <Col xs={24} lg={16}>
             <SectionCard
               title={tr("最近采集任务")}
               headerExtra={
-                <Button type="link" onClick={() => history.push('/collect/tasks')}>
-                  {tr("查看全部")}
-                </Button>
+                <>
+                  {failedTotal !== undefined && failedTotal > 0 ? (
+                    <Link className="tm-collect-hub__failed-link" to="/collect/tasks?status=failed">
+                      <ExclamationCircleOutlined aria-hidden="true" />
+                      <span>{trFormat("失败任务 · {count}", { count: failedTotal })}</span>
+                    </Link>
+                  ) : null}
+                  <Button type="link" onClick={() => history.push('/collect/tasks')}>
+                    {tr("查看全部")}
+                  </Button>
+                </>
               }
             >
               <RecentTaskList
@@ -512,35 +520,21 @@ export default function CollectHubPage() {
             </SectionCard>
           </Col>
           <Col xs={24} lg={8}>
-            <Space direction="vertical" size={16} className="tm-collect-hub__side-stack">
-              <SectionCard
-                title={tr("浏览器登录状态")}
-                headerExtra={
-                  <Button type="link" onClick={() => history.push('/collect/browser-profiles')}>
-                    {tr("管理")}
-                  </Button>
-                }
-                compact
-              >
-                <BrowserProfileSummary
-                  loading={profileState.loading}
-                  error={profileState.error}
-                  profiles={profileState.data}
-                />
-              </SectionCard>
-
-              <SectionCard title={tr("失败恢复")} compact>
-                <div className="tm-collect-hub-recovery">
-                  <SafetyCertificateOutlined />
-                  <div>
-                    <Text strong>{failedTotal ?? '—'} {tr("个失败任务")}</Text>
-                  </div>
-                  <Button onClick={() => history.push('/collect/tasks?status=failed')}>
-                    {tr("去处理")}
-                  </Button>
-                </div>
-              </SectionCard>
-            </Space>
+            <SectionCard
+              title={tr("浏览器登录状态")}
+              headerExtra={
+                <Button type="link" onClick={() => history.push('/collect/browser-profiles')}>
+                  {tr("管理")}
+                </Button>
+              }
+              compact
+            >
+              <BrowserProfileSummary
+                loading={profileState.loading}
+                error={profileState.error}
+                profiles={profileState.data}
+              />
+            </SectionCard>
           </Col>
         </Row>
       </div>

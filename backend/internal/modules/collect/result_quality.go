@@ -53,7 +53,7 @@ func deriveCollectResultQuality(rawResult json.RawMessage) CollectResultQualityD
 		return out
 	}
 
-	missingFields := make([]string, 0, len(raw.MissingFields))
+	var missingFields []string
 	seenMissing := make(map[string]struct{}, len(raw.MissingFields))
 	appendMissing := func(values []string) {
 		for _, value := range values {
