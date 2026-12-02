@@ -1,26 +1,23 @@
 import { useLanguage } from '@/i18n/useLanguage';
 import { tr } from '@/i18n';
 import {
-  CloudDownloadOutlined,
   FileSearchOutlined,
   HistoryOutlined,
-  LinkOutlined,
-  LoginOutlined,
   ReloadOutlined,
   SafetyCertificateOutlined,
   SettingOutlined,
-  WarningOutlined,
 } from '@ant-design/icons';
 import { history } from '@umijs/max';
 import { Alert, Button, Col, List, Result, Row, Skeleton, Space, Tag, Typography, message } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PAGE_COPY, commonStatusLabel } from '@/constants/copywriting';
 import { layoutTokens } from '@/constants/layoutTokens';
-import { EmptyState, MetricCard, OperationToolbar, SectionCard, TmPageContainer } from '@/components/ui';
+import { EmptyState, OperationToolbar, SectionCard, TmPageContainer } from '@/components/ui';
 import { CustomCollectModal } from '@/pages/Collect/components/CustomCollectModal';
+import { CollectResultQualityTag } from '@/pages/Collect/components/CollectResultQualityTag';
 import { PinduoduoCollectModal } from '@/pages/Collect/components/PinduoduoCollectModal';
 import { TaobaoTmallCollectModal } from '@/pages/Collect/components/TaobaoTmallCollectModal';
-import type { CollectProviderRow, CollectProviderStatus } from '@/services/collectProviders';
+import type { CollectProviderRow } from '@/services/collectProviders';
 import { queryCollectProviders } from '@/services/collectProviders';
 import { queryCollectRules } from '@/services/collectRules';
 import { usePermission } from '@/hooks/usePermission';
@@ -29,21 +26,15 @@ import { PERMISSIONS } from '@/utils/permission';
 import { fetchCollectTasks, type CollectTaskRow } from '@/services/collectTasks';
 import { queryBrowserProfiles, type BrowserProfileRow } from '@/services/collectBrowserProfiles';
 import { formatDateTime } from '@/utils/formatTime';
+import { CUSTOM_BATCH_DISABLED_TOOLTIP } from '@/utils/customCollectPlatform';
 import {
-  COLLECT_HUB_TYPE_HINT,
-  CUSTOM_BATCH_DISABLED_TOOLTIP,
-  CUSTOM_COLLECT_CARD_NOTES,
-} from '@/utils/customCollectPlatform';
-import {
-  collectProviderStatusPresentation,
+  COLLECT_FEATURE_LABEL,
   CUSTOM_COLLECT_DISPLAY_FEATURES,
-  CUSTOM_COLLECT_FEATURE_LABEL,
+  hasFallbackCollectCatalog,
+  isCollectProviderVisible,
   NO_COLLECT_RULE_MESSAGE,
 } from '@/utils/collectProviderStatus';
-import {
-  collectSettingsConfigButtonLabel,
-  collectSettingsPath,
-} from '@/utils/collectSettingsProvider';
+import { collectSettingsPath } from '@/utils/collectSettingsProvider';
 import CollectSourceCard, {
   type CollectSourceCardCopy,
   type CollectSourceCardFeature,
@@ -51,16 +42,6 @@ import CollectSourceCard, {
 import './index.less';
 
 const { Text } = Typography;
-
-const DEDICATED_FEATURE_LABEL: Record<string, string> = {
-  title: 'Product title',
-  price: 'Product price',
-  mainImages: 'Main images',
-  descriptionImages: 'Detail images',
-  attributes: 'Attributes',
-  skus: 'Variants',
-  stock: 'Stock (best effort)',
-};
 
 const SOURCE_ORDER = ['1688', 'pinduoduo', 'pdd', 'taobao_tmall', 'taobao', 'aliexpress', 'shein_temu', 'custom'];
 
@@ -70,16 +51,7 @@ type LoadState<T> = {
   data: T;
 };
 
-function providerRunnableForSingleTask(status: CollectProviderStatus) {
-  return status === 'available' || status === 'beta';
-}
-
-function batchRowDisabledForProvider(p: CollectProviderRow): boolean {
-  return !providerRunnableForSingleTask(p.status) || !p.batchSupported;
-}
-
 function batchButtonTooltipForProvider(p: CollectProviderRow): string | undefined {
-  if (!providerRunnableForSingleTask(p.status)) return tr("当前版本暂未开放");
   if (!p.batchSupported) {
     if (p.source === 'custom') return tr(CUSTOM_BATCH_DISABLED_TOOLTIP);
     if (p.source === 'pinduoduo' || p.source === 'pdd') {
@@ -88,7 +60,7 @@ function batchButtonTooltipForProvider(p: CollectProviderRow): string | undefine
     if (p.source === 'taobao_tmall' || p.source === 'taobao') {
       return tr("淘宝/天猫批量采集会逐条打开商品页面，建议每批不要超过 20 条。遇到登录或安全验证时，请先完成验证后重试。");
     }
-    return p.status === 'beta' ? tr("测试阶段暂未开放批量") : tr("该平台暂不支持批量采集");
+    return tr("该平台暂不支持批量采集");
   }
   return undefined;
 }
@@ -112,37 +84,29 @@ function providerCardFeatures(p: CollectProviderRow): string[] {
   return p.features ?? [];
 }
 
-function featureLabelForProvider(p: CollectProviderRow, feature: string): string {
-  if (p.source === 'custom') {
-    return tr(CUSTOM_COLLECT_FEATURE_LABEL[feature] ?? feature);
-  }
-  return tr(DEDICATED_FEATURE_LABEL[feature] ?? feature);
+function featureLabelForProvider(feature: string): string {
+  return tr(COLLECT_FEATURE_LABEL[feature] ?? feature);
 }
 
 function providerCardCopy(p: CollectProviderRow): CollectSourceCardCopy {
   if (p.source === 'custom') {
-    return {
-      notes: tr(CUSTOM_COLLECT_CARD_NOTES),
-      typeLabel: tr(COLLECT_HUB_TYPE_HINT.custom.title),
-      typeHint: tr(COLLECT_HUB_TYPE_HINT.custom.summary),
-    };
+    return { notes: '采集规则决定可提取字段，动态价格、规格与库存可能不完整。' };
   }
-  const notes = p.notes?.trim() ?? '';
-  return {
-    notes: tr(notes),
-    typeLabel: tr(COLLECT_HUB_TYPE_HINT.dedicated.title),
-    typeHint: '',
-  };
+  if (p.source === 'pinduoduo' || p.source === 'pdd') {
+    return { notes: '批量采集自动限速，建议先少量提交。' };
+  }
+  if (p.source === 'taobao_tmall' || p.source === 'taobao') {
+    return { notes: '批量逐条打开商品页，每批建议不超过 20 条。' };
+  }
+  if (p.source === 'aliexpress') {
+    return { notes: '页面结构或访问限制可能导致字段缺失；仅支持单条采集。' };
+  }
+  return { notes: p.notes?.trim() ?? '' };
 }
 
 function sourceOrderValue(source: string) {
   const index = SOURCE_ORDER.indexOf(source);
   return index === -1 ? SOURCE_ORDER.length : index;
-}
-
-function isLoginSensitiveSource(source: string) {
-  const src = source.trim().toLowerCase();
-  return src === 'pinduoduo' || src === 'pdd' || src === 'taobao_tmall' || src === 'taobao' || src === 'custom';
 }
 
 function taskStatusTagColor(status: string) {
@@ -221,7 +185,10 @@ function RecentTaskList({
             title={
               <Space wrap size={8} className="tm-collect-hub-task-list__title">
                 <Text strong>{task.source}</Text>
-                <Tag color={taskStatusTagColor(task.status)}>{commonStatusLabel(task.status)}</Tag>
+                <Tag color={taskStatusTagColor(task.status)}>
+                  {task.status === 'success' ? tr("执行成功") : commonStatusLabel(task.status)}
+                </Tag>
+                <CollectResultQualityTag quality={task.resultQuality} />
               </Space>
             }
             description={
@@ -326,7 +293,10 @@ export default function CollectHubPage() {
     try {
       const rows = await queryCollectProviders();
       if (isActive()) {
-        setProviderState({ loading: false, data: Array.isArray(rows) ? rows : [] });
+        const data = Array.isArray(rows) ? rows : [];
+        setProviderState(hasFallbackCollectCatalog(data)
+          ? { loading: false, data: [], error: tr("采集来源加载失败") }
+          : { loading: false, data });
       }
     } catch (error) {
       if (isActive()) {
@@ -402,16 +372,15 @@ export default function CollectHubPage() {
 
   const sortedProviders = useMemo(
     () =>
-      providerState.data.filter((provider) => mayManagePlatform || provider.source !== 'custom').sort(
+      providerState.data
+        .filter((provider) => mayManagePlatform || provider.source !== 'custom')
+        .filter((provider) => isCollectProviderVisible(provider.status))
+        .sort(
         (a, b) => sourceOrderValue(a.source) - sourceOrderValue(b.source) || a.name.localeCompare(b.name),
       ),
     [providerState.data, mayManagePlatform],
   );
 
-  const runnableProviders = sortedProviders.filter((provider) => providerRunnableForSingleTask(provider.status));
-  const batchProviders = sortedProviders.filter((provider) => providerRunnableForSingleTask(provider.status) && provider.batchSupported);
-  const loginSensitiveProviders = sortedProviders.filter((provider) => isLoginSensitiveSource(provider.source));
-  const primaryProvider = runnableProviders[0];
 
   const openSingleCollect = (provider: CollectProviderRow) => {
     if (provider.source === 'custom') {
@@ -429,6 +398,10 @@ export default function CollectHubPage() {
     <OperationToolbar>
       <Button icon={<HistoryOutlined />} onClick={() => history.push('/collect/tasks')}>
         {tr("采集任务")}</Button>
+      <Button icon={<FileSearchOutlined />} disabled={!canCollect} onClick={() => history.push('/collect/batches')}>
+        {tr("批量采集")}</Button>
+      {mayManagePlatform ? <Button onClick={() => history.push('/collect/rules')}>
+        {tr("采集规则")}</Button> : null}
       {mayManagePlatform ? <Button icon={<SettingOutlined />} onClick={() => history.push('/settings/collector')}>
         {tr("采集设置")}</Button> : null}
     </OperationToolbar>
@@ -441,54 +414,8 @@ export default function CollectHubPage() {
       extra={pageExtra}
     >
       <div className="tm-collect-hub">
-        <section className="tm-collect-hub-overview">
-          <div className="tm-collect-hub-overview__actions">
-            <OperationToolbar>
-              <Button
-                type="primary"
-                size="large"
-                icon={<CloudDownloadOutlined />}
-                disabled={!canCollect || !primaryProvider || providerState.loading}
-                onClick={() => primaryProvider && openSingleCollect(primaryProvider)}
-              >
-                {tr("开始采集商品")}</Button>
-              <Button size="large" icon={<FileSearchOutlined />} disabled={!canCollect} onClick={() => history.push('/collect/batches')}>
-                {tr("批量采集")}</Button>
-              {mayManagePlatform ? <Button size="large" type="link" onClick={() => history.push('/collect/rules')}>
-                {tr("管理采集规则")}</Button> : null}
-            </OperationToolbar>
-          </div>
-          <div className="tm-collect-hub-overview__metrics">
-            <MetricCard
-              title={tr("采集来源")}
-              value={providerState.loading ? '—' : sortedProviders.length}
-              intent="primary"
-              icon={<LinkOutlined />}
-            />
-            <MetricCard
-              title={<span title={tr("已可用或测试中")}>{tr("可单条采集")}</span>}
-              value={providerState.loading ? '—' : runnableProviders.length}
-              intent="success"
-              icon={<CloudDownloadOutlined />}
-            />
-            <MetricCard
-              title={<span title={tr("支持批量提交的来源")}>{tr("批量采集")}</span>}
-              value={providerState.loading ? '—' : batchProviders.length}
-              intent="data"
-              icon={<FileSearchOutlined />}
-            />
-            <MetricCard
-              title={tr("失败待恢复")}
-              value={recentState.loading ? '—' : failedTotal ?? '—'}
-              intent="warning"
-              icon={<WarningOutlined />}
-              onClick={() => history.push('/collect/tasks?status=failed')}
-            />
-          </div>
-        </section>
-
         <Row gutter={[16, 16]}>
-          <Col xs={24} lg={16}>
+          <Col xs={24}>
             <SectionCard
               title={tr("采集来源")}
               headerExtra={
@@ -497,14 +424,15 @@ export default function CollectHubPage() {
                   loading={providerState.loading}
                   onClick={() => void loadProviders()}
                 >
-                  {tr("重新加载")}</Button>
+                  {tr("重新加载")}
+                </Button>
               }
             >
               {providerState.loading ? (
                 <Row gutter={[16, 16]}>
                   {Array.from({ length: 3 }).map((_, index) => (
                     <Col xs={24} md={12} xl={8} key={index}>
-                      <Skeleton active paragraph={{ rows: 6 }} />
+                      <Skeleton active paragraph={{ rows: 5 }} />
                     </Col>
                   ))}
                 </Row>
@@ -512,13 +440,15 @@ export default function CollectHubPage() {
                 <Result
                   status="warning"
                   title={tr("采集来源加载失败")}
-                  subTitle={tr("请检查采集服务配置或稍后重试。已有任务可以继续在采集任务页面查看。")}
+                  subTitle={tr("请检查采集服务配置或稍后重试。已有任务可继续在采集任务页面查看。")}
                   extra={
                     <Space wrap>
                       <Button type="primary" onClick={() => history.push('/settings/collector')}>
-                        {tr("检查采集设置")}</Button>
+                        {tr("检查采集设置")}
+                      </Button>
                       <Button onClick={() => history.push('/collect/tasks')}>
-                        {tr("查看采集任务")}</Button>
+                        {tr("查看采集任务")}
+                      </Button>
                     </Space>
                   }
                 />
@@ -532,31 +462,28 @@ export default function CollectHubPage() {
               ) : (
                 <Row gutter={[16, 16]}>
                   {sortedProviders.map((provider) => {
-                    const statusTag = collectProviderStatusPresentation(provider.source, provider.status);
                     const copy = providerCardCopy(provider);
                     const features: CollectSourceCardFeature[] = providerCardFeatures(provider).map((feature) => ({
                       key: feature,
-                      label: featureLabelForProvider(provider, feature),
+                      label: featureLabelForProvider(feature),
                     }));
                     return (
                       <Col xs={24} md={12} xl={8} key={provider.source}>
                         <CollectSourceCard
                           provider={provider}
                           copy={copy}
-                          statusTag={statusTag}
                           features={features}
-                          singleDisabled={!canCollect || !providerRunnableForSingleTask(provider.status)}
-                          singleTooltip={providerRunnableForSingleTask(provider.status) ? undefined : tr("当前版本暂未开放")}
-                          batchDisabled={!canCollect || batchRowDisabledForProvider(provider)}
+                          singleDisabled={!canCollect}
+                          batchDisabled={!canCollect || !provider.batchSupported}
                           batchTooltip={(() => {
                             const tooltip = batchButtonTooltipForProvider(provider);
                             return tooltip ? tr(tooltip) : undefined;
                           })()}
                           onSingleCollect={() => openSingleCollect(provider)}
-                          onBatchCollect={() => history.push(`/collect/batches?source=${encodeURIComponent(provider.source)}`)}
+                          onBatchCollect={() => history.push('/collect/batches?source=' + encodeURIComponent(provider.source))}
                           onSettings={() => history.push(collectSettingsPath(provider.source))}
                           showSettings={mayManagePlatform}
-                          settingsLabel={tr(collectSettingsConfigButtonLabel(provider.status))}
+                          settingsLabel={tr("采集设置")}
                         />
                       </Col>
                     );
@@ -564,55 +491,6 @@ export default function CollectHubPage() {
                 </Row>
               )}
             </SectionCard>
-          </Col>
-
-          <Col xs={24} lg={8}>
-            <Space direction="vertical" size={16} className="tm-collect-hub__side-stack">
-              {loginSensitiveProviders.length > 0 ? <SectionCard
-                title={tr("登录与验证风险")}
-                compact
-              >
-                <div className="tm-collect-hub-risk-list">
-                  {loginSensitiveProviders.map((provider) => (
-                    <div className="tm-collect-hub-risk" key={provider.source}>
-                      <LoginOutlined />
-                      <div className="tm-collect-hub-risk__content">
-                        <Text strong>{provider.name}</Text>
-                        <Text type="secondary">{tr("可能需要采集浏览器登录或人工验证")}</Text>
-                      </div>
-                    </div>
-                  ))}
-                </div>
-              </SectionCard> : null}
-
-              <SectionCard
-                title={tr("浏览器登录状态")}
-                headerExtra={
-                  <Button type="link" onClick={() => history.push('/collect/browser-profiles')}>
-                    {tr("管理")}</Button>
-                }
-                compact
-              >
-                <BrowserProfileSummary
-                  loading={profileState.loading}
-                  error={profileState.error}
-                  profiles={profileState.data}
-                />
-              </SectionCard>
-
-              <SectionCard
-                title={tr("失败恢复")}
-                compact
-              >
-                <div className="tm-collect-hub-recovery">
-                  <SafetyCertificateOutlined />
-                  <div>
-                    <Text strong>{failedTotal ?? '—'} {tr("个失败任务")}</Text>
-                  </div>
-                  <Button onClick={() => history.push('/collect/tasks?status=failed')}>{tr("去处理")}</Button>
-                </div>
-              </SectionCard>
-            </Space>
           </Col>
         </Row>
 
@@ -622,7 +500,8 @@ export default function CollectHubPage() {
               title={tr("最近采集任务")}
               headerExtra={
                 <Button type="link" onClick={() => history.push('/collect/tasks')}>
-                  {tr("查看全部")}</Button>
+                  {tr("查看全部")}
+                </Button>
               }
             >
               <RecentTaskList
@@ -633,16 +512,35 @@ export default function CollectHubPage() {
             </SectionCard>
           </Col>
           <Col xs={24} lg={8}>
-            <SectionCard title={tr("相关管理入口")} compact>
-              <div className="tm-collect-hub-links">
-                <Button block onClick={() => history.push('/collect/tasks')}>{tr("采集任务")}</Button>
-                <Button block onClick={() => history.push('/collect/batches')}>{tr("批量采集")}</Button>
-                <Button block onClick={() => history.push('/collect/browser-profiles')}>{tr("浏览器登录状态")}</Button>
-                {mayManagePlatform ? <Button block onClick={() => history.push('/collect/rules')}>{tr("采集规则")}</Button> : null}
-                <Button block onClick={() => history.push('/collect/monitor')}>{tr("采集监控")}</Button>
-                {mayManagePlatform ? <Button block onClick={() => history.push('/settings/collector')}>{tr("采集设置")}</Button> : null}
-              </div>
-            </SectionCard>
+            <Space direction="vertical" size={16} className="tm-collect-hub__side-stack">
+              <SectionCard
+                title={tr("浏览器登录状态")}
+                headerExtra={
+                  <Button type="link" onClick={() => history.push('/collect/browser-profiles')}>
+                    {tr("管理")}
+                  </Button>
+                }
+                compact
+              >
+                <BrowserProfileSummary
+                  loading={profileState.loading}
+                  error={profileState.error}
+                  profiles={profileState.data}
+                />
+              </SectionCard>
+
+              <SectionCard title={tr("失败恢复")} compact>
+                <div className="tm-collect-hub-recovery">
+                  <SafetyCertificateOutlined />
+                  <div>
+                    <Text strong>{failedTotal ?? '—'} {tr("个失败任务")}</Text>
+                  </div>
+                  <Button onClick={() => history.push('/collect/tasks?status=failed')}>
+                    {tr("去处理")}
+                  </Button>
+                </div>
+              </SectionCard>
+            </Space>
           </Col>
         </Row>
       </div>

@@ -92,15 +92,6 @@ export function CollectorTaobaoTmallSection({
       }
     >
       <Space direction="vertical" size="middle" style={{ width: '100%' }}>
-        <div className="tm-collector-auth-panel">
-          <Space wrap>
-            <Typography.Text strong>{tr("淘宝/天猫采集器状态")}</Typography.Text>
-            <Badge
-              status={providerRow?.status === 'available' ? 'success' : 'processing'}
-              text={providerRow?.status === 'available' ? tr("已可用") : tr("测试中（Beta）")}
-            />
-          </Space>
-        </div>
 
         <div className={`tm-collector-auth-panel tm-collector-auth-panel--${authKey}`}>
           <Space direction="vertical" size={4} style={{ width: '100%' }}>

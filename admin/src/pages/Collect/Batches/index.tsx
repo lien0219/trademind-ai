@@ -11,6 +11,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { COLLECT_BATCH_STATUS, COLLECT_TASK_STATUS } from '@/constants/status';
 import { commonStatusLabel } from '@/constants/copywriting';
 import { CollectTaskEventDrawer } from '@/pages/Collect/components/CollectTaskEventDrawer';
+import { CollectResultQualityTag } from '@/pages/Collect/components/CollectResultQualityTag';
 import {
   createCollectBatch,
   getCollectBatch,
@@ -21,6 +22,7 @@ import {
 } from '@/services/collectBatches';
 import type { CollectProviderRow } from '@/services/collectProviders';
 import { queryCollectProviders } from '@/services/collectProviders';
+import { hasFallbackCollectCatalog } from '@/utils/collectProviderStatus';
 import { retryCollectTask, type CollectTaskRow } from '@/services/collectTasks';
 import { checkPinduoduoLogin, checkTaobaoTmallLogin, fetch1688AuthStatus } from '@/services/collectAuth';
 import { isPinduoduoCollectSupportedUrl, pinduoduoUrlHint } from '@/utils/pinduoduoUrl';
@@ -87,9 +89,10 @@ export default function CollectBatchesPage() {
     formSourceWatch === 'pdd' ||
     isTaobaoTmallSource(formSourceWatch);
 
+  const catalogOffline = hasFallbackCollectCatalog(providers);
   const batchProviders = useMemo(
-    () => providers.filter((p) => p.batchSupported && p.status === 'available'),
-    [providers],
+    () => catalogOffline ? [] : providers.filter((p) => p.batchSupported && p.status === 'available'),
+    [catalogOffline, providers],
   );
 
   const sourceFromQuery = useMemo(() => {
@@ -261,7 +264,7 @@ export default function CollectBatchesPage() {
       search: false,
     },
     {
-      title: tr("成功"),
+      title: tr("执行成功"),
       dataIndex: 'successCount',
       width: 64,
       search: false,
@@ -326,19 +329,25 @@ export default function CollectBatchesPage() {
     {
       title: tr("状态"),
       dataIndex: 'status',
-      width: 108,
+      width: 176,
       valueType: 'select',
       valueEnum: {
         pending: { text: tr("排队") },
         running: { text: tr("执行中") },
         retrying: { text: tr("等待重试") },
-        success: { text: tr("成功") },
+        success: { text: tr("执行成功") },
         failed: { text: tr("失败") },
         cancelled: { text: tr("取消") },
       },
       render: (_, row) => {
         const m = COLLECT_TASK_STATUS[row.status as keyof typeof COLLECT_TASK_STATUS];
-        return <Tag color={m?.color}>{m?.text ?? commonStatusLabel(row.status)}</Tag>;
+        const statusLabel = row.status === 'success' ? tr("执行成功") : m?.text ?? commonStatusLabel(row.status);
+        return (
+          <Space wrap size={4}>
+            <Tag color={m?.color}>{statusLabel}</Tag>
+            <CollectResultQualityTag quality={row.resultQuality} />
+          </Space>
+        );
       },
     },
     {
@@ -467,7 +476,7 @@ export default function CollectBatchesPage() {
     >
       <ProCard variant="outlined" style={{ marginBottom: 16 }} bodyStyle={{ paddingBottom: 8 }}>
         {sourceFromQuery &&
-        providers.length > 0 &&
+        !catalogOffline && providers.length > 0 &&
         !batchProviders.some((p) => p.source === sourceFromQuery) ? (
           <Alert
             type="info"
@@ -476,7 +485,9 @@ export default function CollectBatchesPage() {
             message={tr("所选采集服务暂不支持批量采集，已切换到当前可用的批量平台。")}
           />
         ) : null}
-        {batchProviders.length === 0 && providers.length > 0 ? (
+        {catalogOffline ? (
+          <Alert type="warning" showIcon style={{ marginBottom: 16 }} message={tr("采集来源加载失败")} />
+        ) : batchProviders.length === 0 && providers.length > 0 ? (
           <Alert
             type="warning"
             showIcon
@@ -698,7 +709,7 @@ export default function CollectBatchesPage() {
                 type="primary"
                 htmlType="submit"
                 loading={submitting}
-                disabled={batchSelectOpts.length === 0}
+                disabled={!batchProviders.some((p) => p.source === formSourceWatch)}
               >
                 {tr("提交批量采集")}</Button>
             </Form.Item>
@@ -741,17 +752,19 @@ export default function CollectBatchesPage() {
       >
         {activeBatch && (
           <>
-            {activeBatch.failedCount > 0 && activeBatch.successCount > 0 ? (
+            {(activeBatch.failedCount > 0 && activeBatch.successCount > 0) || (activeBatch.partialResultCount ?? 0) > 0 ? (
               <Alert
                 type="warning"
                 showIcon
                 style={{ marginBottom: 16 }}
-                message={tr("本批次部分链接失败（部分成功）")}
-                description={
-                  isTaobaoTmallSource(activeBatch.source)
+                message={(activeBatch.partialResultCount ?? 0) > 0
+                  ? tr("部分采集结果字段待核对")
+                  : tr("本批次部分链接失败（部分成功）")}
+                description={(activeBatch.partialResultCount ?? 0) > 0
+                  ? tr("请核对任务中标记的缺失字段；执行成功仅表示任务已完成。")
+                  : isTaobaoTmallSource(activeBatch.source)
                     ? tr("成功的链接已生成商品草稿；失败链接可在下方重试，或到失败任务中心处理。若出现登录/验证失败，请先在采集浏览器完成后再重试。")
-                    : tr("若同一链接单独采集成功，批量失败通常与并发、访问频率或目标站点风控有关。可在「采集设置」降低批量并发，或稍后重试失败任务。")
-                }
+                    : tr("若同一链接单独采集成功，批量失败通常与并发、访问频率或目标站点风控有关。可在「采集设置」降低批量并发，或稍后重试失败任务。")}
               />
             ) : null}
             {activeBatch.finishedAt && activeBatch.createdAt ? (
@@ -763,7 +776,10 @@ export default function CollectBatchesPage() {
                 description={
                   <Space wrap>
                     <span>{tr("总链接")}{activeBatch.totalCount}</span>
-                    <span>{tr("成功")}{activeBatch.successCount}</span>
+                    <span>{tr("执行成功")}{activeBatch.successCount}</span>
+                    {(activeBatch.partialResultCount ?? 0) > 0 ? (
+                      <span>{tr("字段待核对")}{activeBatch.partialResultCount}</span>
+                    ) : null}
                     <span>{tr("失败")}{activeBatch.failedCount}</span>
                     <span>{tr("取消")}{activeBatch.cancelledCount}</span>
                     <span>
@@ -787,11 +803,14 @@ export default function CollectBatchesPage() {
                 <Tag>{tr("排队")}{activeBatch.pendingCount}</Tag>
                 <Tag>{tr("执行中")}{activeBatch.runningCount}</Tag>
                 <Tag color="processing">{tr("重试中")}{activeBatch.retryingCount ?? 0}</Tag>
-                <Tag color="success">{tr("成功")}{activeBatch.successCount}</Tag>
+                <Tag color="success">{tr("执行成功")}{activeBatch.successCount}</Tag>
                 <Tag color="error">{tr("失败")}{activeBatch.failedCount}</Tag>
                 <Tag>{tr("取消")}{activeBatch.cancelledCount}</Tag>
                 {(activeBatch.blockedCount ?? 0) > 0 ? (
                   <Tag color="orange">{tr("风控")}{activeBatch.blockedCount}</Tag>
+                ) : null}
+                {(activeBatch.rateLimitedCount ?? 0) > 0 ? (
+                  <Tag color="orange">{tr("访问限流")}{activeBatch.rateLimitedCount}</Tag>
                 ) : null}
                 {(activeBatch.timeoutCount ?? 0) > 0 ? (
                   <Tag color="volcano">{tr("超时")}{activeBatch.timeoutCount}</Tag>

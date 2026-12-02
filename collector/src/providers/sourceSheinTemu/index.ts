@@ -1,5 +1,6 @@
 import type { BrowserManager } from "../../browser/manager.js";
 import { getDefaultNavigationTimeoutMs } from "../../config/env.js";
+import { throwIfUpstreamRateLimited } from '../shared/http-status.js';
 import {
   isCaptchaRedirectUrl,
   isLoginRedirectUrl,
@@ -206,7 +207,8 @@ export const sourceSheinTemuProvider: CollectorProvider = {
       const status = response?.status();
       if (status === 404 || status === 410)
         throw new Error("PRODUCT_NOT_FOUND:public_product_page_unavailable");
-      if (status === 401 || status === 403 || status === 429)
+      throwIfUpstreamRateLimited(status, "shein_temu");
+      if (status === 401 || status === 403)
         throw new Error("ACCESS_DENIED:public_product_page_restricted");
       if (status && status >= 400)
         throw new Error(`NAVIGATION_FAILED:upstream_http_${status}`);

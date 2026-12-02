@@ -47,13 +47,16 @@ func normalizePinduoduoImport(source string, n *normalizedProduct, fullJSON json
 		}
 	}
 
-	// Only synthesize default SKU when collector returned no SKU lines.
+	// Keep price compatibility for imports without a real variant, but never represent it as source-observed.
+	generatedCompatibilitySKU := false
 	if len(params.SKUs) == 0 && raw.Raw.ProductPrice != nil && *raw.Raw.ProductPrice > 0 {
 		price := *raw.Raw.ProductPrice
 		params.SKUs = []product.ImportSKUParams{{
 			SKUName: "默认规格",
 			Price:   &price,
+			RawSKU:  compatibilityPlaceholderSKUData(),
 		}}
+		generatedCompatibilitySKU = true
 	}
 
 	fullJSON = mergeRawExtractProvider(
@@ -66,6 +69,9 @@ func normalizePinduoduoImport(source string, n *normalizedProduct, fullJSON json
 		raw.Raw.PriceMax,
 		raw.Raw.PriceRange,
 	)
+	if generatedCompatibilitySKU {
+		fullJSON = markCompatibilitySKUAsPartialResult(fullJSON)
+	}
 
 	return params, fullJSON
 }

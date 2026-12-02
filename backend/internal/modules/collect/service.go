@@ -24,6 +24,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/tenantconfig"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/metrics"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/security"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/tasklease"
@@ -58,6 +59,7 @@ type Service struct {
 	Source1688BatchMaxRetries  int
 
 	Settings *settings.Service
+	Metrics  *metrics.Catalog
 
 	// TaskLeaseTimeoutSeconds is Redis/DB lease for multi-instance workers (from COLLECT_TASK_TIMEOUT_SECONDS).
 	TaskLeaseTimeoutSeconds int
@@ -229,9 +231,14 @@ func (s *Service) failTask(ctx context.Context, task *CollectTask, fromStatus, m
 		_ = s.DB.WithContext(ctx).Model(&CollectTask{}).Where("id = ?", tid).Updates(updates).Error
 	}
 
+	s.recordCollectTaskFailure(ctx, task, fs, msg, payload)
+}
+
+func (s *Service) recordCollectTaskFailure(ctx context.Context, task *CollectTask, fromStatus, msg string, payload map[string]any) {
+	tid := task.ID
 	s.RecordTaskEvent(ctx, task, TaskEventInput{
 		EventType:    EventTaskFailed,
-		FromStatus:   fs,
+		FromStatus:   fromStatus,
 		ToStatus:     StatusFailed,
 		Message:      "collect job failed",
 		ErrorMessage: msg,
@@ -375,13 +382,10 @@ func (s *Service) RunCollectJob(parent context.Context, taskID uuid.UUID, worker
 	})
 	s.reconcileCollectBatch(ctx, task.BatchID)
 
-	releaseGate, preflightErr := s.runBatchCollectPreflight(ctx, task)
-	if preflightErr != nil {
-		s.handleCollectJobError(ctx, task, preflightErr, workerID, claim)
+	sourcePolicy := s.batchPolicyForSource(ctx, task.Source)
+	if err := s.runBatchCollectPreflight(ctx, task, sourcePolicy); err != nil {
+		s.handleCollectJobError(ctx, task, err, workerID, claim)
 		return true, nil
-	}
-	if releaseGate != nil {
-		defer releaseGate()
 	}
 
 	var collectorOpts map[string]any
@@ -452,7 +456,29 @@ func (s *Service) RunCollectJob(parent context.Context, taskID uuid.UUID, worker
 	}
 
 	collectTimeout := s.collectorHTTPTimeoutForTask(ctx, task, collectorOpts)
+	releaseGate, err := s.acquireCollectSourceSlot(ctx, task.Source, sourcePolicy)
+	if err != nil {
+		if errors.Is(err, ErrRedisQueueUnavailable) {
+			s.observeCollectWorkerEvent(task, "redis_unavailable")
+		} else if errors.Is(err, errCollectSourceBusy) {
+			s.observeCollectWorkerEvent(task, "source_budget_wait_timeout")
+		}
+		s.handleCollectJobError(ctx, task, err, workerID, claim)
+		return true, nil
+	}
+	// An execution may lose its DB lease while waiting for source capacity.
+	if err := s.validateCollectLease(ctx, task.ID, workerID, claim); err != nil {
+		releaseGate()
+		return true, nil
+	}
+	started := time.Now()
 	outcome, err := s.Client.CollectWithTimeout(ctx, task.Source, task.SourceURL, collectorOpts, collectTimeout)
+	s.observeCollectAttempt(task, err, time.Since(started))
+	if !isUncertainCollectOutcome(err) {
+		releaseGate()
+	}
+	// A lost response does not prove Chromium stopped. Keep that slot until TTL.
+
 	if err != nil {
 		s.handleCollectJobError(ctx, task, err, workerID, claim)
 		return true, nil
@@ -491,6 +517,7 @@ func (s *Service) RunCollectJob(parent context.Context, taskID uuid.UUID, worker
 		return true, nil
 	}
 
+	s.observeCollectQuality(task, outcome.ProductJSON)
 	pid := created.ID
 	var refreshed CollectTask
 	if err := s.DB.WithContext(ctx).First(&refreshed, "id = ?", taskID).Error; err != nil {

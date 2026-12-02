@@ -96,6 +96,50 @@ describe("BrowserManager unprofiled pages", () => {
     expect(context.close).toHaveBeenCalledTimes(1);
   });
 
+  it("closes only the disconnected attempt's page and never runs a cancelled callback", async () => {
+    const stale = createContext();
+    const fresh = createContext();
+    const newContext = vi.fn().mockResolvedValueOnce(stale.context).mockResolvedValueOnce(fresh.context);
+    launch.mockResolvedValue({ newContext, isConnected: () => true });
+    const { BrowserManager } = await import("../manager.js");
+    const { runInCollectAttempt } = await import("../collect-attempt.js");
+    const manager = new BrowserManager();
+    const abort = new AbortController();
+    let signalStarted!: () => void;
+    const began = new Promise<void>((resolve) => { signalStarted = resolve; });
+    let endPage!: () => void;
+    const inFlight = new Promise<void>((resolve) => { endPage = resolve; });
+    stale.page.close.mockImplementation(async () => { endPage(); });
+    const work = runInCollectAttempt(abort.signal, () => manager.withUnprofiledPage(async () => {
+      signalStarted();
+      await inFlight;
+    }));
+    await began;
+    abort.abort();
+    await expect(work).rejects.toHaveProperty("name", "AbortError");
+    expect(stale.page.close).toHaveBeenCalled();
+    expect(stale.context.close).toHaveBeenCalledTimes(1);
+
+    const callback = vi.fn();
+    await expect(runInCollectAttempt(abort.signal, () => manager.withUnprofiledPage(callback))).rejects.toHaveProperty("name", "AbortError");
+    expect(callback).not.toHaveBeenCalled();
+    expect(newContext).toHaveBeenCalledTimes(1);
+    await expect(manager.withUnprofiledPage(async (page) => page)).resolves.toBe(fresh.page);
+  });
+
+  it("launches once for concurrent callers and replaces a disconnected browser", async () => {
+    const first = { isConnected: vi.fn().mockReturnValue(true) };
+    const replacement = { isConnected: () => true };
+    launch.mockResolvedValueOnce(first).mockResolvedValueOnce(replacement);
+    const { BrowserManager } = await import("../manager.js");
+    const manager = new BrowserManager();
+    await expect(Promise.all([manager.ensureBrowser(), manager.ensureBrowser()])).resolves.toEqual([first, first]);
+    expect(launch).toHaveBeenCalledTimes(1);
+    first.isConnected.mockReturnValue(false);
+    await expect(manager.ensureBrowser()).resolves.toBe(replacement);
+    expect(launch).toHaveBeenCalledTimes(2);
+  });
+
   it("blocks private HTTP and WebSocket destinations before using the page", async () => {
     const { context } = createContext();
     launch.mockResolvedValue({ newContext: vi.fn().mockResolvedValue(context) });

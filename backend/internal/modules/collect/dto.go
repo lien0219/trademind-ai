@@ -35,24 +35,26 @@ type BatchListQuery struct {
 
 // BatchDTO is API-facing batch shape.
 type BatchDTO struct {
-	ID               uuid.UUID      `json:"id"`
-	Source           string         `json:"source"`
-	TotalCount       int            `json:"totalCount"`
-	PendingCount     int            `json:"pendingCount"`
-	RunningCount     int            `json:"runningCount"`
-	SuccessCount     int            `json:"successCount"`
-	FailedCount      int            `json:"failedCount"`
-	CancelledCount   int            `json:"cancelledCount"`
-	RetryingCount    int            `json:"retryingCount,omitempty"`
-	BlockedCount     int            `json:"blockedCount,omitempty"`
-	TimeoutCount     int            `json:"timeoutCount,omitempty"`
-	ParseFailedCount int            `json:"parseFailedCount,omitempty"`
-	ErrorSummary     map[string]int `json:"errorSummary,omitempty"`
-	Status           string         `json:"status"`
-	CreatedBy        *uuid.UUID     `json:"createdBy,omitempty"`
-	CreatedAt        time.Time      `json:"createdAt"`
-	UpdatedAt        time.Time      `json:"updatedAt"`
-	FinishedAt       *time.Time     `json:"finishedAt,omitempty"`
+	ID                 uuid.UUID      `json:"id"`
+	Source             string         `json:"source"`
+	TotalCount         int            `json:"totalCount"`
+	PendingCount       int            `json:"pendingCount"`
+	RunningCount       int            `json:"runningCount"`
+	SuccessCount       int            `json:"successCount"`
+	FailedCount        int            `json:"failedCount"`
+	CancelledCount     int            `json:"cancelledCount"`
+	RetryingCount      int            `json:"retryingCount,omitempty"`
+	BlockedCount       int            `json:"blockedCount,omitempty"`
+	RateLimitedCount   int            `json:"rateLimitedCount,omitempty"`
+	TimeoutCount       int            `json:"timeoutCount,omitempty"`
+	ParseFailedCount   int            `json:"parseFailedCount,omitempty"`
+	PartialResultCount int            `json:"partialResultCount,omitempty"`
+	ErrorSummary       map[string]int `json:"errorSummary,omitempty"`
+	Status             string         `json:"status"`
+	CreatedBy          *uuid.UUID     `json:"createdBy,omitempty"`
+	CreatedAt          time.Time      `json:"createdAt"`
+	UpdatedAt          time.Time      `json:"updatedAt"`
+	FinishedAt         *time.Time     `json:"finishedAt,omitempty"`
 }
 
 // BatchListResult paginates batches.
@@ -89,28 +91,29 @@ type ListQuery struct {
 
 // TaskDTO is API-facing task shape.
 type TaskDTO struct {
-	ID                        uuid.UUID       `json:"id"`
-	BatchID                   *uuid.UUID      `json:"batchId,omitempty"`
-	Source                    string          `json:"source"`
-	SourceURL                 string          `json:"sourceUrl"`
-	Status                    string          `json:"status"`
-	ResultProductID           *uuid.UUID      `json:"resultProductId,omitempty"`
-	RawResult                 json.RawMessage `json:"rawResult,omitempty"`
-	ErrorMessage              string          `json:"errorMessage,omitempty"`
-	CollectorErrorCode        string          `json:"collectorErrorCode,omitempty"`
-	Retryable                 *bool           `json:"retryable,omitempty"`
-	FailureHint               string          `json:"failureHint,omitempty"`
-	SameURLSucceededElsewhere bool            `json:"sameUrlSucceededElsewhere,omitempty"`
-	RetryCount                int             `json:"retryCount"`
-	MaxRetries                int             `json:"maxRetries"`
-	RequestOptions            json.RawMessage `json:"requestOptions,omitempty"`
-	NextRetryAt               *time.Time      `json:"nextRetryAt,omitempty"`
-	RetryEnqueuedAt           *time.Time      `json:"retryEnqueuedAt,omitempty"`
-	CreatedBy                 *uuid.UUID      `json:"createdBy,omitempty"`
-	StartedAt                 *time.Time      `json:"startedAt,omitempty"`
-	FinishedAt                *time.Time      `json:"finishedAt,omitempty"`
-	CreatedAt                 time.Time       `json:"createdAt"`
-	UpdatedAt                 time.Time       `json:"updatedAt"`
+	ID                        uuid.UUID                `json:"id"`
+	BatchID                   *uuid.UUID               `json:"batchId,omitempty"`
+	Source                    string                   `json:"source"`
+	SourceURL                 string                   `json:"sourceUrl"`
+	Status                    string                   `json:"status"`
+	ResultQuality             *CollectResultQualityDTO `json:"resultQuality,omitempty"`
+	ResultProductID           *uuid.UUID               `json:"resultProductId,omitempty"`
+	RawResult                 json.RawMessage          `json:"rawResult,omitempty"`
+	ErrorMessage              string                   `json:"errorMessage,omitempty"`
+	CollectorErrorCode        string                   `json:"collectorErrorCode,omitempty"`
+	Retryable                 *bool                    `json:"retryable,omitempty"`
+	FailureHint               string                   `json:"failureHint,omitempty"`
+	SameURLSucceededElsewhere bool                     `json:"sameUrlSucceededElsewhere,omitempty"`
+	RetryCount                int                      `json:"retryCount"`
+	MaxRetries                int                      `json:"maxRetries"`
+	RequestOptions            json.RawMessage          `json:"requestOptions,omitempty"`
+	NextRetryAt               *time.Time               `json:"nextRetryAt,omitempty"`
+	RetryEnqueuedAt           *time.Time               `json:"retryEnqueuedAt,omitempty"`
+	CreatedBy                 *uuid.UUID               `json:"createdBy,omitempty"`
+	StartedAt                 *time.Time               `json:"startedAt,omitempty"`
+	FinishedAt                *time.Time               `json:"finishedAt,omitempty"`
+	CreatedAt                 time.Time                `json:"createdAt"`
+	UpdatedAt                 time.Time                `json:"updatedAt"`
 }
 
 // ListResult paginates tasks.
@@ -131,12 +134,18 @@ func taskToDTO(t *CollectTask) TaskDTO {
 	if len(t.RequestOptions) > 0 {
 		reqOpts = json.RawMessage(t.RequestOptions)
 	}
+	var resultQuality *CollectResultQualityDTO
+	if t.Status == StatusSuccess {
+		quality := deriveCollectResultQuality(raw)
+		resultQuality = &quality
+	}
 	return TaskDTO{
 		ID:              t.ID,
 		BatchID:         t.BatchID,
 		Source:          t.Source,
 		SourceURL:       t.SourceURL,
 		Status:          t.Status,
+		ResultQuality:   resultQuality,
 		ResultProductID: t.ResultProductID,
 		RawResult:       raw,
 		ErrorMessage:    t.ErrorMessage,
@@ -179,7 +188,9 @@ func batchToDetailDTO(b *CollectBatch, stats BatchStatsDTO) BatchDTO {
 	dto.RetryingCount = stats.RetryingCount
 	dto.BlockedCount = stats.BlockedCount
 	dto.TimeoutCount = stats.TimeoutCount
+	dto.RateLimitedCount = stats.RateLimitedCount
 	dto.ParseFailedCount = stats.ParseFailedCount
+	dto.PartialResultCount = stats.PartialResultCount
 	if len(stats.ErrorSummary) > 0 {
 		dto.ErrorSummary = stats.ErrorSummary
 	}

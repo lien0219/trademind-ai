@@ -201,7 +201,9 @@ async function navigatePage(page: Page, urlStr: string): Promise<{ httpStatus?: 
     }
     return { navError: `NAVIGATION_FAILED:${err}` };
   }
-  await page.waitForLoadState('networkidle', { timeout: Math.min(gotoTimeout, 12_000) }).catch(() => undefined);
+  if (httpStatus !== 429) {
+    await page.waitForLoadState('networkidle', { timeout: Math.min(gotoTimeout, 12_000) }).catch(() => undefined);
+  }
   return { httpStatus };
 }
 
@@ -253,11 +255,14 @@ export async function runCustomCollect(
 
   const run = async (page: Page): Promise<CustomRunResult> => {
     const { httpStatus, navError } = await navigatePage(page, urlStr);
-    if (navError) {
-      const isTimeout = navError.startsWith('TIMEOUT:');
+    const rateLimited = httpStatus === 429;
+    if (navError || rateLimited) {
+      const isTimeout = navError?.startsWith('TIMEOUT:');
+      const accessStatus = rateLimited ? 'blocked' : isTimeout ? 'timeout' : 'navigation_failed';
       const report: CustomAccessReport = {
-        accessStatus: isTimeout ? 'timeout' : 'navigation_failed',
+        accessStatus,
         finalUrl: urlStr,
+        httpStatus,
         extractedFields: {
           title: false,
           price: false,
@@ -278,14 +283,13 @@ export async function runCustomCollect(
           score: 0,
           hints: [],
         },
-        errorCode: isTimeout ? 'TIMEOUT' : 'NAVIGATION_FAILED',
-        suggestion: buildAccessSuggestion(isTimeout ? 'timeout' : 'navigation_failed', [
-          'title',
-          'mainImage',
-        ]),
+        errorCode: rateLimited ? 'RATE_LIMITED' : isTimeout ? 'TIMEOUT' : 'NAVIGATION_FAILED',
+        suggestion: rateLimited
+          ? '目标来源限制了访问频率，确认访问策略后再试。'
+          : buildAccessSuggestion(accessStatus, ['title', 'mainImage']),
       };
       if (mode === 'rule_test') return { report };
-      throw new CustomCollectError(report.errorCode ?? 'NAVIGATION_FAILED', report, navError);
+      throw new CustomCollectError(report.errorCode ?? 'NAVIGATION_FAILED', report, rateLimited ? 'source returned HTTP 429' : navError);
     }
 
     if (is1688Source) {

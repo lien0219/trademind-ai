@@ -111,3 +111,48 @@
 - [x] Include controlled preproduction/manual acceptance prerequisites for anonymous/profile, expired session, challenge, partial results, and recovery.
 - [x] Run related non-test static checks/builds after implementation. Record all Collector/Admin/Go automated tests as CI-deferred if not run locally.
 - [ ] Do not declare the full production goal complete until exact-revision CI and per-source controlled preproduction/manual acceptance are signed off.
+
+## Collector enterprise production closure (2026-12-02)
+
+This follow-on expands the production-candidate work. Provider directory values remain internal routing metadata and do not prove field accuracy, availability, SLA, or production acceptance. Do not enable real platform access, credentials, production collection, bypasses, or writes as part of repository implementation. Keep final manual sign-off after exact-revision CI and isolated pre-production acceptance.
+
+### Task 8: Capability-first Admin presentation
+
+- [x] Remove provider implementation-stage badges from Collection Hub and Collector Settings.
+- [x] Keep only providers that accept collection requests in the Hub; keep batch controls governed by backend metadata.
+- [x] Replace verbose capability names with concise six-locale field labels; keep short, actionable access and field-quality caveats.
+- [x] Give provider cards the primary content width, clamp long URL examples, and remove duplicate risk/management panels.
+- [x] Add UI regressions for hidden non-operational sources, lifecycle-label absence, localization, and responsive overflow.
+
+### Task 9: Close result-quality and provenance contract gaps
+
+- [x] Add a backward-compatible response-only field-quality contract (`complete` / `partial` / `unknown`), carrying missing-field names and deduplicated warning counts into task recovery UI and partial batch counts without implying incomplete data is complete; failed execution remains `status=failed`.
+- [x] Document the price/currency boundary: `currency` is product-level with a compatibility CNY default, observed SKU prices remain SKU-level, and provider raw price/provenance fields are diagnostic rather than guaranteed product-level fields.
+- [x] Mark generated fallback SKUs as compatibility placeholders in SKU raw provenance, report missing `skus` as partial, and block readiness/publication until an operator replaces the placeholder with a source-reviewed SKU; no schema migration.
+- [x] Audit the registered capability contract against each source adapter; keep 1688/AliExpress price capability conservative and SHEIN/Temu empty while unavailable. Registry fixture tests remain the cross-service source of truth; parser regressions cover partial/missing fields, with live accuracy still reserved for Task 12.
+- [x] Review compatibility boundary: add optional task/batch response summaries and provenance only inside existing raw diagnostic fields; do not change create-request bodies, normalized top-level product fields, task execution states, import semantics, or database migrations.
+
+### Task 10: Validate multi-instance reliability and recovery
+
+- [ ] Verify source-level concurrency and rate budgets across backend workers and Collector replicas, for both single and batch requests; define bounded TTL/lease behavior for long pages.
+- [ ] Verify idempotency, timeout, retry classification, cancellation, and recovery under 429, access challenge, browser restart, Redis interruption, and worker restart.
+- [x] Implement the non-replay boundary for 429, authentication, verification, access-denied and uncertain/expired worker outcomes. Collector cancellation is scoped to its attempt page; unknown transport outcomes keep the leased slot. No platform-control bypass.
+
+- [ ] Use isolated deterministic tests and the existing CI suites; do not use production accounts or platform writes.
+
+Repository implementation: worker dispatch uses one canonical source budget across single and batch paths. Added two-client Redis, fake HTTP, expired worker, and browser lifecycle regressions to existing suites. Runtime and CI verification items remain unchecked.
+
+### Task 11: Verify runtime readiness and source-level observability
+
+- [x] Distinguish the live Collector registry from a static fallback when the service cannot be reached; never enable a source action from fallback metadata alone without an explicit, tested readiness policy.
+- [x] Define source-level latency, timeout, blocked/login/verification, partial-result, missing-field, retry, and rate-limit metrics with tenant-safe aggregation and alert ownership.
+- [ ] Verify metrics, redaction, retention, and alert behavior with synthetic data; do not publish fabricated SLO or capacity claims.
+
+Repository implementation: catalogue fallback is read-only, new-task admission requires the authenticated live catalogue, and the worker exports bounded-label source metrics through the existing internal registry. Synthetic CI coverage is added; target scrape/retention and alert routing remain manual acceptance.
+
+### Task 12: Per-source pre-production acceptance and final sign-off
+
+- [ ] Use docs/PRODUCTION_MANUAL_ACCEPTANCE_CHECKLIST.md with one approved source and URL family at a time; compare a controlled page to extracted values and record discrepancies in the existing release work order.
+- [ ] Compare clean anonymous and explicitly selected revocable Profile runs separately; cover expiry, login, challenge, partial fields, timeout, retry boundary, and recovery where applicable.
+- [ ] Keep SHEIN and Temu separately unavailable until each has an approved URL contract and its own isolated pre-production acceptance.
+- [ ] Require exact-revision existing CI, isolated pre-production evidence, and a named human reviewer before any production-readiness claim. Production remains health/readiness-probe-only for this acceptance.

@@ -655,14 +655,22 @@ export function assembleParsedProduct(
   skus = applyProductPriceToSkus(skus, productPrice);
 
   if (!hasAnySkuPrice(skus) && productPrice !== undefined) {
-    skus = [{ skuCode: '', properties: {}, price: productPrice, raw: { source: 'product-level-price' } }, ...skus];
+    skus = [{
+      skuCode: '',
+      properties: {},
+      price: productPrice,
+      raw: { source: 'product-level-price', compatibilityPlaceholder: true, sourceObserved: false },
+    }, ...skus];
   }
+
+  const compatibilityPlaceholderOnly =
+    skus.length > 0 && skus.every((sku) => sku.raw?.compatibilityPlaceholder === true);
 
   const fieldFlags = {
     title: !(title?.trim() && title.trim().length >= 4 && !isPlaceholderParseTitle(title)),
     price: !hasAnySkuPrice(skus) && productPrice === undefined,
     images: mainImages.length === 0,
-    sku: skus.length === 0,
+    sku: skus.length === 0 || compatibilityPlaceholderOnly,
   };
   const missingFields = Object.entries(fieldFlags)
     .filter(([, miss]) => miss)
@@ -696,6 +704,7 @@ export function assembleParsedProduct(
     title: title || payload.docTitle,
     url: baseUrl,
     productPrice,
+    compatibilityPlaceholderSKU: compatibilityPlaceholderOnly || undefined,
     collectStatus,
     completeness,
     missingFields,

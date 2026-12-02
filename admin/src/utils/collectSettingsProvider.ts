@@ -1,5 +1,5 @@
 import { tr } from '@/i18n';
-import type { CollectProviderRow, CollectProviderStatus } from '@/services/collectProviders';
+import type { CollectProviderRow } from '@/services/collectProviders';
 
 /** URL query `provider` values for /settings/collector */
 export type CollectSettingsProviderKey =
@@ -67,25 +67,4 @@ export function collectSettingsPath(source: string): string {
 
 export function findCollectSettingsOption(key: CollectSettingsProviderKey): CollectSettingsProviderOption {
   return COLLECT_SETTINGS_PROVIDER_OPTIONS.find((o) => o.key === key) ?? COLLECT_SETTINGS_PROVIDER_OPTIONS[0];
-}
-
-export function providerStatusFromRows(
-  rows: CollectProviderRow[],
-  source: string,
-): CollectProviderStatus | undefined {
-  const key = source.trim().toLowerCase();
-  return rows.find((r) => r.source.trim().toLowerCase() === key)?.status;
-}
-
-export function isPlannedCollectProvider(
-  rows: CollectProviderRow[],
-  option: CollectSettingsProviderOption,
-): boolean {
-  const status = providerStatusFromRows(rows, option.source);
-  if (status) return status === 'planned';
-  return !!option.planned;
-}
-
-export function collectSettingsConfigButtonLabel(status?: CollectProviderStatus): string {
-  return status === 'planned' ? '查看配置' : '采集设置';
 }

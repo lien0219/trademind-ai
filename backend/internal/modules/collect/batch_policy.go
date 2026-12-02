@@ -17,10 +17,6 @@ type BatchSourcePolicy struct {
 	BatchRetryBoost bool // longer backoff for batch transient failures
 }
 
-func (p BatchSourcePolicy) ThrottleEnabled() bool {
-	return p.Concurrency > 0 || p.DelayMaxMs > 0
-}
-
 func (s *Service) env1688BatchPolicy() BatchSourcePolicy {
 	p := BatchSourcePolicy{Source: "1688"}
 	if s == nil {

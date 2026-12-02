@@ -4,6 +4,7 @@ import {
   type BrowserContextOptions,
   type Page,
 } from "playwright";
+import { checkCollectAttempt, runCollectPage } from "./collect-attempt.js";
 import { CustomProfileSessionManager } from "./profile-sessions.js";
 import { BrowserSessionManager } from "./session-manager.js";
 import { PAGE_EVALUATE_POLYFILL } from "./evaluate-in-page.js";
@@ -19,6 +20,7 @@ import { installPublicNetworkGuard } from "../security/public-url.js";
  */
 export class BrowserManager {
   private browser: Browser | null = null;
+  private launching: Promise<Browser> | null = null;
   readonly sessions = new BrowserSessionManager();
   readonly customProfiles = new CustomProfileSessionManager();
 
@@ -28,38 +30,49 @@ export class BrowserManager {
   }
 
   async ensureBrowser(): Promise<Browser> {
-    if (this.browser) return this.browser;
-    this.browser = await chromium.launch({
+    if (this.browser?.isConnected()) return this.browser;
+    this.launching ??= chromium.launch({
       headless: getBrowserHeadless(),
       args: ["--disable-blink-features=AutomationControlled"],
+    }).then((browser) => {
+      this.browser = browser;
+      return browser;
+    }).finally(() => {
+      this.launching = null;
     });
-    return this.browser;
+    return this.launching;
   }
 
   async with1688Page<T>(fn: (page: Page) => Promise<T>): Promise<T> {
-    return this.sessions.withProviderPage("1688", fn);
+    checkCollectAttempt();
+    return this.sessions.withProviderPage("1688", (page) => runCollectPage(page, fn));
   }
 
   async withPinduoduoPage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
-    return this.sessions.withProviderPage("pinduoduo", fn);
+    checkCollectAttempt();
+    return this.sessions.withProviderPage("pinduoduo", (page) => runCollectPage(page, fn));
   }
 
   async withTaobaoTmallPage<T>(fn: (page: Page) => Promise<T>): Promise<T> {
-    return this.sessions.withProviderPage("taobao_tmall", fn);
+    checkCollectAttempt();
+    return this.sessions.withProviderPage("taobao_tmall", (page) => runCollectPage(page, fn));
   }
 
   async withCustomProfilePage<T>(
     profileKey: string,
     fn: (page: Page) => Promise<T>,
   ): Promise<T> {
-    return this.customProfiles.withProfilePage(profileKey, fn);
+    checkCollectAttempt();
+    return this.customProfiles.withProfilePage(profileKey, (page) => runCollectPage(page, fn));
   }
 
   async withUnprofiledPage<T>(
     fn: (page: Page) => Promise<T>,
     options: BrowserContextOptions & { timeoutMs?: number } = {},
   ): Promise<T> {
+    checkCollectAttempt();
     const browser = await this.ensureBrowser();
+    checkCollectAttempt();
     const { timeoutMs, ...contextOptions } = options;
     const context = await browser.newContext({
       ...contextOptions,
@@ -78,7 +91,7 @@ export class BrowserManager {
       const timeout = timeoutMs ?? getDefaultNavigationTimeoutMs();
       page.setDefaultNavigationTimeout(timeout);
       page.setDefaultTimeout(timeout);
-      return await fn(page);
+      return await runCollectPage(page, fn);
     } finally {
       await page?.close().catch(() => undefined);
       await context.close().catch(() => undefined);
@@ -92,8 +105,9 @@ export class BrowserManager {
   async close(): Promise<void> {
     await this.customProfiles.close();
     await this.sessions.close();
-    if (!this.browser) return;
-    await this.browser.close();
+    await this.launching?.catch(() => undefined);
+    const browser = this.browser;
     this.browser = null;
+    await browser?.close();
   }
 }

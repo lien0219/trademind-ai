@@ -82,6 +82,9 @@ func collectorErrorCode(err error) string {
 }
 
 func collectErrNonRetryable(err error, task *CollectTask, policy BatchSourcePolicy) bool {
+	if errors.Is(err, context.Canceled) {
+		return true
+	}
 	code := collectorErrorCode(err)
 	if code == "" {
 		return false
@@ -193,6 +196,7 @@ func (s *Service) scheduleAutoRetry(ctx context.Context, task *CollectTask, msg 
 		s.reconcileCollectBatch(ctx, task.BatchID)
 	}
 
+	s.observeCollectWorkerEvent(task, "retry_scheduled")
 	var cur CollectTask
 	if err := s.DB.WithContext(ctx).First(&cur, "id = ?", tid).Error; err == nil {
 		s.RecordTaskEvent(ctx, &cur, TaskEventInput{

@@ -438,6 +438,7 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 	aiTaskH := &aitask.Handler{Svc: aiTaskSvc}
 
 	collectSvc := &collect.Service{
+		Metrics:  metricCatalog,
 		DB:       dep.DB,
 		Products: productSvc,
 		Rules:    collectRuleSvc,

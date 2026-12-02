@@ -25,7 +25,7 @@ func (h *Handler) CreateBatch(c *gin.Context) {
 	}
 	out, err := h.Svc.CreateBatchAsync(c, body, collectAdminUUID(c))
 	if err != nil {
-		if errors.Is(err, ErrRedisQueueUnavailable) || errors.Is(err, ErrCollectQueueDisabled) {
+		if errors.Is(err, ErrRedisQueueUnavailable) || errors.Is(err, ErrCollectQueueDisabled) || errors.Is(err, ErrCollectCatalogUnavailable) {
 			response.Fail(c, http.StatusServiceUnavailable, response.CodeServiceUnavailable, err.Error())
 			return
 		}

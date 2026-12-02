@@ -1,11 +1,18 @@
 import { getJSON, getWithParams, postJSON } from './request';
 
+export type CollectResultQuality = {
+  status: 'complete' | 'partial' | 'unknown';
+  missingFields?: string[];
+  warningCount?: number;
+};
+
 export type CollectTaskRow = {
   id: string;
   batchId?: string;
   source: string;
   sourceUrl: string;
   status: string;
+  resultQuality?: CollectResultQuality;
   resultProductId?: string;
   rawResult?: unknown;
   errorMessage?: string;

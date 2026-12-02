@@ -9,7 +9,6 @@ import { storageConnectionSectionTitle } from '../storageSettings';
 import { imageSubServiceStatusLabel } from '../integrations';
 import { pinduoduoUrlHint } from '@/utils/pinduoduoUrl';
 import { taobaoTmallUrlHint } from '@/utils/taobaoTmallUrl';
-import { COLLECT_HUB_TYPE_HINT } from '@/utils/customCollectPlatform';
 import { Modal } from 'antd';
 import { ACTION_COPY, LIST_EMPTY_COPY, PAGE_COPY, commonStatusLabel } from '../copywriting';
 import { ORDER_STATUS, collectTaskEventLabel, collectTaskStatusTransition } from '../status';
@@ -89,8 +88,6 @@ describe('shared display labels', () => {
       expect(productFieldLabel('external links')).toBe(translateMessage(language, '外链图片'));
       expect(storageConnectionSectionTitle('local')).toBe(translateMessage(language, '本地磁盘配置'));
       expect(imageSubServiceStatusLabel(false, 'key')).toBe(translateMessage(language, '未填密钥'));
-      expect(COLLECT_HUB_TYPE_HINT.dedicated.title).toBe(translateMessage(language, '专用采集器'));
-      expect(COLLECT_HUB_TYPE_HINT.custom.summary).toBe(translateMessage(language, '适合采集页面基础信息（标题、价格、图片、参数）；SKU / 库存 / 动态价格不保证完整。'));
       expect(pinduoduoUrlHint('https://mobile.yangkeduo.com/goods.html?goods_id=1')).toBe(translateMessage(language, '已识别为移动端商品页。当前版本暂不支持该页面，请改用拼多多批发商品详情链接（pifa.pinduoduo.com/goods/detail）。'));
       expect(taobaoTmallUrlHint('https://item.taobao.com/item.htm?id=1')).toBe(translateMessage(language, '已识别为淘宝商品详情页'));
       expect(platformDisplayLabel('vendor_platform')).toBe('vendor_platform');

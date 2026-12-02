@@ -99,6 +99,10 @@ var readinessCodeDefs = map[string]struct {
 		Title: "规格库存未确认", Message: "部分规格库存未确认。",
 		Suggestion: "请确认各规格库存数量。",
 	},
+	"sku.compatibility_placeholder": {
+		Title: "商品规格尚未核实", Message: "当前 SKU 仅为兼容占位项，不代表来源页面观察到的实际规格。",
+		Suggestion: "删除该占位 SKU，并按来源页面核对后新增实际规格，再运行发布检查。",
+	},
 	"CATEGORY_REQUIRED": {
 		Title: "平台类目未选择", Message: "尚未选择目标平台商品类目。",
 		Suggestion: "请在刊登配置中选择平台类目。",

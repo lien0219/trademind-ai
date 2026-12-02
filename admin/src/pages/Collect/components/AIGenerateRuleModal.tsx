@@ -38,29 +38,22 @@ import { BrowserProfileLoginPanel } from '@/pages/Collect/components/BrowserProf
 import { RuleQualityScoreCard } from '@/pages/Collect/components/RuleQualityScoreCard';
 import { RuleTestResultPanel } from '@/pages/Collect/components/RuleTestResultPanel';
 import { mapCollectErrorMessage } from '@/constants/collectErrors';
+import { COLLECT_FEATURE_LABEL } from '@/utils/collectProviderStatus';
 import { detectCustomCollectPlatform } from '@/utils/customCollectPlatform';
 
 type TargetFieldMeta = {
   value: string;
-  label: string;
-  hint: string;
   advanced?: boolean;
   Icon: ComponentType<{ style?: CSSProperties }>;
 };
 
 const TARGET_FIELD_METAS: TargetFieldMeta[] = [
-  { value: 'title', label: 'Product title', hint: 'Recommended', Icon: FontSizeOutlined },
-  { value: 'price', label: 'Product price', hint: 'Recommended', Icon: DollarOutlined },
-  { value: 'mainImages', label: 'Main images', hint: 'Recommended', Icon: PictureOutlined },
-  { value: 'descriptionImages', label: 'Detail images', hint: 'Recommended', Icon: FileImageOutlined },
-  { value: 'attributes', label: 'Attributes', hint: 'Specifications', Icon: UnorderedListOutlined },
-  {
-    value: 'skus',
-    label: 'Variants',
-    hint: 'Advanced · May not be detected',
-    advanced: true,
-    Icon: TagsOutlined,
-  },
+  { value: 'title', Icon: FontSizeOutlined },
+  { value: 'price', Icon: DollarOutlined },
+  { value: 'mainImages', Icon: PictureOutlined },
+  { value: 'descriptionImages', Icon: FileImageOutlined },
+  { value: 'attributes', Icon: UnorderedListOutlined },
+  { value: 'skus', advanced: true, Icon: TagsOutlined },
 ];
 
 type Props = {
@@ -334,7 +327,7 @@ export function AIGenerateRuleModal({ open, onClose, initialUrl, onSaved }: Prop
           <Typography.Title level={5} className="tm-ai-rule-modal__section-title">
             {tr("要采集的内容")}</Typography.Title>
           <div className="tm-ai-rule-field-grid">
-            {TARGET_FIELD_METAS.map(({ value, label, hint, advanced, Icon }) => {
+            {TARGET_FIELD_METAS.map(({ value, advanced, Icon }) => {
               const active = targetFields.includes(value);
               const card = (
                 <button
@@ -351,10 +344,9 @@ export function AIGenerateRuleModal({ open, onClose, initialUrl, onSaved }: Prop
                   </span>
                   <span className="tm-ai-rule-field-card__text">
                     <span className="tm-ai-rule-field-card__title">
-                      {tr(label)}
+                      {tr(COLLECT_FEATURE_LABEL[value] ?? value)}
                       {advanced ? <Tag className="tm-ai-rule-field-card__tag">{tr("高级")}</Tag> : null}
                     </span>
-                    <span className="tm-ai-rule-field-card__hint">{tr(hint)}</span>
                   </span>
                 </button>
               );

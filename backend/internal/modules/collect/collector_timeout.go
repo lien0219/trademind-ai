@@ -17,7 +17,7 @@ const (
 
 func (s *Service) defaultCollectorHTTPTimeout() time.Duration {
 	if s != nil && s.CollectorTimeoutSeconds > 0 {
-		return time.Duration(s.CollectorTimeoutSeconds) * time.Second
+		return time.Duration(min(s.CollectorTimeoutSeconds, int(maxCollectorHTTPTimeout/time.Second))) * time.Second
 	}
 	return defaultCollectorHTTPTimeout
 }
@@ -28,7 +28,7 @@ func (s *Service) collectorHTTPTimeoutForTask(ctx context.Context, task *Collect
 		return base
 	}
 	gotoMs := taobaoTmallGotoTimeoutMs(ctx, s, opts)
-	computed := time.Duration(gotoMs)*time.Millisecond + taobaoTmallCollectOverhead
+	computed := time.Duration(min(gotoMs, int(maxCollectorHTTPTimeout/time.Millisecond)))*time.Millisecond + taobaoTmallCollectOverhead
 	if computed < base {
 		return base
 	}

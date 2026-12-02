@@ -34,6 +34,24 @@ describe('1688 parser regressions', () => {
     expect(product.skus.some((sku) => sku.price === 39)).toBe(false);
   });
 
+  it('marks a product-price-only compatibility SKU as unobserved and partial', () => {
+    const product = assembleParsedProduct(
+      'https://detail.1688.com/offer/123456.html',
+      makePayload({ domPriceTexts: ['¥59.00'] }),
+    );
+
+    expect(product.raw.productPrice).toBe(59);
+    expect(product.skus).toHaveLength(1);
+    expect(product.skus[0].raw).toMatchObject({
+      source: 'product-level-price',
+      compatibilityPlaceholder: true,
+      sourceObserved: false,
+    });
+    expect(product.raw.collectStatus).toBe('partial_success');
+    expect(product.raw.missingFields).toContain('sku');
+    expect(product.raw.compatibilityPlaceholderSKU).toBe(true);
+  });
+
   it('keeps color and millimeter size dimensions separate and maps each row price', () => {
     const product = assembleParsedProduct(
       'https://detail.1688.com/offer/123456.html',

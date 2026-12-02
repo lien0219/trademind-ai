@@ -38,6 +38,7 @@ const PREFIX_CODES: { p: string; code: CollectTaskErrorCode }[] = [
   { p: "ITEM_NOT_FOUND:", code: "ITEM_NOT_FOUND" },
   { p: "MAIN_IMAGES_EMPTY:", code: "MAIN_IMAGES_EMPTY" },
   { p: "ACCESS_DENIED:", code: "ACCESS_DENIED" },
+  { p: "RATE_LIMITED:", code: "RATE_LIMITED" },
   { p: "UNKNOWN_COLLECT_ERROR:", code: "UNKNOWN_COLLECT_ERROR" },
   { p: "PRICE_NOT_FOUND:", code: "PRICE_NOT_FOUND" },
   { p: "SKU_INCOMPLETE:", code: "SKU_INCOMPLETE" },
@@ -139,6 +140,13 @@ export async function runCollectTask(
     });
     return { status: "success", product };
   } catch (e) {
+    const msg = e instanceof Error ? e.message : String(e);
+    if (/target page, context or browser has been closed|browser has (?:been closed|disconnected)/i.test(msg)) {
+      return {
+        status: "failed",
+        error: { code: "COLLECTOR_OUTCOME_UNKNOWN", message: "collector outcome unknown; verify the previous attempt before retrying" },
+      };
+    }
     if (e instanceof CustomCollectError) {
       return {
         status: "failed",
@@ -146,7 +154,6 @@ export async function runCollectTask(
         access: e.report,
       };
     }
-    const msg = e instanceof Error ? e.message : String(e);
     if (/__name is not defined|evaluate_script_error/i.test(msg)) {
       return {
         status: "failed",

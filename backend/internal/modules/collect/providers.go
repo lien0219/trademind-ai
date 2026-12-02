@@ -20,6 +20,7 @@ type CollectProviderDTO struct {
 	URLPatterns    []string `json:"urlPatterns"`
 	Features       []string `json:"features"`
 	Notes          string   `json:"notes"`
+	CatalogOrigin  string   `json:"catalogOrigin,omitempty"`
 }
 
 var (
@@ -149,28 +150,53 @@ func findCollectProvider(list []CollectProviderDTO, source string) *CollectProvi
 	return nil
 }
 
-// ResolveCollectProviders loads provider metadata from Collector when reachable; otherwise uses a built-in fallback.
-func (s *Service) ResolveCollectProviders(ctx context.Context) []CollectProviderDTO {
-	if s == nil {
-		return defaultCollectProvidersFallback()
-	}
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	if s.Client == nil {
-		return defaultCollectProvidersFallback()
+// liveCollectProviders is the admission check; an offline catalogue cannot admit tasks.
+func (s *Service) liveCollectProviders(ctx context.Context) ([]CollectProviderDTO, error) {
+	if s == nil || s.Client == nil {
+		return nil, ErrCollectCatalogUnavailable
 	}
 	list, err := s.Client.FetchProviders(ctx)
 	if err != nil || len(list) == 0 {
+		return nil, ErrCollectCatalogUnavailable
+	}
+	return list, nil
+}
+
+// ResolveCollectProviders preserves the static metadata for internal platform recognition.
+// Callers must not use it to authorize task submission.
+func (s *Service) ResolveCollectProviders(ctx context.Context) []CollectProviderDTO {
+	list, err := s.liveCollectProviders(ctx)
+	if err != nil {
 		return defaultCollectProvidersFallback()
 	}
 	return list
 }
 
-// ValidateSourceForCollect ensures the source appears in Collector registry and passes status rules:
-// single-link task → status may be available or beta; batch → strictly available plus batchSupported.
+func (s *Service) collectProviderCatalog(ctx context.Context) []CollectProviderDTO {
+	list, err := s.liveCollectProviders(ctx)
+	if err != nil {
+		list = defaultCollectProvidersFallback()
+		for i := range list {
+			list[i].CatalogOrigin = "fallback"
+			list[i].Status = "disabled"
+			list[i].BatchSupported = false
+			list[i].Notes = ""
+		}
+	} else {
+		for i := range list {
+			list[i].CatalogOrigin = "live"
+		}
+	}
+	return list
+}
+
+// ValidateSourceForCollect requires the live registry. Single-link tasks can use
+// available or beta sources; batches require available and batchSupported.
 func (s *Service) ValidateSourceForCollect(ctx context.Context, source string, requireBatch bool) error {
-	provs := s.ResolveCollectProviders(ctx)
+	provs, err := s.liveCollectProviders(ctx)
+	if err != nil {
+		return err
+	}
 	p := findCollectProvider(provs, source)
 	if p == nil {
 		return ErrUnknownCollectSource

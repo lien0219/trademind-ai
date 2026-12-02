@@ -4,6 +4,7 @@ import {
   type ServerResponse,
 } from "node:http";
 import { createHash, timingSafeEqual } from "node:crypto";
+import { runInCollectAttempt } from "../browser/collect-attempt.js";
 import { BrowserManager } from "../browser/manager.js";
 import {
   getCollectorServiceToken,
@@ -20,6 +21,9 @@ import { runCustomRuleTest } from "../providers/sourceCustom/index.js";
 import { analyzeCustomPage } from "../providers/sourceCustom/analyze-page.js";
 import type { CustomCollectOptions } from "../providers/sourceCustom/types.js";
 import { runCollectTask } from "../tasks/collect-task.js";
+
+// requestTimeout only bounds receiving the HTTP request, not executing its browser work.
+const maxCollectAttemptMs = 300_000;
 
 function json(res: ServerResponse, status: number, body: unknown): void {
   const buf = Buffer.from(JSON.stringify(body), "utf8");
@@ -465,18 +469,32 @@ export function createCollectorServer(browser: BrowserManager) {
           url?: string;
           options?: Record<string, unknown>;
         };
-        const result = await runCollectTask(
-          { source: b.source ?? "", url: b.url ?? "", options: b.options },
-          browser,
-        );
-        if (result.status === "success") {
-          json(res, 200, { ok: true, data: { product: result.product } });
-        } else {
-          json(res, 422, {
-            ok: false,
-            error: result.error,
-            data: result.access ? { accessReport: result.access } : undefined,
-          });
+        if (res.destroyed) return;
+        const attempt = new AbortController();
+        const cancel = () => attempt.abort();
+        const timer = setTimeout(cancel, maxCollectAttemptMs);
+        timer.unref();
+        res.once("close", cancel);
+        try {
+          const result = await runInCollectAttempt(attempt.signal, () => runCollectTask(
+            { source: b.source ?? "", url: b.url ?? "", options: b.options },
+            browser,
+          ));
+          if (res.destroyed) return;
+          if (attempt.signal.aborted) {
+            json(res, 504, { ok: false, error: { code: "TIMEOUT", message: "collector attempt deadline exceeded" } });
+          } else if (result.status === "success") {
+            json(res, 200, { ok: true, data: { product: result.product } });
+          } else {
+            json(res, 422, {
+              ok: false,
+              error: result.error,
+              data: result.access ? { accessReport: result.access } : undefined,
+            });
+          }
+        } finally {
+          clearTimeout(timer);
+          res.off("close", cancel);
         }
         return;
       }

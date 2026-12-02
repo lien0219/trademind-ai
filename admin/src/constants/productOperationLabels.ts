@@ -77,6 +77,10 @@ export const PUBLISH_CHECK_CODE_LABEL: Record<string, { title: string; message: 
   SKU_INCOMPLETE: { get title() { return tr("规格信息不完整"); }, get message() { return tr("请核对规格、价格与库存。"); } },
   SKU_PRICE_MISSING: { get title() { return tr("规格价格未设置"); }, get message() { return tr("请为每个规格填写售价。"); } },
   SKU_STOCK_MISSING: { get title() { return tr("规格库存未确认"); }, get message() { return tr("请确认各规格库存。"); } },
+  'SKU.COMPATIBILITY_PLACEHOLDER': {
+    get title() { return tr("商品规格尚未核实"); },
+    get message() { return tr("当前 SKU 仅为兼容占位项，不代表来源页面观察到的实际规格。"); },
+  },
   CATEGORY_REQUIRED: { get title() { return tr("平台类目未选择"); }, get message() { return tr("请在刊登配置中选择平台类目。"); } },
   PLATFORM_ATTRIBUTES_REQUIRED: { get title() { return tr("平台必填属性未完善"); }, get message() { return tr("请补齐平台必填属性。"); } },
   SHOP_NOT_AUTHORIZED: { get title() { return tr("店铺尚未授权"); }, get message() { return tr("请前往店铺管理完成授权。"); } },
@@ -95,8 +99,9 @@ export function localizePublishCheckItem(item: {
 }): { title: string; message: string; severity: string } {
   const code = (item.code ?? '').trim().toUpperCase();
   const mapped = PUBLISH_CHECK_CODE_LABEL[code];
-  const title = (item.title ?? mapped?.title ?? '').trim();
-  const message = (item.message ?? mapped?.message ?? title).trim();
+  const useMappedCopy = code === 'SKU.COMPATIBILITY_PLACEHOLDER';
+  const title = (useMappedCopy ? mapped?.title : item.title ?? mapped?.title ?? '').trim();
+  const message = (useMappedCopy ? mapped?.message : item.message ?? mapped?.message ?? title).trim();
   const severity = (item.level ?? 'warning').toLowerCase();
   if (title && title !== code && !/^[A-Z][A-Z0-9_]+$/.test(title)) {
     return { title, message, severity };

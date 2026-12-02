@@ -4,6 +4,11 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+### Collector runtime and recovery
+
+- Share source concurrency and dispatch spacing between single and batch Collector tasks across workers. Preserve bounded reservations on unconfirmed requests and avoid automatically replaying those attempts after a restart.
+- Disable task submission when only the static provider catalogue is available. Show rate limits separately from access challenges and record source-level latency, failures and imported-result quality through internal metrics.
+
 ### Independent pre-production deployment
 
 - Deploy Admin, API and Collector from one immutable release. Check application paths inside the isolated stack and expose the Admin proxy on host loopback.

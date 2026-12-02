@@ -60,12 +60,15 @@ func normalizeCustomImport(source string, n *normalizedProduct, fullJSON json.Ra
 		params.Currency = "CNY"
 	}
 
+	generatedCompatibilitySKU := false
 	if len(params.SKUs) == 0 && raw.Raw.ProductPrice != nil && *raw.Raw.ProductPrice > 0 {
 		price := *raw.Raw.ProductPrice
 		params.SKUs = []product.ImportSKUParams{{
 			SKUName: "默认规格",
 			Price:   &price,
+			RawSKU:  compatibilityPlaceholderSKUData(),
 		}}
+		generatedCompatibilitySKU = true
 	}
 
 	if raw.Raw.TitleDiagnostics != nil && raw.Raw.TitleDiagnostics.SuspectWrongTitle {
@@ -75,6 +78,9 @@ func normalizeCustomImport(source string, n *normalizedProduct, fullJSON json.Ra
 
 	if len(raw.Raw.QualityWarnings) > 0 || raw.Raw.ProductPrice != nil {
 		fullJSON = mergeRawQualityWarnings(fullJSON, raw.Raw.QualityWarnings, raw.Raw.ProductPrice, raw.Raw.PriceText)
+	}
+	if generatedCompatibilitySKU {
+		fullJSON = markCompatibilitySKUAsPartialResult(fullJSON)
 	}
 
 	return params, fullJSON

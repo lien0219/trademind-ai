@@ -18,7 +18,10 @@ const longProviderName = `超长采集来源-${longToken}`;
 const longProfileDomain = `${longToken}.example.test`;
 const collectTaskId = 'e2e-collect-task-long-url';
 
-async function routeLongCollectContent(page: Page) {
+async function routeLongCollectContent(
+  page: Page,
+  taskOverride?: { status?: string; resultQuality?: { status: 'complete' | 'partial' | 'unknown'; missingFields?: string[]; warningCount?: number } },
+) {
   await page.route('**/api/v1/collect/**', async (route) => {
     if (route.request().method() !== 'GET') {
       await route.fallback();
@@ -61,6 +64,16 @@ async function routeLongCollectContent(page: Page) {
               batchSupported: false,
               urlPatterns: [longSourceUrl],
               features: ['title', 'price', 'mainImages'],
+              notes: '',
+            },
+            {
+              source: 'shein_temu',
+              name: '\u0053\u0048\u0045\u0049\u004e/\u0054\u0065\u006d\u0075\u91c7\u96c6\u5668',
+              description: 'public parser candidate',
+              status: 'planned',
+              batchSupported: false,
+              urlPatterns: [],
+              features: [],
               notes: '',
             },
           ]),
@@ -109,7 +122,8 @@ async function routeLongCollectContent(page: Page) {
                     id: collectTaskId,
                     source: '1688',
                     sourceUrl: longSourceUrl,
-                    status: 'pending',
+                    status: taskOverride?.status ?? 'pending',
+                    resultQuality: taskOverride?.resultQuality,
                     createdAt: '2026-08-11T08:00:00Z',
                     updatedAt: '2026-08-11T08:00:00Z',
                   },
@@ -191,14 +205,14 @@ test.describe('@smoke @collect-hub-responsive 采集中心长文本', () => {
       const sourceCard = page.locator('.tm-section-card').filter({
         has: page.getByText('采集来源', { exact: true }),
       });
-      const relatedEntriesCard = page.locator('.tm-section-card').filter({
-        has: page.locator('.tm-collect-hub-links'),
+      const browserProfilesCard = page.locator('.tm-section-card').filter({
+        has: page.getByText('\u6d4f\u89c8\u5668\u767b\u5f55\u72b6\u6001', { exact: true }),
       });
       await expect(sourceCard.locator(':scope > .ant-pro-card-body')).toHaveCSS(
         'padding',
         `${layoutTokens.cardPadding}px`,
       );
-      await expect(relatedEntriesCard.locator(':scope > .ant-pro-card-body')).toHaveCSS(
+      await expect(browserProfilesCard.locator(':scope > .ant-pro-card-body')).toHaveCSS(
         'padding',
         `${layoutTokens.cardPaddingCompact}px`,
       );
@@ -206,6 +220,77 @@ test.describe('@smoke @collect-hub-responsive 采集中心长文本', () => {
       await admin.writeGuard.expectRequestCount('unexpected', 0);
     });
   }
+});
+
+test('@smoke @collect-hub-capability-copy hides lifecycle labels and localizes field chips', async ({ admin, page }) => {
+  await routeLongCollectContent(page);
+  await page.addInitScript(() => localStorage.setItem('trademind_admin_language', 'en-US'));
+  await admin.goto('/collect/hub');
+
+  const cards = page.locator('.tm-collect-source-card');
+  await expect(cards.filter({ hasText: '1688' })).toHaveCount(1);
+  await expect(cards.filter({ hasText: '\u62fc\u591a\u591a\u91c7\u96c6\u5668' })).toHaveCount(1);
+  await expect(page.getByText('\u0053\u0048\u0045\u0049\u004e/\u0054\u0065\u006d\u0075\u91c7\u96c6\u5668', { exact: true })).toHaveCount(0);
+
+  const wholesaleCard = cards.filter({ hasText: '\u62fc\u591a\u591a\u91c7\u96c6\u5668' });
+  await expect(wholesaleCard.getByText('Collected fields')).toBeVisible();
+  await expect(wholesaleCard.getByText('Title', { exact: true })).toBeVisible();
+  await expect(wholesaleCard.getByText('Price', { exact: true })).toBeVisible();
+  await expect(wholesaleCard.getByText('Main images', { exact: true })).toBeVisible();
+  await expect(cards.getByText(/\b(implemented|testing|planned|beta)\b/i)).toHaveCount(0);
+  await expectNoRootOverflow(page);
+  await admin.writeGuard.expectRequestCount('unexpected', 0);
+});
+
+test.describe('@smoke @collect-catalog-offline', () => {
+  for (const viewport of viewports) {
+    test(`keeps offline sources read-only at ${viewport.width}x${viewport.height}`, async ({ admin, page }) => {
+      await page.setViewportSize(viewport);
+      await routeLongCollectContent(page, { status: 'success' });
+      await page.route('**/api/v1/collect/providers', (route) => route.request().method() !== 'GET' ? route.fallback() : route.fulfill({
+        status: 200,
+        contentType: 'application/json',
+        body: JSON.stringify(ok([{
+          catalogOrigin: 'fallback', source: '1688', name: '1688', description: '',
+          status: 'disabled', batchSupported: false, urlPatterns: [], features: [], notes: '',
+        }])),
+      }));
+      await admin.goto('/collect/hub');
+      await expect(page.getByText('采集来源加载失败', { exact: true })).toBeVisible();
+      await expect(page.locator('.tm-collect-source-card')).toHaveCount(0);
+      await expectNoRootOverflow(page);
+
+      await admin.goto('/collect/tasks?source=1688');
+      await expect(page.getByText('采集来源加载失败', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: '提交', exact: true })).toBeDisabled();
+      await expect(page.getByText('执行成功', { exact: true })).toBeVisible();
+      await expectNoRootOverflow(page);
+
+      await admin.goto('/collect/batches?source=1688');
+      await expect(page.getByText('采集来源加载失败', { exact: true })).toBeVisible();
+      await expect(page.getByRole('button', { name: '提交批量采集', exact: true })).toBeDisabled();
+      await expectNoRootOverflow(page);
+      await admin.writeGuard.expectRequestCount('unexpected', 0);
+    });
+  }
+});
+
+test('@smoke @collect-result-quality separates task completion from field quality', async ({ admin, page }) => {
+  await routeLongCollectContent(page, {
+    status: 'success',
+    resultQuality: { status: 'partial', missingFields: ['price', 'skus'], warningCount: 2 },
+  });
+  await page.addInitScript(() => localStorage.setItem('trademind_admin_language', 'en-US'));
+  await admin.goto('/collect/tasks?source=1688');
+
+  await expect(page.getByText('Execution succeeded', { exact: true })).toBeVisible();
+  const qualityTag = page.getByText('Fields to review', { exact: true });
+  await expect(qualityTag).toBeVisible();
+  await qualityTag.hover();
+  await expect(page.getByRole('tooltip')).toContainText('Missing fields: Price, Variants');
+  await expect(page.getByRole('tooltip')).toContainText('Quality warnings: 2');
+  await expectNoRootOverflow(page);
+  await admin.writeGuard.expectRequestCount('unexpected', 0);
 });
 
 test.describe('@smoke @collect-pinduoduo-url-boundary', () => {
