@@ -31,6 +31,22 @@ const dockerIgnorePatterns = readFileSync(path.join(root, '.dockerignore'), 'utf
   .filter(Boolean);
 
 describe('container image release workflow', () => {
+  it('requires patched BusyBox and OpenSSL packages in the Admin runtime', () => {
+    const dockerfile = readFileSync(path.join(root, 'admin', 'Dockerfile'), 'utf8');
+    const runtime = dockerfile.split(/^FROM nginx:\S+ AS runtime\r?$/mu)[1];
+    expect(runtime).toContain('apk add --no-cache --upgrade');
+
+    for (const minimum of [
+      'busybox>=1.37.0-r32',
+      'busybox-binsh>=1.37.0-r32',
+      'ssl_client>=1.37.0-r32',
+      'libcrypto3>=3.5.10-r0',
+      'libssl3>=3.5.10-r0',
+    ]) {
+      expect(runtime).toContain(`'${minimum}'`);
+    }
+  });
+
   it('upgrades Debian base packages in backend and collector runtime images', () => {
     const backendRuntime = backendDockerfile.slice(backendDockerfile.indexOf('FROM debian:bookworm-slim AS runtime'));
     const collectorRuntime = collectorDockerfile.slice(collectorDockerfile.indexOf('FROM node:24-bookworm-slim AS runtime'));
