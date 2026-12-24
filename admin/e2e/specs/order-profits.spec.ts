@@ -56,10 +56,15 @@ test.describe('@smoke order profit estimates', () => {
     test(`analyzes verified profit and traces costs at ${viewport.width}x${viewport.height}`, async ({ admin, page }) => {
       await page.setViewportSize(viewport);
       await admin.goto('/finance/order-profits');
-      await page.getByRole('tab', { name: '经营利润分析' }).click();
+      const analysisTab = page.getByRole('tab', { name: '经营利润分析' });
+      await analysisTab.click();
+      await expect(page).toHaveURL((url) => url.searchParams.get('view') === 'analysis');
+      await expect(analysisTab).toHaveAttribute('aria-selected', 'true');
       await expect(page.getByRole('cell', { name: 'CNY 8.20' })).toBeVisible();
       await expectNoRootOverflow(page);
-      await page.getByRole('radio', { name: 'SKU' }).check();
+      const sku = page.getByRole('radio', { name: 'SKU', exact: true });
+      await page.locator('label').filter({ has: sku }).click();
+      await expect(sku).toBeChecked();
       await expect(page.getByText('BLUE-01', { exact: true })).toBeVisible();
       await page.getByRole('button', { name: /待核算.*1/ }).click();
       const pending = page.getByRole('row').filter({ hasText: 'SO-PENDING' });

@@ -18,6 +18,8 @@ const ALLOWED_QUERY_KEYS = new Set([
   'productId',
   'create',
   'tab',
+  'view',
+  'currency',
   'id',
   'drawer',
   'source',

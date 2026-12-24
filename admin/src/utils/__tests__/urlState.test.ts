@@ -35,6 +35,21 @@ describe('urlState helpers', () => {
     expect(historyMock.replace).toHaveBeenCalledWith('/product/drafts?source=dashboard&operationStep=sku_review&productSource=1688');
   });
 
+  it('switches profit views without losing the shop or currency and resets pagination', () => {
+    historyMock.location.pathname = '/finance/order-profits';
+    historyMock.location.search = '?shopId=main&page=3';
+    writeQueryState({ view: 'analysis', page: undefined });
+    expect(historyMock.push).toHaveBeenCalledWith('/finance/order-profits?shopId=main&view=analysis');
+
+    historyMock.location.search = '?shopId=main&view=analysis';
+    writeQueryState({ currency: 'CNY', unsupported: 'ignored' }, { replace: true });
+    expect(historyMock.replace).toHaveBeenCalledWith('/finance/order-profits?shopId=main&view=analysis&currency=CNY');
+
+    historyMock.location.search = '?shopId=main&view=analysis&currency=CNY';
+    writeQueryState({ view: undefined });
+    expect(historyMock.push).toHaveBeenLastCalledWith('/finance/order-profits?shopId=main&currency=CNY');
+  });
+
   it('persists the order and reconciliation status when opening an issue', () => {
     historyMock.location.pathname = '/orders/fulfillment-reconciliation';
     historyMock.location.search = '?warehouseId=main';
