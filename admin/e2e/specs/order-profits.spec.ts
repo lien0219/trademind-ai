@@ -19,6 +19,40 @@ const viewports = [
 
 test.describe('@smoke order profit estimates', () => {
   for (const viewport of viewports) {
+    test(`analyzes verified profit and traces costs at ${viewport.width}x${viewport.height}`, async ({ admin, page }) => {
+      await page.setViewportSize(viewport);
+      await admin.goto('/finance/order-profits');
+      await page.getByRole('tab', { name: '经营利润分析' }).click();
+      await expect(page.getByRole('cell', { name: 'CNY 8.20' })).toBeVisible();
+      await expectNoRootOverflow(page);
+      await page.getByRole('radio', { name: 'SKU' }).check();
+      await expect(page.getByText('BLUE-01', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: /待核算.*1/ }).click();
+      const pending = page.getByRole('row').filter({ hasText: 'SO-PENDING' });
+      await expect(pending).toBeVisible();
+      await expect(pending).not.toContainText('CNY 0.00');
+      await expect(pending).toContainText('—');
+      await page.getByRole('button', { name: /低毛利订单.*1/ }).click();
+      await expect(page.getByText('SO-LOSS', { exact: true })).toBeVisible();
+      await expect(page.getByText('SO-PENDING', { exact: true })).toHaveCount(0);
+      await page.getByLabel('毛利率低于').fill('2');
+      await page.getByLabel('毛利率低于').blur();
+      await expect(page.getByText('SO-LOSS', { exact: true })).toHaveCount(0);
+      await page.getByRole('button', { name: /亏损商品.*1/ }).click();
+      await expect(page.getByText('E2E 亏损耳机', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: '查订单' }).click();
+      await expect(page.getByRole('cell', { name: 'CNY -21.90' })).toBeVisible();
+      await page.getByRole('button', { name: '查来源' }).click();
+      const drawer = page.getByRole('dialog');
+      await expect(drawer).toContainText('SO-LOSS');
+      await expect(drawer).toContainText('承运商运费实账');
+      await expect(drawer).toContainText('e2e-cost-snapshot-1');
+      await expect(drawer.getByRole('button', { name: '平台结算' })).toBeVisible();
+      await expectDrawerWithinViewport(page);
+      await expectNoRootOverflow(page);
+      await admin.writeGuard.expectRequestCount('unexpected', 0);
+    });
+
     test(`renders profit facts at ${viewport.width}x${viewport.height}`, async ({
       admin,
       page,
@@ -52,6 +86,24 @@ test.describe('@smoke order profit estimates', () => {
       await admin.writeGuard.expectRequestCount('unexpected', 0);
     });
   }
+
+  test('preserves missing, partial and zero values in estimates', async ({ admin, page }) => {
+    const row = e2eOrderProfitDetail;
+    await page.route('**/api/v1/order-profits?*', (route) => route.fulfill({ json: ok({
+      list: [{ ...row, status: 'pending', estimatedProfitMinor: null, estimatedMarginBps: null,
+        components: {
+          ...row.components,
+          productCost: { ...row.components.productCost, status: 'missing', amountMinor: null, knownAmountMinor: 0 },
+          freight: { ...row.components.freight, amountMinor: 0, knownAmountMinor: 0 },
+          refund: { ...row.components.refund, status: 'pending', amountMinor: null, knownAmountMinor: 500 },
+        },
+      }], page: 1, pageSize: 20, total: 1,
+    }) }));
+    await admin.goto('/finance/order-profits');
+    await expect(page.getByRole('cell', { name: 'CNY 0.00', exact: true })).toHaveCount(1);
+    await expect(page.getByText('已知 CNY 5.00', { exact: true })).toBeVisible();
+    await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
 
   test('filters missing cost evidence without calculating a profit from partial amounts', async ({ admin, page }) => {
     await page.route(`**/api/v1/order-profits/${E2E_ORDER_PROFIT_ORDER_ID}`, async (route) => {

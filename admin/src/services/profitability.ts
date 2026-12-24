@@ -75,6 +75,7 @@ export type OrderProfit = {
 
 export type ProductCostLine = {
   orderItemId: string;
+  productId?: string;
   productSkuId?: string;
   productTitle: string;
   skuCode?: string;
@@ -137,6 +138,50 @@ export type OrderProfitListParams = {
   start?: string;
   end?: string;
 };
+
+export type ProfitDimension = 'shop' | 'platform' | 'product' | 'sku';
+
+type VerifiedAmounts = {
+  verifiedRevenueMinor: number | null;
+  verifiedProfitMinor: number | null;
+  marginBps: number | null;
+  currency: string;
+};
+
+export type AnalysisOrder = VerifiedAmounts & {
+  orderId: string;
+  orderNo: string;
+  grossMarginBps: number | null;
+  pendingReason?: string;
+};
+
+export type ProfitGroup = VerifiedAmounts & {
+  key: string;
+  label: string;
+  verifiedCount: number;
+  pendingCount: number;
+  orderIds: string[];
+  unattributedOrderIds: string[];
+};
+
+export type ProfitAnalysis = {
+  orders: AnalysisOrder[];
+  groups: Record<ProfitDimension, ProfitGroup[]>;
+  calculatedAt: string;
+  formulaVersion: string;
+};
+
+export function queryProfitAnalysis({ page: _page, pageSize: _size, ...filters }: OrderProfitListParams) {
+  return getWithParams<ProfitAnalysis>('/api/v1/finance/profit-analysis', filters);
+}
+
+export function isLowGrossMargin(order: AnalysisOrder, thresholdPercent: number) {
+  return order.verifiedProfitMinor != null && order.grossMarginBps != null && order.grossMarginBps < thresholdPercent * 100;
+}
+
+export function isLossProduct(group: ProfitGroup) {
+  return group.pendingCount === 0 && group.verifiedProfitMinor != null && group.verifiedProfitMinor < 0;
+}
 
 export async function queryOrderProfits(params: OrderProfitListParams) {
   return getWithParams<OrderProfitList>('/api/v1/order-profits', params);

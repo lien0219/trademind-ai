@@ -17,6 +17,7 @@ import {
   Input,
   Select,
   Space,
+  Tabs,
   Table,
   Tag,
   Tooltip,
@@ -50,11 +51,13 @@ import { formatDateTime } from '@/utils/formatTime';
 import { PERMISSIONS } from '@/utils/permission';
 import { parsePositiveInt } from '@/utils/urlState';
 import { createTenantReadGuard } from '@/utils/tenantAsync';
+import ProfitAnalysisPanel from './ProfitAnalysisPanel';
 import './index.less';
 
 const { RangePicker } = DatePicker;
 
 const QUERY_KEYS = [
+  'view',
   'page',
   'pageSize',
   'orderNo',
@@ -87,7 +90,7 @@ const COMPONENT_STATUS_META: Record<string, { text: string; color: string }> = {
 const COMPONENT_LABELS: Record<string, string> = {
   get revenue() { return tr('订单收入'); },
   get productCost() { return tr('商品成本'); },
-  get freight() { return tr('本地运费'); },
+  get freight() { return tr('物流费用'); },
   get refund() { return tr('成功退款'); },
   get platformFee() { return tr('平台费用'); },
   get advertisingFee() { return tr('广告费用'); },
@@ -156,6 +159,7 @@ export default function OrderProfitsPage() {
   const { state: urlState, setState: setUrlState, clearState } = useUrlQueryState<
     Record<(typeof QUERY_KEYS)[number], string | undefined>
   >(QUERY_KEYS);
+  const analysis = urlState.view === 'analysis';
   const drawer = useUrlDrawerState('order-profit');
   const [orderNoInput, setOrderNoInput] = useState(urlState.orderNo || '');
   const [shops, setShops] = useState<ShopListRow[]>([]);
@@ -334,19 +338,19 @@ export default function OrderProfitsPage() {
       title: tr('已知商品成本'),
       width: 145,
       align: 'right',
-      render: (_, row) => formatProfitAmount(row.components.productCost.knownAmountMinor, row.currency),
+      render: (_, row) => componentAmount(row.components.productCost),
     },
     {
       title: tr('已知运费'),
       width: 125,
       align: 'right',
-      render: (_, row) => formatProfitAmount(row.components.freight.knownAmountMinor, row.currency),
+      render: (_, row) => componentAmount(row.components.freight),
     },
     {
       title: tr('成功退款'),
       width: 125,
       align: 'right',
-      render: (_, row) => formatProfitAmount(row.components.refund.knownAmountMinor, row.currency),
+      render: (_, row) => componentAmount(row.components.refund),
     },
     {
       title: tr('已知贡献额'),
@@ -419,6 +423,7 @@ export default function OrderProfitsPage() {
       render: (_, row) => formatProfitAmount(row.lineCostMinor, row.currency),
     },
     { title: tr('成本依据'), dataIndex: 'source', width: 150, render: (value) => sourceLabel(value) },
+    { title: tr('快照 ID'), dataIndex: 'snapshotId', width: 180, render: (id) => id ? <Typography.Text className="tm-profit-snapshot-id" copyable>{id}</Typography.Text> : '—' },
     { title: tr('快照时间'), dataIndex: 'capturedAt', width: 180, render: (value) => (value ? formatDateTime(value) : '—') },
     { title: tr('来源状态'), dataIndex: 'status', width: 108, render: (value) => componentStatusTag(value) },
     { title: tr('供应商'), dataIndex: 'supplierName', width: 170, ellipsis: true, render: (value) => value || '—' },
@@ -437,13 +442,99 @@ export default function OrderProfitsPage() {
     { title: tr('说明'), dataIndex: 'reason', width: 240, ellipsis: true, render: (value) => value || '—' },
   ];
 
+  const filters = (
+    <Space className="tm-order-profit-toolbar" wrap>
+      <Input.Search
+        allowClear
+        aria-label={tr("订单号")}
+        placeholder={tr("搜索订单号")}
+        value={orderNoInput}
+        className="tm-order-profit-filter tm-order-profit-filter--search"
+        onChange={(event) => setOrderNoInput(event.target.value)}
+        onSearch={(value) => setUrlState({ orderNo: value.trim() || undefined, page: undefined }, { replace: true })}
+      />
+      <Select
+        allowClear
+        aria-label={tr("平台")}
+        placeholder={tr("全部平台")}
+        value={urlState.platform}
+        className="tm-order-profit-filter"
+        options={platformOptions}
+        onChange={(value) => updateFilter('platform', value)}
+      />
+      <Select
+        allowClear
+        showSearch
+        optionFilterProp="label"
+        aria-label={tr("店铺")}
+        placeholder={tr("全部店铺")}
+        value={urlState.shopId}
+        className="tm-order-profit-filter"
+        options={shopOptions}
+        onChange={(value) => updateFilter('shopId', value)}
+      />
+      <Select
+        allowClear
+        showSearch
+        optionFilterProp="label"
+        aria-label={tr("仓库")}
+        placeholder={tr("全部仓库")}
+        value={urlState.warehouseId}
+        className="tm-order-profit-filter"
+        options={warehouseOptions}
+        onChange={(value) => updateFilter('warehouseId', value)}
+      />
+      <Select
+        allowClear
+        showSearch
+        aria-label={tr("币种")}
+        placeholder={tr("全部币种")}
+        value={urlState.currency}
+        className="tm-order-profit-filter"
+        options={CURRENCY_OPTIONS}
+        onChange={(value) => updateFilter('currency', value)}
+      />
+      <Select
+        allowClear
+        aria-label={tr("完整性")}
+        placeholder={tr("全部完整性")}
+        value={urlState.status}
+        className="tm-order-profit-filter"
+        options={Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.text }))}
+        onChange={(value) => updateFilter('status', value)}
+      />
+      <RangePicker
+        aria-label={tr("下单日期范围")}
+        value={dateRange}
+        className="tm-order-profit-filter tm-order-profit-filter--range"
+        onChange={(value) =>
+          setUrlState(
+            {
+              start: value?.[0]?.startOf('day').toISOString(),
+              end: value?.[1]?.endOf('day').toISOString(),
+              page: undefined,
+            },
+            { replace: true },
+          )
+        }
+      />
+      <Button
+        onClick={() => {
+          clearState(QUERY_KEYS.filter((key) => key !== 'drawer' && key !== 'id' && key !== 'view'), { replace: true });
+          setOrderNoInput('');
+        }}
+      >
+        {tr('重置')}
+      </Button>
+    </Space>
+  );
+
   return (
     <PermissionGuard require={PERMISSIONS.ORDER_PROFIT_VIEW} showForbiddenPage>
       <TmPageContainer
         className="tm-order-profit-page"
-        title={tr("订单预估利润")}
-        subTitle={tr("已履约订单使用履约成本快照，未履约订单使用当前目录估算；缺失费用不计为零")}
-        extra={
+        title={analysis ? tr('经营利润分析') : tr('订单预估利润')}
+        extra={analysis ? undefined : (
           <TmPageHeaderExtra>
             <Tooltip title={canExport ? tr('导出当前筛选结果，最多 5000 条') : tr('当前账号无导出权限')}>
               <Button
@@ -456,142 +547,71 @@ export default function OrderProfitsPage() {
               </Button>
             </Tooltip>
           </TmPageHeaderExtra>
-        }
+        )}
       >
-        <Alert
-          type="warning"
-          showIcon
-          message={tr("本页为动态预估，不是会计利润")}
-          description={tr("履约快照冻结的是发货当时的本地供应商目录成本，不等于会计实际成本；历史已履约订单缺少快照时不会用当前价格回填。平台、广告和仓储费用缺失时，仅展示已知贡献额。")}
+        <Tabs
+          activeKey={analysis ? 'analysis' : 'estimates'}
+          onChange={(key) => setUrlState({ view: key === 'analysis' ? key : undefined, page: undefined })}
+          items={[
+            { key: 'estimates', label: tr('订单预估利润') },
+            { key: 'analysis', label: tr('经营利润分析') },
+          ]}
         />
         {filterSourceError ? <Alert type="warning" showIcon message={filterSourceError} /> : null}
-        {listError ? (
-          <ErrorAlert
-            title={listError}
-            actionHint={<Button icon={<ReloadOutlined />} onClick={() => actionRef.current?.reload()}>{tr('重新加载')} </Button>}
-          />
-        ) : null}
-        <TmProTable<OrderProfit>
-          rowKey="orderId"
-          actionRef={actionRef}
-          columns={columns}
-          search={false}
-          cardBordered
-          scroll={{ x: 1840 }}
-          locale={{ emptyText: listError ? tr('预估利润数据暂不可用') : tr('暂无符合条件的订单预估利润记录') }}
-          filterBar={
-            <Space className="tm-order-profit-toolbar" wrap>
-              <Input.Search
-                allowClear
-                aria-label={tr("订单号")}
-                placeholder={tr("搜索订单号")}
-                value={orderNoInput}
-                className="tm-order-profit-filter tm-order-profit-filter--search"
-                onChange={(event) => setOrderNoInput(event.target.value)}
-                onSearch={(value) => setUrlState({ orderNo: value.trim() || undefined, page: undefined }, { replace: true })}
+        {analysis ? (
+          <ProfitAnalysisPanel filters={filters} params={queryParams()} onOrder={drawer.openDrawer} />
+        ) : (
+          <>
+            <Alert
+              type="warning"
+              showIcon
+              message={tr("本页为动态预估，不是会计利润")}
+              description={tr("履约快照冻结的是发货当时的本地供应商目录成本，不等于会计实际成本；历史已履约订单缺少快照时不会用当前价格回填。平台、广告和仓储费用缺失时，仅展示已知贡献额。")}
+            />
+            {listError ? (
+              <ErrorAlert
+                title={listError}
+                actionHint={<Button icon={<ReloadOutlined />} onClick={() => actionRef.current?.reload()}>{tr('重新加载')} </Button>}
               />
-              <Select
-                allowClear
-                aria-label={tr("平台")}
-                placeholder={tr("全部平台")}
-                value={urlState.platform}
-                className="tm-order-profit-filter"
-                options={platformOptions}
-                onChange={(value) => updateFilter('platform', value)}
-              />
-              <Select
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                aria-label={tr("店铺")}
-                placeholder={tr("全部店铺")}
-                value={urlState.shopId}
-                className="tm-order-profit-filter"
-                options={shopOptions}
-                onChange={(value) => updateFilter('shopId', value)}
-              />
-              <Select
-                allowClear
-                showSearch
-                optionFilterProp="label"
-                aria-label={tr("仓库")}
-                placeholder={tr("全部仓库")}
-                value={urlState.warehouseId}
-                className="tm-order-profit-filter"
-                options={warehouseOptions}
-                onChange={(value) => updateFilter('warehouseId', value)}
-              />
-              <Select
-                allowClear
-                showSearch
-                aria-label={tr("币种")}
-                placeholder={tr("全部币种")}
-                value={urlState.currency}
-                className="tm-order-profit-filter"
-                options={CURRENCY_OPTIONS}
-                onChange={(value) => updateFilter('currency', value)}
-              />
-              <Select
-                allowClear
-                aria-label={tr("完整性")}
-                placeholder={tr("全部完整性")}
-                value={urlState.status}
-                className="tm-order-profit-filter"
-                options={Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.text }))}
-                onChange={(value) => updateFilter('status', value)}
-              />
-              <RangePicker
-                aria-label={tr("下单日期范围")}
-                value={dateRange}
-                className="tm-order-profit-filter tm-order-profit-filter--range"
-                onChange={(value) =>
+            ) : null}
+            <TmProTable<OrderProfit>
+              rowKey="orderId"
+              actionRef={actionRef}
+              columns={columns}
+              search={false}
+              cardBordered
+              scroll={{ x: 1840 }}
+              locale={{ emptyText: listError ? tr('预估利润数据暂不可用') : tr('暂无符合条件的订单预估利润记录') }}
+              filterBar={filters}
+              toolBarRender={() => []}
+              pagination={{
+                current: page,
+                pageSize,
+                showSizeChanger: true,
+                onChange: (nextPage, nextPageSize) =>
                   setUrlState(
                     {
-                      start: value?.[0]?.startOf('day').toISOString(),
-                      end: value?.[1]?.endOf('day').toISOString(),
-                      page: undefined,
+                      page: nextPage > 1 ? String(nextPage) : undefined,
+                      pageSize: nextPageSize !== 20 ? String(nextPageSize) : undefined,
                     },
                     { replace: true },
-                  )
+                  ),
+              }}
+              request={async (params) => {
+                const isCurrent = listReadGuard.begin();
+                try {
+                  const result = await queryOrderProfits(queryParams(params.current, params.pageSize));
+                  if (!isCurrent()) return { data: [], success: false, total: 0 };
+                  setListError('');
+                  return { data: result.list || [], success: true, total: result.total || 0 };
+                } catch (error) {
+                  if (isCurrent()) setListError((error as Error)?.message || tr('预估利润列表加载失败'));
+                  return { data: [], success: false, total: 0 };
                 }
-              />
-              <Button
-                onClick={() => {
-                  clearState(QUERY_KEYS.filter((key) => key !== 'drawer' && key !== 'id'), { replace: true });
-                  setOrderNoInput('');
-                }}
-              >
-                {tr('重置')}
-              </Button>
-            </Space>
-          }
-          toolBarRender={() => []}
-          pagination={{
-            current: page,
-            pageSize,
-            showSizeChanger: true,
-            onChange: (nextPage, nextPageSize) =>
-              setUrlState(
-                {
-                  page: nextPage > 1 ? String(nextPage) : undefined,
-                  pageSize: nextPageSize !== 20 ? String(nextPageSize) : undefined,
-                },
-                { replace: true },
-              ),
-          }}
-          request={async (params) => {
-            const isCurrent = listReadGuard.begin();
-            try {
-              const result = await queryOrderProfits(queryParams(params.current, params.pageSize));
-              if (!isCurrent()) return { data: [], success: false, total: 0 };
-              setListError('');
-              return { data: result.list || [], success: true, total: result.total || 0 };
-            } catch (error) {
-              if (isCurrent()) setListError((error as Error)?.message || tr('预估利润列表加载失败'));
-              return { data: [], success: false, total: 0 };
-            }
-          }}
-        />
+              }}
+            />
+          </>
+        )}
 
         <AppDrawer
           title={detail?.orderNo ? trFormat("订单 {value0} · 预估利润", { value0: String(detail.orderNo) }) : tr('订单预估利润详情')}
@@ -643,7 +663,7 @@ export default function OrderProfitsPage() {
                 rowKey="orderItemId"
                 size="small"
                 pagination={false}
-                scroll={{ x: 1510 }}
+                scroll={{ x: 1690 }}
                 columns={costColumns}
                 dataSource={onlyGaps ? detail.productCostLines?.filter((row) => row.status !== 'available') : detail.productCostLines || []}
                 locale={{ emptyText: onlyGaps ? tr('无') : tr('暂无订单商品明细') }}
@@ -652,6 +672,14 @@ export default function OrderProfitsPage() {
                 <Button icon={<LinkOutlined />} onClick={() => history.push(`/orders/${encodeURIComponent(detail.orderId)}`)}>
                   {tr('订单')}
                 </Button>
+                {detail.related.settlementReconciliationId ? (
+                  <Button
+                    icon={<LinkOutlined />}
+                    onClick={() => history.push(`/finance/settlement-reconciliation?drawer=settlement-reconciliation&id=${encodeURIComponent(detail.related.settlementReconciliationId!)}`)}
+                  >
+                    {tr('平台结算')}
+                  </Button>
+                ) : null}
                 {detail.related.fulfillmentWaveId ? (
                   <Button
                     icon={<LinkOutlined />}

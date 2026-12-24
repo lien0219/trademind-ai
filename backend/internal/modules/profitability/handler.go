@@ -91,6 +91,29 @@ func (h *Handler) List(c *gin.Context) {
 	response.OK(c, result)
 }
 
+func (h *Handler) Analysis(c *gin.Context) {
+	tenantID, principal, ok := h.authorize(c, adminperm.PermOrderProfitView)
+	if !ok {
+		return
+	}
+	query, err := bindListQuery(c, false)
+	if err != nil || c.Query("format") != "" {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, ErrInvalidQuery.Error())
+		return
+	}
+	result, err := h.Svc.Analysis(c.Request.Context(), tenantID, scopeForPrincipal(principal), query)
+	switch {
+	case errors.Is(err, ErrInvalidQuery):
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+	case errors.Is(err, ErrTooManyRows), errors.Is(err, errAnalysisLimit):
+		response.Fail(c, http.StatusRequestEntityTooLarge, response.CodeBadRequest, err.Error())
+	case err != nil:
+		response.HandleError(c, err)
+	default:
+		response.OK(c, result)
+	}
+}
+
 func (h *Handler) Get(c *gin.Context) {
 	tenantID, principal, ok := h.authorize(c, adminperm.PermOrderProfitView)
 	if !ok {
@@ -165,9 +188,9 @@ func WriteCSV(writer interface{ Write([]byte) (int, error) }, rows []OrderProfit
 		}
 		values := []string{
 			csvSafe(row.OrderNo), csvSafe(row.Platform), csvSafe(row.ShopName), csvSafe(strings.TrimSpace(row.WarehouseCode + " " + row.WarehouseName)), row.Currency,
-			optionalInt(row.Components.Revenue.AmountMinor), strconv.FormatInt(row.Components.ProductCost.KnownAmountMinor, 10),
-			strconv.FormatInt(row.Components.Freight.KnownAmountMinor, 10), csvSafe(row.Components.Freight.Source),
-			strconv.Itoa(row.Related.FreightBilledShipmentCount) + "/" + strconv.Itoa(row.Related.FreightShipmentCount), strconv.FormatInt(row.Components.Refund.KnownAmountMinor, 10),
+			optionalInt(row.Components.Revenue.AmountMinor), knownComponentCSV(row.Components.ProductCost),
+			knownComponentCSV(row.Components.Freight), csvSafe(row.Components.Freight.Source),
+			strconv.Itoa(row.Related.FreightBilledShipmentCount) + "/" + strconv.Itoa(row.Related.FreightShipmentCount), knownComponentCSV(row.Components.Refund),
 			optionalInt(row.Components.PlatformFee.AmountMinor), optionalInt(row.Components.Advertising.AmountMinor), optionalInt(row.Components.WarehouseFee.AmountMinor), optionalInt(row.KnownContributionMinor), optionalInt(row.EstimatedProfitMinor), row.Status, strings.Join(issues, "|"), row.FormulaVersion, row.CalculatedAt.Format(time.RFC3339),
 		}
 		if err := csvWriter.Write(values); err != nil {
@@ -176,6 +199,14 @@ func WriteCSV(writer interface{ Write([]byte) (int, error) }, rows []OrderProfit
 	}
 	csvWriter.Flush()
 	return csvWriter.Error()
+}
+
+// Absent evidence and a confirmed zero must remain distinguishable in CSV.
+func knownComponentCSV(component MoneyComponent) string {
+	if component.AmountMinor == nil && component.KnownAmountMinor == 0 {
+		return ""
+	}
+	return strconv.FormatInt(component.KnownAmountMinor, 10)
 }
 
 func csvSafe(value string) string {

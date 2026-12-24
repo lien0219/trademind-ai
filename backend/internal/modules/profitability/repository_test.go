@@ -57,6 +57,16 @@ func TestGormRepositoryAppliesTenantAndStoreScope(t *testing.T) {
 	if _, err := repo.GetOrder(context.Background(), 41, Scope{RestrictStoreScope: true, AllowedShopIDs: []uuid.UUID{shopA.ID}}, orders[1].ID); err != gorm.ErrRecordNotFound {
 		t.Fatalf("out-of-scope GetOrder() error = %v, want record not found", err)
 	}
+	productID, skuID := uuid.New(), uuid.New()
+	for _, idx := range []int{0, 2} {
+		if err := db.Create(&ordermod.OrderItem{OrderID: orders[idx].ID, ProductID: &productID, ProductSKUID: &skuID, ProductTitle: "same", Quantity: 1}).Error; err != nil {
+			t.Fatal(err)
+		}
+	}
+	items, err := repo.ListOrderItems(context.Background(), 41, []uuid.UUID{orders[0].ID, orders[2].ID})
+	if err != nil || len(items) != 1 || items[0].ProductID == nil || *items[0].ProductID != productID || items[0].ProductSKUID == nil || *items[0].ProductSKUID != skuID {
+		t.Fatalf("tenant-scoped product identity: %+v %v", items, err)
+	}
 	itemA, itemOther := uuid.New(), uuid.New()
 	for _, snapshot := range []*ordermod.OrderItemCostSnapshot{
 		{TenantID: 41, OrderID: orders[0].ID, OrderItemID: itemA, ShipmentID: uuid.New(), WarehouseID: uuid.New(), ProductSKUID: uuid.New(), Quantity: 1, OrderCurrency: "CNY", ResolutionStatus: ordermod.CostSnapshotMissing, ReasonCode: "supplier_cost_missing", SourceType: ordermod.CostSnapshotSourceSupplierCatalog, CandidateCount: 0, SourceCandidates: []byte("[]"), CapturedAt: now},

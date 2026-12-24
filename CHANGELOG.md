@@ -4,6 +4,10 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+### Operating profit analysis
+
+- Added a read-only, store-scoped profit analysis view with currency-separated store, platform, product and SKU totals. Users can trace fee sources, filter loss-making products and adjust the low gross margin threshold. Missing costs and ambiguous attribution remain pending.
+
 ### Inventory turnover and replenishment
 
 - Filter warehouse suggestions and CSV exports by stock risk over 7, 30 or 90 days. Review order deductions, returns, time-weighted stock and lead-time coverage without changing draft quantities.

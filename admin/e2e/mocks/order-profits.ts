@@ -68,6 +68,7 @@ export const e2eOrderProfitDetail = {
   productCostLines: [
     {
       orderItemId: 'e2e-order-profit-item-1',
+      productId: 'e2e-product-headphones',
       productSkuId: 'e2e-product-sku-blue',
       productTitle: 'E2E 蓝牙耳机',
       skuCode: 'BLUE-01',
@@ -92,6 +93,58 @@ export const e2eOrderProfitDetail = {
 };
 
 export function orderProfitResponse(path: string) {
+  if (path === '/api/v1/finance/profit-analysis') {
+    const verified = {
+      orderId: E2E_ORDER_PROFIT_ORDER_ID, orderNo: e2eOrderProfit.orderNo, currency: 'CNY',
+      verifiedRevenueMinor: 10000, verifiedProfitMinor: 3010, marginBps: 3010, grossMarginBps: 5789,
+    };
+    const loss = {
+      orderId: 'e2e-profit-loss', orderNo: 'SO-LOSS', currency: 'CNY',
+      verifiedRevenueMinor: 10000, verifiedProfitMinor: -2190, marginBps: -2190, grossMarginBps: 315,
+    };
+    const pending = {
+      orderId: 'e2e-profit-pending', orderNo: 'SO-PENDING', currency: 'CNY',
+      verifiedRevenueMinor: null, verifiedProfitMinor: null, marginBps: null, grossMarginBps: null,
+      pendingReason: 'historical_cost_snapshot_missing',
+    };
+    const summary = {
+      currency: 'CNY', verifiedCount: 2, pendingCount: 1, verifiedRevenueMinor: 20000,
+      verifiedProfitMinor: 820, marginBps: 410, orderIds: [verified.orderId, loss.orderId, pending.orderId],
+      unattributedOrderIds: [],
+    };
+    const single = (order: typeof verified | typeof pending, key: string, label: string) => ({
+      ...order, key, label, verifiedCount: order.verifiedProfitMinor === null ? 0 : 1,
+      pendingCount: order.verifiedProfitMinor === null ? 1 : 0, orderIds: [order.orderId], unattributedOrderIds: [],
+    });
+    return ok({
+      orders: [verified, loss, pending], calculatedAt: e2eOrderProfit.calculatedAt,
+      formulaVersion: E2E_ORDER_PROFIT_FORMULA_VERSION,
+      groups: {
+        shop: [{ ...summary, key: e2eOrderProfit.shopId, label: e2eOrderProfit.shopName }],
+        platform: [{ ...summary, key: e2eOrderProfit.platform, label: e2eOrderProfit.platform }],
+        product: [single(loss, 'e2e-loss', 'E2E 亏损耳机'), single(verified, 'e2e-product-headphones', 'E2E 蓝牙耳机'), single(pending, 'e2e-gap', 'E2E 待核算耳机')],
+        sku: [single(loss, 'e2e-red', 'RED-01'), single(verified, 'e2e-product-sku-blue', 'BLUE-01'), single(pending, 'e2e-gap-sku', 'BLACK-01')],
+      },
+    });
+  }
+  if (path === '/api/v1/order-profits/e2e-profit-pending') {
+    return ok({
+      ...e2eOrderProfitDetail, orderId: 'e2e-profit-pending', orderNo: 'SO-PENDING', status: 'pending',
+      knownContributionMinor: 7010, estimatedProfitMinor: null, estimatedMarginBps: null,
+      components: { ...e2eOrderProfit.components, productCost: { ...e2eOrderProfit.components.productCost, status: 'missing', amountMinor: null, knownAmountMinor: 0 } },
+      issues: [{ component: 'productCost', code: 'historical_cost_snapshot_missing', message: 'E2E 缺少履约成本快照' }],
+      productCostLines: [{ orderItemId: 'e2e-missing-item', productTitle: 'E2E 待核算耳机', skuCode: 'BLACK-01', quantity: 1, currency: 'CNY', status: 'missing', unitCostMinor: null, lineCostMinor: null, source: 'fulfillment_cost_snapshot' }],
+      related: { ...e2eOrderProfit.related, productCostSnapshotIds: [], supplierIds: [] },
+    });
+  }
+  if (path === '/api/v1/order-profits/e2e-profit-loss') {
+    return ok({
+      ...e2eOrderProfitDetail, orderId: 'e2e-profit-loss', orderNo: 'SO-LOSS',
+      knownContributionMinor: -2190, estimatedProfitMinor: -2190, estimatedMarginBps: -2190,
+      components: { ...e2eOrderProfit.components, productCost: { ...e2eOrderProfit.components.productCost, amountMinor: 9200, knownAmountMinor: 9200 } },
+      productCostLines: [{ ...e2eOrderProfitDetail.productCostLines[0], productTitle: 'E2E 亏损耳机', productId: 'e2e-loss', productSkuId: 'e2e-red', skuCode: 'RED-01', unitCostMinor: 4600, lineCostMinor: 9200 }],
+    });
+  }
   if (path === '/api/v1/order-profits') {
     return ok({
       list: [e2eOrderProfit],

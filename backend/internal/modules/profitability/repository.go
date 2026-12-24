@@ -30,6 +30,7 @@ type OrderFact struct {
 }
 
 type OrderItemFact struct {
+	ProductID    *uuid.UUID `gorm:"column:product_id"`
 	ID           uuid.UUID  `gorm:"column:id"`
 	OrderID      uuid.UUID  `gorm:"column:order_id"`
 	ProductSKUID *uuid.UUID `gorm:"column:product_sku_id"`
@@ -197,7 +198,7 @@ func (r *GormRepository) ListOrderItems(ctx context.Context, tenantID int64, ord
 		return rows, nil
 	}
 	err := r.DB.WithContext(ctx).Table("order_items AS item").
-		Select("item.id, item.order_id, item.product_sku_id, item.product_title, item.sku_code, item.quantity").
+		Select("item.id, item.order_id, item.product_id, item.product_sku_id, item.product_title, item.sku_code, item.quantity").
 		Joins("JOIN orders ON orders.id = item.order_id AND orders.tenant_id = ? AND orders.deleted_at IS NULL", tenantID).
 		Where("item.order_id IN ?", orderIDs).
 		Order("item.order_id ASC, item.created_at ASC, item.id ASC").Scan(&rows).Error

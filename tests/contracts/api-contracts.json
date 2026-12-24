@@ -372,6 +372,20 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/finance/profit-analysis",
+      "auth": true,
+      "query": ["orderNo", "platform", "shopId", "warehouseId", "currency", "status", "start", "end"],
+      "responseData": "ProfitAnalysis",
+      "requiredPermission": "order_profit.view",
+      "readonly": true,
+      "externalWrite": false,
+      "maxRows": 5000,
+      "dimensions": ["shop", "platform", "product", "sku"],
+      "formulaVersion": "order_profit_estimate_v6",
+      "nullableMoneyFields": ["verifiedRevenueMinor", "verifiedProfitMinor", "marginBps", "grossMarginBps"]
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/order-profits",
       "auth": true,
       "query": ["page", "pageSize", "orderNo", "platform", "shopId", "warehouseId", "currency", "status", "start", "end", "format"],
@@ -398,7 +412,7 @@
       "statusEnum": ["complete", "pending", "mismatch", "blocked"],
       "productCostPolicy": "fulfilled_snapshot_unfulfilled_catalog_estimate",
       "costSnapshotResolutionEnum": ["resolved", "missing", "ambiguous", "currency_mismatch", "invalid"],
-      "formulaVersion": "order_profit_estimate_v5",
+      "formulaVersion": "order_profit_estimate_v6",
       "advertisingFeePolicy": "confirmed_excluded_shop_day_allocation_plus_append_only_adjustments",
       "warehouseFeePolicy": "confirmed_snapshot_plus_append_only_adjustments"
     },

@@ -27,3 +27,34 @@
     }
   }
 }
+
+.tm-profit-snapshot-id {
+  overflow-wrap: anywhere;
+}
+
+.tm-order-profit-page {
+  .tm-profit-analysis-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+
+    .ant-space-item {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .ant-radio-group {
+      display: flex;
+      flex-wrap: wrap;
+      max-width: 100%;
+      row-gap: 4px;
+    }
+  }
+
+  .tm-profit-group-name {
+    overflow-wrap: anywhere;
+  }
+}

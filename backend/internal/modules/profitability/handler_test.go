@@ -65,6 +65,26 @@ func TestProfitabilityHTTPAppliesStoreScopeAndRestrictsExport(t *testing.T) {
 		t.Fatalf("store scope = %#v", repo.lastScope)
 	}
 
+	for path, want := range map[string]int{
+		"/finance/profit-analysis":               http.StatusOK,
+		"/finance/profit-analysis?currency=bad1": http.StatusBadRequest,
+		"/finance/profit-analysis?format=csv":    http.StatusBadRequest,
+	} {
+		repo.lastScope = Scope{}
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequest(http.MethodGet, path, nil)
+		c.Set(ctxkey.TenantID, int64(41))
+		c.Set(ctxkey.AdminID, operatorID.String())
+		handler.Analysis(c)
+		if rec.Code != want {
+			t.Fatalf("%s returned %d: %s", path, rec.Code, rec.Body.String())
+		}
+		if want == http.StatusOK && (!repo.lastScope.RestrictStoreScope || len(repo.lastScope.AllowedShopIDs) != 1 || repo.lastScope.AllowedShopIDs[0] != storeID || !strings.Contains(rec.Body.String(), `"verifiedProfitMinor":null`)) {
+			t.Fatalf("unexpected analysis scope or missing money: %#v %s", repo.lastScope, rec.Body.String())
+		}
+	}
+
 	request = httptest.NewRequest(http.MethodGet, "/order-profits?format=csv", nil)
 	recorder = httptest.NewRecorder()
 	context, _ = gin.CreateTestContext(recorder)
@@ -97,7 +117,7 @@ func TestProfitabilityRouterRegistersScopedReadAndFXRateWriteRoutes(t *testing.T
 	for _, route := range router.Routes() {
 		routes[route.Method+" "+route.Path] = true
 	}
-	for _, want := range []string{"GET /api/v1/order-profits", "GET /api/v1/order-profits/:orderId", "GET /api/v1/finance/fx-rates", "GET /api/v1/finance/fx-report", "POST /api/v1/finance/fx-rates", "POST /api/v1/finance/fx-snapshots", "GET /api/v1/finance/fx-snapshots", "GET /api/v1/finance/fx-snapshots/:snapshotId"} {
+	for _, want := range []string{"GET /api/v1/finance/profit-analysis", "GET /api/v1/order-profits", "GET /api/v1/order-profits/:orderId", "GET /api/v1/finance/fx-rates", "GET /api/v1/finance/fx-report", "POST /api/v1/finance/fx-rates", "POST /api/v1/finance/fx-snapshots", "GET /api/v1/finance/fx-snapshots", "GET /api/v1/finance/fx-snapshots/:snapshotId"} {
 		if !routes[want] {
 			t.Fatalf("route %q is not registered", want)
 		}

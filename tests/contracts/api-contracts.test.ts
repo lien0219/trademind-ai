@@ -68,6 +68,7 @@ describe("TradeMind API contract registry", () => {
         "POST /api/v1/inventory/stocktakes/:id/post",
         "POST /api/v1/inventory/stocktakes/:id/cancel",
         "GET /api/v1/orders",
+        "GET /api/v1/finance/profit-analysis",
         "GET /api/v1/order-profits",
         "GET /api/v1/order-profits/:orderId",
         "GET /api/v1/warehouse-fee-rate-cards",
@@ -893,7 +894,13 @@ describe("TradeMind API contract registry", () => {
     expect(list?.readonly).toBe(true);
     expect(list?.externalWrite).toBe(false);
     expect(list?.nullableMoneyFields).toContain("estimatedProfitMinor");
-    expect(detail?.formulaVersion).toBe("order_profit_estimate_v5");
+    expect(detail?.formulaVersion).toBe("order_profit_estimate_v6");
+    expect(endpoint("GET /api/v1/finance/profit-analysis")).toMatchObject({
+      auth: true, requiredPermission: "order_profit.view", readonly: true, externalWrite: false,
+      dimensions: ["shop", "platform", "product", "sku"], maxRows: 5000,
+      formulaVersion: detail?.formulaVersion,
+      nullableMoneyFields: ["verifiedRevenueMinor", "verifiedProfitMinor", "marginBps", "grossMarginBps"],
+    });
     expect(detail?.advertisingFeePolicy).toBe("confirmed_excluded_shop_day_allocation_plus_append_only_adjustments");
     expect(detail?.warehouseFeePolicy).toBe("confirmed_snapshot_plus_append_only_adjustments");
     expect(detail?.statusEnum).toEqual(["complete", "pending", "mismatch", "blocked"]);

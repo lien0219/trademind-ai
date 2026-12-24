@@ -369,6 +369,16 @@ V1 只导入本地广告费用 CSV，不连接广告平台。CSV 必须严格使
 
 只有已履约订单当前全部包裹都存在币种一致且结构有效的运费实账时，订单预估利润 V6 才以承运商实账净额替代本地运费估价。覆盖不完整时仍以本地估价计算已知贡献额，并将利润标记为 `pending`；币种冲突标记为 `mismatch`，异常账本事实标记为 `blocked`。系统不自动换汇，不调用承运商 API、不申请运单、不新增 Worker 或重试。
 
+## 经营利润分析
+
+`GET /api/v1/finance/profit-analysis` 使用 `order_profit.view`，按当前租户和授权店铺只读查询。筛选项为 `orderNo`、`platform`、`shopId`、`warehouseId`、`currency`、`start`、`end` 及 V6 完整性 `status`。先限制原始候选集再筛选派生状态，不按订单列表页码截断。候选超过 5000 单或合计金额超出 JavaScript 安全整数范围时返回 `413`，需缩小范围。参数无效或请求 `format=csv` 返回 `400`。原明细导出仍使用 `order_profit.export`。
+
+- `data` 含 `calculatedAt`、`formulaVersion`、订单索引 `orders` 和 `groups.shop|platform|product|sku`。每组按稳定标识 `key` 和原币 `currency` 隔离，`label` 仅用于展示。`orderIds` 指向去重订单，`unattributedOrderIds` 表示在当前维度无法唯一归属的订单。订单详情 `productCostLines` 增补可选 `productId`。
+- 已核实表示经营分析所需的本地凭据齐全。订单需未取消，付款状态为已付、部分退款或全额退款，已履约或已退回，V6 全部组件可用且同币，使用履约时冻结的采购目录成本与覆盖全部包裹的承运商实账。退款须符合 V6 成功执行记录和订单退款状态。快照仍是当时目录价，无法证明会计实际成本。
+- `verifiedProfitMinor` = 订单收入 − 商品成本 − 承运商运费 − 成功退款 − 对账平台费 − 已确认广告归属 − 仓库操作费。组内 `verifiedRevenueMinor`、`verifiedProfitMinor` 仅合计已核实订单，`marginBps` 按利润合计除以对应收入合计计算。无已核实订单时三者均为 `null`，实际零金额保留 `0`。`verifiedCount` 和 `pendingCount` 单独返回。待核算订单有 `pendingReason`，可用 `orderId` 查订单预估详情和凭据。
+- `grossMarginBps` = (净收入 − 商品成本) / 净收入 × 10000，净收入为订单收入扣除成功退款。比率向零截断为基点，分母非正或结果无法安全表示时返回 `null`。低毛利筛选只比较已核实订单的有效毛利率，默认严格低于 10%，可在页面临时改为 1–100 的整数百分比。
+- 同一订单在每个组只记一次。跨商品或跨 SKU、缺少标识时，相关维度只记待核算，不分摊整单费用。跨组订单可以在多个组出现，勿跨组累加订单数。店铺与平台仍独立按整单判定。亏损商品只包括当前筛选范围同币种下无待核算订单且已核实利润合计为负的商品。
+
 ## 订单预估利润与费用缺口 V6
 
 V6 按订单动态汇总现有只读事实，不落库利润，不生成会计凭证，也不执行自动费用分摊。订单收入从 `orders.total_amount` 的 decimal 文本按币种精度转换为整数最小单位；新完成的本地履约会在库存扣减、发货单、订单状态和幂等完成的同一事务中，为每个订单明细冻结一条不可变成本快照。快照记录数量、订单/成本币种、供应商及供应商 SKU 标识、目录来源时间、采集时间和 `resolved|missing|ambiguous|currency_mismatch|invalid` 状态。成本缺失、多绑定或币种不一致会随快照落库但不阻断发货；快照基础设施写入失败则整笔履约回滚。
@@ -380,7 +390,7 @@ V6 按订单动态汇总现有只读事实，不落库利润，不生成会计�
 | `GET` | `/api/v1/order-profits` | `order_profit.view`；CSV 需 `order_profit.export` | 分页查询当前租户、授权店铺内的订单预估利润；支持 `page`、`pageSize`、`orderNo`、`platform`、`shopId`、`warehouseId`、`currency`、`status=complete\|pending\|mismatch\|blocked`、`start`、`end`。传 `format=csv` 导出当前筛选结果。派生状态筛选和导出必须先把候选范围收窄到最多 5000 单，超出返回 `413`。 |
 | `GET` | `/api/v1/order-profits/:orderId` | `order_profit.view` | 查询订单的费用组件、缺口、商品成本依据，以及履约成本快照、履约波次、供应商、退款执行、结算对账、广告费用导入/来源/归属/调整、仓库操作费快照与调整关联；成本行返回 `costBasis`、`snapshotId`、`resolutionStatus`、`capturedAt`、来源供应商字段和候选数量，跨租户或越权店铺返回 `404`。 |
 
-所有返回金额均为 JavaScript 安全整数范围内的最小货币单位。`knownContributionMinor` 只减去已经可靠取得的成本和费用，包括对账一致的平台费、有效仓库操作费和明确未被结算覆盖的有效广告归属；只有全部组件可用时才返回 `estimatedProfitMinor` 和 `estimatedMarginBps`，否则二者保持 `null`。CSV 同时单列展示平台费用、广告费用及仓库操作费的原始最小币种单位金额；缺失或不可用的费用保留空字段，不按零值导出，便于核对已知贡献额。列表、详情和 CSV 都使用公式版本 `order_profit_estimate_v6`。利润模块没有 POST/PUT/PATCH/DELETE 路由，不调用真实平台、广告平台、承运商或支付接口，不启动 Worker、重试、自动分摊或真实结算流程。
+所有返回金额均为 JavaScript 安全整数范围内的最小货币单位。`knownContributionMinor` 只减去已经可靠取得的成本和费用，包括对账一致的平台费、有效仓库操作费和明确未被结算覆盖的有效广告归属；只有全部组件可用时才返回 `estimatedProfitMinor` 和 `estimatedMarginBps`，否则二者保持 `null`。CSV 的商品成本、运费和退款列在没有任何已知金额且数据缺失时留空，保留已确认的零金额和部分已知金额。CSV 同时单列展示平台费用、广告费用及仓库操作费的原始最小币种单位金额；缺失或不可用的费用保留空字段，不按零值导出，便于核对已知贡献额。列表、详情和 CSV 都使用公式版本 `order_profit_estimate_v6`。利润模块没有 POST/PUT/PATCH/DELETE 路由，不调用真实平台、广告平台、承运商或支付接口，不启动 Worker、重试、自动分摊或真实结算流程。
 
 ## 跨币种历史报表快照
 

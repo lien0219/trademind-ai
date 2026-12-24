@@ -6,11 +6,36 @@ import {
   formatProfitAmount,
   getOrderProfit,
   queryOrderProfits,
+  queryProfitAnalysis,
+  isLossProduct,
+  isLowGrossMargin,
 } from '../profitability';
 
 const requestMock = vi.mocked(request);
 
 describe('order profitability API service', () => {
+  it('analyzes all scoped orders regardless of the estimates page', async () => {
+    requestMock.mockResolvedValue({ code: 0, message: 'ok', data: { orders: [], groups: {} } });
+    await queryProfitAnalysis({ shopId: 's1', currency: 'JPY', page: 3, pageSize: 20 });
+    expect(requestMock).toHaveBeenCalledWith('/api/v1/finance/profit-analysis', {
+      method: 'GET', params: { shopId: 's1', currency: 'JPY' },
+    });
+  });
+
+  it('keeps missing amounts, incomplete groups and threshold equality out of exception lists', () => {
+    const money = { currency: 'CNY', verifiedRevenueMinor: 100, verifiedProfitMinor: -5, marginBps: -500 };
+    const group = { ...money, key: 'p', label: 'Product', verifiedCount: 1, pendingCount: 0, orderIds: ['o'], unattributedOrderIds: [] };
+    expect(isLossProduct(group)).toBe(true);
+    expect(isLossProduct({ ...group, pendingCount: 1 })).toBe(false);
+    expect(isLossProduct({ ...group, verifiedProfitMinor: null })).toBe(false);
+    expect(isLossProduct({ ...group, verifiedProfitMinor: 0 })).toBe(false);
+    const order = { ...money, orderId: 'o', orderNo: 'O1', grossMarginBps: 999 };
+    expect(isLowGrossMargin(order, 10)).toBe(true);
+    expect(isLowGrossMargin({ ...order, grossMarginBps: 1000 }, 10)).toBe(false);
+    expect(isLowGrossMargin({ ...order, grossMarginBps: null }, 10)).toBe(false);
+    expect(isLowGrossMargin({ ...order, verifiedProfitMinor: null }, 10)).toBe(false);
+  });
+
   it('keeps list filters on the read-only endpoint', async () => {
     requestMock.mockResolvedValue({
       code: 0,

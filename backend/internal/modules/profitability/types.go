@@ -201,6 +201,7 @@ type OrderProfit struct {
 }
 
 type ProductCostLine struct {
+	ProductID        *uuid.UUID `json:"productId,omitempty"`
 	OrderItemID      uuid.UUID  `json:"orderItemId"`
 	ProductSKUID     *uuid.UUID `json:"productSkuId,omitempty"`
 	ProductTitle     string     `json:"productTitle"`
