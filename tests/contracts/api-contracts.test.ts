@@ -12,10 +12,9 @@ describe("TradeMind API contract registry", () => {
   });
 
   it("covers core Admin production endpoints", () => {
-    const routes = new Set(contracts.endpoints.map(routeKey));
-
-    expect(routes).toEqual(
-      new Set([
+    const routes = contracts.endpoints.map(routeKey);
+    const expectedRoutes = new Set(
+      [
         "DELETE /api/v1/admin/users/:id",
         "DELETE /api/v1/admin/roles/:code",
         "DELETE /api/v1/tenant/invitations/:id",
@@ -187,8 +186,12 @@ describe("TradeMind API contract registry", () => {
         "PUT /api/v1/customer/shops/:shopId/auto-reply-policy",
         "GET /api/v1/customer/shops/:shopId/auto-reply-runs",
         "POST /api/v1/customer/conversations/:id/send-platform-message",
-      ]),
+      ],
     );
+
+    expect(new Set(routes)).toEqual(expectedRoutes);
+    // Set equality alone would hide duplicate method/path registrations.
+    expect(routes).toHaveLength(expectedRoutes.size);
   });
 
   it("defines ERP master data, state transition, and idempotent receipt contracts", () => {
@@ -833,7 +836,6 @@ describe("TradeMind API contract registry", () => {
   });
 
   it("marks every protected Admin endpoint as authenticated", () => {
-    expect(contracts.endpoints).toHaveLength(169);
     expect(
       contracts.endpoints.every((endpoint) => endpoint.auth === true),
     ).toBe(true);
