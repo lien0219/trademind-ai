@@ -19,6 +19,40 @@ const viewports = [
 
 test.describe('@smoke order profit estimates', () => {
   for (const viewport of viewports) {
+    test(`reviews business metrics and fee evidence at ${viewport.width}x${viewport.height}`, async ({ admin, page }) => {
+      await page.setViewportSize(viewport);
+      const projections: string[] = [];
+      page.on('request', (request) => {
+        const url = new URL(request.url());
+        if (url.pathname === '/api/v1/finance/profit-analysis' && url.searchParams.has('allocation')) {
+          projections.push(url.searchParams.get('allocation')!);
+        }
+      });
+      await admin.goto('/finance/order-profits?view=analysis');
+      await page.getByRole('button', { name: /核算异常.*1/ }).click();
+      await expect(page.getByText('SO-PENDING', { exact: true })).toBeVisible();
+      await expect(page.getByText('复核履约快照与供应商报价')).toBeVisible();
+      await page.getByRole('button', { name: /AI 经营诊断/ }).click();
+      await expect(page.getByText('样本不足', { exact: true })).toBeVisible();
+      await page.getByRole('button', { name: '经营看板' }).click();
+      await expect(page.getByText('66.66%', { exact: true })).toBeVisible();
+      await expect(page.getByText('2026-09-05', { exact: true })).toBeVisible();
+      await expectNoRootOverflow(page);
+      await page.getByRole('button', { name: '返回明细' }).click();
+      const split = page.getByRole('button', { name: '费用分摊', exact: true });
+      await split.click();
+      await page.locator('.ant-popconfirm:visible .ant-btn-default').click();
+      expect(projections).toHaveLength(0);
+      await split.click();
+      await page.locator('.ant-popconfirm:visible .ant-btn-primary').click();
+      await expect(page.getByText('仅试算', { exact: true })).toBeVisible();
+      await page.locator('.ant-table-row-expand-icon').first().click();
+      await expect(page.getByText('CNY 15.05', { exact: true })).toHaveCount(2);
+      await expectNoRootOverflow(page);
+      expect(projections).toEqual(['sales_units_v1']);
+      await admin.writeGuard.expectRequestCount('unexpected', 0);
+    });
+
     test(`analyzes verified profit and traces costs at ${viewport.width}x${viewport.height}`, async ({ admin, page }) => {
       await page.setViewportSize(viewport);
       await admin.goto('/finance/order-profits');

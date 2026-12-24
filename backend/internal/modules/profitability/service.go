@@ -22,6 +22,8 @@ var (
 const maxJSONSafeInteger int64 = 9007199254740991
 
 type Service struct {
+	// Bind all fee readers to the same read-only database snapshot as orders.
+	AnalysisReader  func(*gorm.DB) *Service
 	DB              *gorm.DB
 	Repo            Repository
 	PlatformFees    PlatformFeeReader
@@ -595,7 +597,7 @@ func calculateCatalogProductCost(currency string, items []OrderItemFact, costs m
 		return result, lines, []Issue{{Code: result.ReasonCode, Component: "productCost", Message: result.Reason}}
 	}
 	for _, item := range items {
-		line := ProductCostLine{OrderItemID: item.ID, ProductID: item.ProductID, ProductSKUID: item.ProductSKUID, ProductTitle: item.ProductTitle, SKUCode: item.SKUCode, Quantity: item.Quantity, Currency: currency, Status: ComponentAvailable, Source: "current_supplier_catalog_estimate", CostBasis: "estimate"}
+		line := ProductCostLine{totalPriceText: item.TotalPriceText, OrderItemID: item.ID, ProductID: item.ProductID, ProductSKUID: item.ProductSKUID, ProductTitle: item.ProductTitle, SKUCode: item.SKUCode, Quantity: item.Quantity, Currency: currency, Status: ComponentAvailable, Source: "current_supplier_catalog_estimate", CostBasis: "estimate"}
 		switch {
 		case item.Quantity < 1:
 			line.Status, line.ReasonCode, line.Reason = ComponentBlocked, "item_quantity_invalid", "订单明细数量无效"
@@ -655,7 +657,7 @@ func calculateSnapshotProductCost(currency string, items []OrderItemFact, snapsh
 	}
 	for _, item := range items {
 		line := ProductCostLine{
-			OrderItemID: item.ID, ProductID: item.ProductID, ProductSKUID: item.ProductSKUID, ProductTitle: item.ProductTitle,
+			totalPriceText: item.TotalPriceText, OrderItemID: item.ID, ProductID: item.ProductID, ProductSKUID: item.ProductSKUID, ProductTitle: item.ProductTitle,
 			SKUCode: item.SKUCode, Quantity: item.Quantity, Currency: currency, Status: ComponentMissing,
 			Source: "fulfillment_cost_snapshot", CostBasis: "snapshot",
 		}

@@ -506,6 +506,11 @@ export default function OrderProfitsPage() {
       <RangePicker
         aria-label={tr("下单日期范围")}
         value={dateRange}
+        presets={[
+          { label: tr('今天'), value: [dayjs(), dayjs()] },
+          { label: tr('昨天'), value: [dayjs().subtract(1, 'day'), dayjs().subtract(1, 'day')] },
+          ...[7, 30, 90].map((days) => ({ label: trFormat('近 {count} 天', { count: days }), value: [dayjs().subtract(days - 1, 'day'), dayjs()] as [Dayjs, Dayjs] })),
+        ]}
         className="tm-order-profit-filter tm-order-profit-filter--range"
         onChange={(value) =>
           setUrlState(

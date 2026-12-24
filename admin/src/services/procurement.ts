@@ -310,7 +310,16 @@ export type ReplenishmentSuggestion = {
   inventoryBalanceCount: number;
 };
 
+export type StockHealth = {
+  total: number;
+  counts: Partial<Record<StockRisk, number>>;
+  excessUnits: number;
+  unpriced: number;
+  quoteMinor: Record<string, string>;
+};
+
 export type ReplenishmentSuggestionList = {
+  health?: StockHealth;
   analysisAsOf?: string;
   warehouseId: string;
   warehouseCode: string;
@@ -354,11 +363,12 @@ export type ReplenishmentFilters = {
   risk?: StockRisk;
 };
 
-export async function queryReplenishmentSuggestions(params: ReplenishmentFilters & { page?: number; pageSize?: number }) {
+export async function queryReplenishmentSuggestions(params: ReplenishmentFilters & { health?: boolean; page?: number; pageSize?: number }) {
   return getWithParams<ReplenishmentSuggestionList>('/api/v1/procurement/replenishment-suggestions', {
     warehouseId: params.warehouseId,
     keyword: params.keyword?.trim() || undefined,
     status: params.status || undefined,
+    ...(params.health ? { health: 1 } : {}),
     ...(params.analysisDays ? { analysisDays: params.analysisDays } : {}),
     ...(params.risk ? { risk: params.risk } : {}),
     page: params.page,

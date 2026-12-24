@@ -160,3 +160,113 @@ func TestAnalysisReconcilesOrderFactsBeforeClassifying(t *testing.T) {
 		t.Fatalf("missing snapshot: %+v", row)
 	}
 }
+
+func aggregateAnalysis(rows []OrderProfit, lines map[uuid.UUID][]ProductCostLine, status string, at time.Time) (*AnalysisResult, error) {
+	a := newAnalysis(at, ListQuery{})
+	for _, row := range rows {
+		if status == "" || row.Status == status {
+			if err := a.add(row, lines[row.OrderID], nil, at); err != nil {
+				return nil, err
+			}
+		}
+	}
+	return a.finish(), nil
+}
+
+func TestAllocationConservesFeesAndRejectsGaps(t *testing.T) {
+	order := verifiedExample("CNY", uuid.New())
+	skuA, skuB, itemA, itemB, product := uuid.New(), uuid.New(), uuid.New(), uuid.New(), uuid.New()
+	a := ProductCostLine{OrderItemID: itemA, ProductID: &product, ProductSKUID: &skuA, Quantity: 1, LineCostMinor: int64Pointer(4000), Status: ComponentAvailable, CostBasis: "snapshot", Currency: "CNY", totalPriceText: "40.0000"}
+	b := ProductCostLine{OrderItemID: itemB, ProductID: &product, ProductSKUID: &skuB, Quantity: 3, LineCostMinor: int64Pointer(4700), Status: ComponentAvailable, CostBasis: "snapshot", Currency: "CNY", totalPriceText: "60"}
+	facts := []itemRefund{{OrderID: order.OrderID, ReturnID: uuid.New(), ItemID: itemB, SKUID: skuB, Amount: 500, Total: 500}}
+	lines := []ProductCostLine{a, b}
+	got, reason := allocateOrder(analyzeOrder(order), lines, facts)
+	if len(got) != 2 || reason != "" || got[0].Fees.Freight != 225 || got[0].Fees.Refund != 0 || got[1].Fees.Refund != 500 || got[1].Fees.Platform != 60 || got[0].Profit+got[1].Profit != -200 {
+		t.Fatalf("invalid split: %+v %s", got, reason)
+	}
+	for _, v := range []int64{0, 1, -1, 101, -101, maxJSONSafeInteger} {
+		parts := apportion(v, got, false)
+		if parts[0]+parts[1] != v {
+			t.Fatalf("amount %d did not reconcile: %v", v, parts)
+		}
+	}
+	for _, rule := range []string{"", allocationVersion} {
+		summary := newAnalysis(time.Now(), ListQuery{Allocation: rule})
+		if err := summary.add(order, lines, facts, time.Now()); err != nil {
+			t.Fatal(err)
+		}
+		report := summary.finish()
+		productGroup := report.Groups["product"][0]
+		if productGroup.VerifiedUnits != 4 || *productGroup.Profit != -200 || productGroup.AllocatedProfit != nil {
+			t.Fatalf("mixed SKUs must not inflate a single product: %+v", productGroup)
+		}
+		for _, group := range report.Groups["sku"] {
+			if group.Profit != nil || group.PendingCount != 1 || (rule == "") != (group.AllocatedProfit == nil) {
+				t.Fatalf("estimate included in verified amounts: %+v", group)
+			}
+		}
+	}
+	missing, reason := allocateOrder(analyzeOrder(order), lines, nil)
+	if missing != nil || reason != "refund" {
+		t.Fatal("refund attribution was fabricated")
+	}
+	facts[0].Total = 490
+	if _, why := allocateOrder(analyzeOrder(order), lines, facts); why != "refund" {
+		t.Fatal("inconsistent refund total")
+	}
+	lines[0].totalPriceText = "39.999"
+	if _, why := allocateOrder(analyzeOrder(order), lines, facts); why != "revenue" {
+		t.Fatal("rounded line amounts")
+	}
+}
+
+func TestAllocationTieBreakAndMissingIDs(t *testing.T) {
+	a, b := LineAllocation{ItemID: uuid.UUID{1}, Quantity: 1}, LineAllocation{ItemID: uuid.UUID{2}, Quantity: 1}
+	if apportion(1, []LineAllocation{b, a}, true)[1] != 1 || apportion(-1, []LineAllocation{a, b}, true)[0] != -1 {
+		t.Fatal("unstable odd-cent split")
+	}
+	if _, why := allocateOrder(analyzeOrder(verifiedExample("CNY", uuid.New())), make([]ProductCostLine, 2), nil); why != "attribution" {
+		t.Fatal("missing item ids")
+	}
+}
+
+func TestSummaryBatchesWithoutExposingOrdersAndRejectsOversize(t *testing.T) {
+	repo := &fakeRepository{orders: make([]OrderFact, maxExportRows+1)}
+	day := time.Date(2026, 12, 23, 23, 0, 0, 0, time.UTC)
+	for i := range repo.orders {
+		repo.orders[i] = OrderFact{ID: uuid.New(), Currency: "CNY", TotalAmountText: "1.11", CreatedAt: day}
+	}
+	next := day.Add(time.Hour)
+	repo.orders[0].OrderedAt = &next
+	repo.orders[1].TotalAmountText = "invalid"
+	svc := Service{Repo: repo}
+	report, err := svc.Analysis(context.Background(), 41, Scope{}, ListQuery{AnalysisMode: "overview"})
+	if err != nil || len(report.Orders) != 0 || len(report.Groups["platform"]) != 0 || len(report.Overview) != 1 {
+		t.Fatalf("summary: %v", err)
+	}
+	s := report.Overview[0]
+	if s.Profit != nil || s.PendingCount != 5001 || s.UnknownRevenueCount != 1 || *s.PendingRevenue != 555000 || *s.CompleteBps != 0 || s.GapCounts["productCost"] != 5001 || s.GapCounts["freight"] != 5001 || len(s.Days) != 2 || s.Days[1].PendingCount != 1 {
+		t.Fatalf("invalid totals: %+v", s)
+	}
+	repo.orders = make([]OrderFact, maxOverviewRows+1)
+	if _, err = svc.Analysis(context.Background(), 41, Scope{}, ListQuery{AnalysisMode: "overview"}); !errors.Is(err, errAnalysisLimit) {
+		t.Fatal("summary was truncated")
+	}
+}
+
+func TestOverviewNeverCountsSimulatedOrMismatchedAmounts(t *testing.T) {
+	row := verifiedExample("USD", uuid.New())
+	other := verifiedExample("JPY", uuid.New())
+	bad := verifiedExample("USD", uuid.New())
+	bad.Status = StatusMismatch
+	bad.Components.PlatformFee.Status = ComponentMismatch
+	bad.Issues = []Issue{{Code: "platform_fee_currency_mismatch"}}
+	result, err := aggregateAnalysis([]OrderProfit{row, other, bad}, nil, "", time.Now())
+	if err != nil || len(result.Overview) != 2 {
+		t.Fatalf("overview: %+v %v", result, err)
+	}
+	usd := result.Overview[1]
+	if usd.Currency != "USD" || *usd.Profit != -200 || usd.Fees.Platform != 100 || *usd.CompleteBps != 5000 || *usd.PendingRevenue != 10000 || usd.GapCounts["currency"] != 1 || usd.GapCounts["platformFee"] != 1 {
+		t.Fatalf("unexpected summary: %+v", usd)
+	}
+}

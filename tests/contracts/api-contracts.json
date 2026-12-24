@@ -374,7 +374,9 @@
       "method": "GET",
       "path": "/api/v1/finance/profit-analysis",
       "auth": true,
-      "query": ["orderNo", "platform", "shopId", "warehouseId", "currency", "status", "start", "end"],
+      "query": ["orderNo", "platform", "shopId", "warehouseId", "currency", "status", "start", "end", "mode", "allocation"],
+      "overviewMaxRows": 30000,
+      "allocationVersion": "sales_units_v1",
       "responseData": "ProfitAnalysis",
       "requiredPermission": "order_profit.view",
       "readonly": true,
@@ -1166,10 +1168,11 @@
       "method": "GET",
       "path": "/api/v1/procurement/replenishment-suggestions",
       "auth": true,
-      "query": ["warehouseId", "keyword", "status", "analysisDays", "risk", "page", "pageSize", "format"],
+      "query": ["warehouseId", "keyword", "status", "analysisDays", "risk", "health", "page", "pageSize", "format"],
       "analysis": {
         "additionalPermission": "inventory.view",
         "days": [7, 30, 90],
+        "healthLimit": 5000,
         "risk": ["short_history", "ledger_gap", "out_of_stock", "no_outbound", "slow_moving", "lead_shortfall", "inbound_dependent", "lead_unknown", "covered", "high_cover"],
         "requiredFields": ["analysisAsOf", "list[].analysis.days", "list[].analysis.risk"]
       },

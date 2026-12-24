@@ -106,7 +106,7 @@ func TestReplenishmentAnalysisFilteredBeforePagingAndNotPartOfDraft(t *testing.T
 	require.Empty(t, records[1][19])
 	router := purchaseReturnHTTPRouter(t, fx, 1, adminperm.RoleReadonly, uuid.New())
 	path := "/api/v1/procurement/replenishment-suggestions?warehouseId=" + wh.String()
-	for _, invalid := range []string{"&analysisDays=0", "&analysisDays=8", "&analysisDays=xyz", "&risk=lead_shortfall", "&analysisDays=30&risk=bad", "&analysisDays=30&risk=slow_moving"} {
+	for _, invalid := range []string{"&health=1", "&health=1&analysisDays=30&format=csv", "&health=bad&analysisDays=7", "&analysisDays=0", "&analysisDays=8", "&analysisDays=xyz", "&risk=lead_shortfall", "&analysisDays=30&risk=bad", "&analysisDays=30&risk=slow_moving"} {
 		rec, _ := performPurchaseReturnRequest(t, router, http.MethodGet, path+invalid, "")
 		require.Equal(t, 400, rec.Code)
 	}
@@ -116,6 +116,16 @@ func TestReplenishmentAnalysisFilteredBeforePagingAndNotPartOfDraft(t *testing.T
 	require.NoError(t, json.Unmarshal(env.Data, &dto))
 	require.Len(t, dto.List, 1)
 	require.NotNil(t, dto.List[0].Analysis)
+	require.Nil(t, dto.Health)
+	rec, env = performPurchaseReturnRequest(t, router, http.MethodGet, path+"&analysisDays=30&risk=no_outbound&health=1&pageSize=1", "")
+	require.Equal(t, 200, rec.Code)
+	require.NoError(t, json.Unmarshal(env.Data, &dto))
+	require.Equal(t, 1, dto.Total)
+	require.NotNil(t, dto.Health)
+	require.Equal(t, 2, dto.Health.Total)
+	require.Equal(t, 1, dto.Health.Counts["no_outbound"])
+	require.Equal(t, 1, dto.Health.Counts["ledger_gap"])
+	require.Equal(t, original.List[0].SuggestionHash, dto.List[0].SuggestionHash)
 	download := httptest.NewRecorder()
 	router.ServeHTTP(download, httptest.NewRequest(http.MethodGet, path+"&analysisDays=30&risk=no_outbound&format=csv", nil))
 	require.Equal(t, 200, download.Code)
@@ -165,7 +175,7 @@ func TestReplenishmentAnalysisRequiresInventoryReadEvenOnExport(t *testing.T) {
 	path := "/api/v1/procurement/replenishment-suggestions?warehouseId=" + fx.Warehouse.ID.String()
 	rec, _ := performPurchaseReturnRequest(t, router, http.MethodGet, path, "")
 	require.Equal(t, http.StatusOK, rec.Code)
-	for _, suffix := range []string{"&analysisDays=7", "&analysisDays=90&risk=slow_moving&format=csv"} {
+	for _, suffix := range []string{"&analysisDays=7", "&analysisDays=90&health=1", "&analysisDays=90&risk=slow_moving&format=csv"} {
 		rec, _ = performPurchaseReturnRequest(t, router, http.MethodGet, path+suffix, "")
 		require.Equal(t, http.StatusForbidden, rec.Code)
 	}
@@ -201,4 +211,19 @@ func TestReplenishmentUsesOnlyLiveInboundAndSupplierRecords(t *testing.T) {
 		Items: []CreateReplenishmentPurchaseOrderItemInput{{ProductSKUID: sku, SupplierSKUID: &fx.SupplierSKU.ID, Quantity: before.SuggestedQuantity, SuggestionHash: before.SuggestionHash}},
 	})
 	require.ErrorIs(t, err, ErrReplenishmentStale)
+}
+
+func TestStockHealthSeparatesCurrencyAndMissingQuotes(t *testing.T) {
+	row := func(risk string, price int64, currency string) ReplenishmentSuggestion {
+		return ReplenishmentSuggestion{Analysis: &StockAnalysis{Risk: risk}, AvailableStock: 3, SupplierOptions: []ReplenishmentSupplierOption{{Currency: currency, UnitCostMinor: price}}}
+	}
+	missing := row("slow_moving", 1, "CNY")
+	missing.SupplierOptions = nil
+	multiple := row("high_cover", 25, "CNY")
+	multiple.SupplierOptions = append(multiple.SupplierOptions, multiple.SupplierOptions[0])
+	got := stockHealth([]ReplenishmentSuggestion{row("slow_moving", 20, "CNY"), row("high_cover", 0, "USD"), missing, multiple, row("short_history", 20, "USD"), row("no_outbound", 20, "CNY")})
+	require.Equal(t, 6, got.Total)
+	require.Equal(t, int64(12), got.ExcessUnits)
+	require.Equal(t, 2, got.Unpriced)
+	require.Equal(t, map[string]string{"CNY": "60", "USD": "0"}, got.QuoteMinor)
 }

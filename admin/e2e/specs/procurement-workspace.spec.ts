@@ -202,6 +202,16 @@ test.describe('@smoke procurement workspace', () => {
     }
   });
 
+  test('distinguishes a warehouse with incomplete history from verified zero slow stock', async ({ admin, page }) => {
+    await admin.goto(`/procurement/replenishment-suggestions?warehouseId=${E2E_WAREHOUSE_ID}&analysisDays=90`);
+    await page.getByRole('button', { name: '库存健康', exact: true }).click();
+    await expect(page.getByText('库存健康 · 1 个规格')).toBeVisible();
+    await expect(page.getByText('滞销及高覆盖库存 0 件')).toHaveCount(0);
+    await page.getByRole('button', { name: /历史不足.*1/ }).click();
+    await expect(page).toHaveURL(/risk=short_history/);
+    await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
+
   test('requires a target warehouse and keeps replenishment suggestions read-only before confirmation', async ({ admin, page }) => {
     await admin.goto('/procurement/replenishment-suggestions');
     await expect(page.getByText('必须选择目标仓库后才会加载建议。')).toBeVisible();

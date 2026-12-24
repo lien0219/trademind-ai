@@ -6,6 +6,8 @@ All notable changes to TradeMind are documented here.
 
 ### Operating profit analysis
 
+- Added currency-specific daily dashboards, exception review, explicit line-level fee simulations, product rankings and local nearest-neighbor diagnostics. Warehouse health groups inventory risks and separates unpriced units from current supplier estimates. Larger report summaries use consistent batched reads.
+
 - Added a read-only, store-scoped profit analysis view with currency-separated store, platform, product and SKU totals. Users can trace fee sources, filter loss-making products and adjust the low gross margin threshold. Missing costs and ambiguous attribution remain pending.
 
 ### Inventory turnover and replenishment

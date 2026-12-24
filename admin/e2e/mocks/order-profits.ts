@@ -92,7 +92,7 @@ export const e2eOrderProfitDetail = {
   ],
 };
 
-export function orderProfitResponse(path: string) {
+export function orderProfitResponse(path: string, query?: URLSearchParams) {
   if (path === '/api/v1/finance/profit-analysis') {
     const verified = {
       orderId: E2E_ORDER_PROFIT_ORDER_ID, orderNo: e2eOrderProfit.orderNo, currency: 'CNY',
@@ -105,17 +105,40 @@ export function orderProfitResponse(path: string) {
     const pending = {
       orderId: 'e2e-profit-pending', orderNo: 'SO-PENDING', currency: 'CNY',
       verifiedRevenueMinor: null, verifiedProfitMinor: null, marginBps: null, grossMarginBps: null,
-      pendingReason: 'historical_cost_snapshot_missing',
+      pendingReason: 'historical_cost_snapshot_missing', gaps: ['productCost'],
     };
     const summary = {
       currency: 'CNY', verifiedCount: 2, pendingCount: 1, verifiedRevenueMinor: 20000,
       verifiedProfitMinor: 820, marginBps: 410, orderIds: [verified.orderId, loss.orderId, pending.orderId],
-      unattributedOrderIds: [],
+      verifiedUnits: 4, unattributedOrderIds: [],
     };
     const single = (order: typeof verified | typeof pending, key: string, label: string) => ({
-      ...order, key, label, verifiedCount: order.verifiedProfitMinor === null ? 0 : 1,
+      ...order, key, label, verifiedUnits: order.verifiedProfitMinor == null ? 0 : 2, verifiedCount: order.verifiedProfitMinor === null ? 0 : 1,
       pendingCount: order.verifiedProfitMinor === null ? 1 : 0, orderIds: [order.orderId], unattributedOrderIds: [],
     });
+    if (query?.get('mode') === 'overview') {
+      const period = { verifiedRevenueMinor: 20000, verifiedProfitMinor: 820, marginBps: 410, grossMarginBps: 3052,
+        verifiedCount: 2, pendingCount: 1, fees: { productCost: 13200, freight: 2000, refund: 1000, platformFee: 2000, advertisingFee: 600, warehouseFee: 380 } };
+      return ok({ mode: 'overview', orders: [], groups: { shop: [], platform: [], product: [], sku: [] },
+        calculatedAt: e2eOrderProfit.calculatedAt, formulaVersion: E2E_ORDER_PROFIT_FORMULA_VERSION,
+        overview: [{ ...period, currency: 'CNY', knownPendingRevenueMinor: 10000, unknownRevenueCount: 0, gapCounts: { productCost: 1 },
+          completeBps: 6666, days: [{ ...period, date: '2026-09-05' }] }],
+      });
+    }
+    if (query?.get('allocation') === 'sales_units_v1') {
+      const allocation = ['BLUE', 'GREEN'].map((skuCode) => ({ skuCode, orderItemId: `item-${skuCode}`, productId: 'headphones',
+        productSkuId: `id-${skuCode}`, quantity: 1, revenueMinor: 5000, profitMinor: 1505,
+        fees: { productCost: 2000, freight: 500, refund: 250, platformFee: 500, advertisingFee: 150, warehouseFee: 95 } }));
+      return ok({ allocationVersion: 'sales_units_v1', calculatedAt: e2eOrderProfit.calculatedAt, formulaVersion: E2E_ORDER_PROFIT_FORMULA_VERSION,
+        orders: [{ ...verified, gaps: ['attribution'], allocation }, loss, pending],
+        groups: { shop: [{ ...summary, key: e2eOrderProfit.shopId, label: e2eOrderProfit.shopName }],
+          platform: [{ ...summary, key: e2eOrderProfit.platform, label: e2eOrderProfit.platform }],
+          product: [single(verified, 'headphones', 'E2E 蓝牙耳机'), single(loss, 'e2e-loss', 'E2E 亏损耳机'), single(pending, 'e2e-gap', 'E2E 待核算耳机')],
+          sku: [...allocation.map((line) => ({ ...single(pending, line.productSkuId, line.skuCode), orderIds: [verified.orderId],
+            unattributedOrderIds: [verified.orderId], allocatedCount: 1, allocatedProfitMinor: line.profitMinor })),
+            single(loss, 'e2e-red', 'RED-01'), single(pending, 'e2e-gap-sku', 'BLACK-01')] },
+      });
+    }
     return ok({
       orders: [verified, loss, pending], calculatedAt: e2eOrderProfit.calculatedAt,
       formulaVersion: E2E_ORDER_PROFIT_FORMULA_VERSION,

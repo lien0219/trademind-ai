@@ -36,6 +36,7 @@ var (
 )
 
 type ReplenishmentQuery struct {
+	Health        bool
 	AnalysisDays  int
 	Risk          string
 	WarehouseID   uuid.UUID
@@ -92,6 +93,7 @@ type ReplenishmentSupplierOption struct {
 }
 
 type ReplenishmentResult struct {
+	Health        *StockHealth              `json:"health,omitempty"`
 	AnalysisAsOf  *time.Time                `json:"analysisAsOf,omitempty"`
 	WarehouseID   uuid.UUID                 `json:"warehouseId"`
 	WarehouseCode string                    `json:"warehouseCode"`
@@ -217,12 +219,22 @@ func (s *Service) listSuggestions(ctx context.Context, tenantID int64, q Repleni
 		base = base.Where("p.title LIKE ? OR sk.sku_code LIKE ? OR sk.sku_name LIKE ?", like, like, like)
 	}
 	base = base.Order("p.title ASC, sk.sku_code ASC, sk.id ASC")
+	if q.Health {
+		base = base.Limit(maxReplenishmentRows + 1)
+	}
 	var rows []replenishmentSKU
 	if err := base.Find(&rows).Error; err != nil {
 		return nil, fmt.Errorf("list replenishment SKUs: %w", err)
 	}
+	if q.Health && len(rows) > maxReplenishmentRows {
+		return nil, ErrReplenishmentTooManyRows
+	}
+	var health *StockHealth
+	if q.Health {
+		health = stockHealth(nil)
+	}
 	if len(rows) == 0 {
-		return &ReplenishmentResult{AnalysisAsOf: asOf, WarehouseID: wh.ID, WarehouseCode: wh.Code, WarehouseName: wh.Name, List: []ReplenishmentSuggestion{}, Page: q.Page, PageSize: q.PageSize, TotalPages: 0}, nil
+		return &ReplenishmentResult{Health: health, AnalysisAsOf: asOf, WarehouseID: wh.ID, WarehouseCode: wh.Code, WarehouseName: wh.Name, List: []ReplenishmentSuggestion{}, Page: q.Page, PageSize: q.PageSize, TotalPages: 0}, nil
 	}
 	skuIDs := make([]uuid.UUID, 0, len(rows))
 	for _, row := range rows {
@@ -290,10 +302,15 @@ func (s *Service) listSuggestions(ctx context.Context, tenantID int64, q Repleni
 	}
 	// Only the displayed page needs history by default. A risk predicate must
 	// be evaluated before COUNT, pagination and CSV truncation checks.
-	if q.Risk != "" {
+	if q.Risk != "" || q.Health {
 		if err := s.analyzeSuggestions(ctx, tenantID, q, all, *asOf); err != nil {
 			return nil, err
 		}
+		if q.Health {
+			health = stockHealth(all)
+		}
+	}
+	if q.Risk != "" {
 		matches := all[:0]
 		for _, item := range all {
 			if item.Analysis.Risk == q.Risk {
@@ -312,12 +329,12 @@ func (s *Service) listSuggestions(ctx context.Context, tenantID int64, q Repleni
 	}
 	end := min(total, offset+q.PageSize)
 	list := all[offset:end]
-	if q.Risk == "" && asOf != nil {
+	if !q.Health && q.Risk == "" && asOf != nil {
 		if err := s.analyzeSuggestions(ctx, tenantID, q, list, *asOf); err != nil {
 			return nil, err
 		}
 	}
-	return &ReplenishmentResult{AnalysisAsOf: asOf, WarehouseID: wh.ID, WarehouseCode: wh.Code, WarehouseName: wh.Name, List: list, Page: q.Page, PageSize: q.PageSize, Total: total, TotalPages: replenishmentPagesOf(total, q.PageSize)}, nil
+	return &ReplenishmentResult{Health: health, AnalysisAsOf: asOf, WarehouseID: wh.ID, WarehouseCode: wh.Code, WarehouseName: wh.Name, List: list, Page: q.Page, PageSize: q.PageSize, Total: total, TotalPages: replenishmentPagesOf(total, q.PageSize)}, nil
 }
 
 func (s *Service) pendingTransferQuantities(ctx context.Context, tenantID int64, warehouseID uuid.UUID, skuIDs []uuid.UUID) (map[uuid.UUID]int, error) {

@@ -66,9 +66,13 @@ func TestProfitabilityHTTPAppliesStoreScopeAndRestrictsExport(t *testing.T) {
 	}
 
 	for path, want := range map[string]int{
-		"/finance/profit-analysis":               http.StatusOK,
-		"/finance/profit-analysis?currency=bad1": http.StatusBadRequest,
-		"/finance/profit-analysis?format=csv":    http.StatusBadRequest,
+		"/finance/profit-analysis":                                         http.StatusOK,
+		"/finance/profit-analysis?currency=bad1":                           http.StatusBadRequest,
+		"/finance/profit-analysis?mode=big":                                http.StatusBadRequest,
+		"/finance/profit-analysis?allocation=manual":                       http.StatusBadRequest,
+		"/finance/profit-analysis?mode=overview&allocation=sales_units_v1": http.StatusBadRequest,
+		"/finance/profit-analysis?mode=overview":                           http.StatusOK,
+		"/finance/profit-analysis?format=csv":                              http.StatusBadRequest,
 	} {
 		repo.lastScope = Scope{}
 		rec := httptest.NewRecorder()

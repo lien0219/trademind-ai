@@ -153,7 +153,7 @@ export async function routeAdminApi(page: Page) {
       warehouseAllocationResponse(path) ??
       fulfillmentWaveResponse(path) ??
       fulfillmentReconciliationResponse(path) ??
-      orderProfitResponse(path) ??
+      orderProfitResponse(path, url.searchParams) ??
       fxReportResponse(path) ??
       settlementResponse(path) ??
       warehouseFeeResponse(path) ??

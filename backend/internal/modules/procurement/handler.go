@@ -125,7 +125,12 @@ func (h *Handler) ListReplenishmentSuggestions(c *gin.Context) {
 		return
 	}
 	format := strings.ToLower(strings.TrimSpace(c.Query("format")))
+	if v, ok := c.GetQuery("health"); ok && v != "1" {
+		response.Fail(c, 400, response.CodeBadRequest, errInvalidAnalysis.Error())
+		return
+	}
 	result, err := h.Svc.ListReplenishmentSuggestions(c.Request.Context(), tenantID, ReplenishmentQuery{
+		Health:       c.Query("health") == "1",
 		AnalysisDays: days,
 		Risk:         c.Query("risk"),
 		WarehouseID:  warehouseID,

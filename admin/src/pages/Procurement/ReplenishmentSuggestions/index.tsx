@@ -19,6 +19,7 @@ import {
   queryReplenishmentSuggestions,
   type AnalysisDays,
   type StockRisk,
+  type StockHealth,
   type ReplenishmentSuggestion,
   type Warehouse,
 } from '@/services/procurement';
@@ -26,6 +27,7 @@ import { PERMISSIONS } from '@/utils/permission';
 import { idempotentCommandKey, type IdempotentCommandKey } from '@/utils/idempotentCommandKey';
 import { createTenantReadGuard } from '@/utils/tenantAsync';
 import { captureTenantContext, isTenantContextCurrent, isTenantSwitching, type TenantContextSnapshot } from '@/utils/tenantContext';
+import HealthSummary from './HealthSummary';
 import StockAnalysisDrawer, { riskLabels, stockDays, stockRiskLabel } from './StockAnalysisDrawer';
 import CreateDraftModal from './CreateDraftModal';
 import { formatMinorAmount } from '../helpers';
@@ -77,7 +79,10 @@ export default function ReplenishmentSuggestionsPage() {
   const invalidAnalysis = canAnalyze && (
     (!!query.analysisDays && !['7', '30', '90', 'off'].includes(query.analysisDays)) || (!!query.risk && !risk)
   );
-  const scope = JSON.stringify([warehouseId, keyword, status, analysisDays, risk, invalidAnalysis]);
+  const [showHealth, setShowHealth] = useState(false);
+  const [health, setHealth] = useState<{ scope: string; data: StockHealth }>();
+  const healthEnabled = showHealth && !!analysisDays;
+  const scope = JSON.stringify([healthEnabled, warehouseId, keyword, status, analysisDays, risk, invalidAnalysis]);
   const [listError, setListError] = useState('');
   const [selectedRows, setSelectedRows] = useState<ReplenishmentSuggestion[]>([]);
   const [draftModalOpen, setDraftModalOpen] = useState(false);
@@ -337,7 +342,16 @@ export default function ReplenishmentSuggestionsPage() {
             />
           </div>
         )}
+        {analysisDays && warehouseId && !invalidAnalysis && (
+          <Button aria-pressed={healthEnabled} type={healthEnabled ? 'primary' : 'default'}
+            onClick={() => { invalidateSelection(); setShowHealth(!showHealth); }}>{tr('库存健康')}</Button>
+        )}
       </div>
+      {healthEnabled && health?.scope === scope && !listError && (
+        <HealthSummary data={health.data} selected={risk} onFilter={(next) => {
+          invalidateSelection(); setQuery({ risk: next === risk ? undefined : next });
+        }} />
+      )}
       {invalidAnalysis && (
         <ErrorAlert
           title={tr('分析周期或库存风险无效，请重置筛选。')}
@@ -370,12 +384,17 @@ export default function ReplenishmentSuggestionsPage() {
           invalidateSelection();
           if (!warehouseId || !canRead || invalidAnalysis) return { data: [], total: 0, success: true };
           try {
-            const result = await queryReplenishmentSuggestions({ warehouseId, keyword, status, analysisDays, risk, page: params.current, pageSize: params.pageSize });
+            setHealth(undefined);
+            const result = await queryReplenishmentSuggestions({ health: healthEnabled, warehouseId, keyword, status, analysisDays, risk, page: params.current, pageSize: params.pageSize });
             if (!isCurrent()) return { data: [], total: 0, success: false };
             if (result?.warehouseId !== warehouseId || !Array.isArray(result.list) || result.list.some((row) =>
               row.warehouseId !== warehouseId || (row.analysis && (row.analysis.days !== analysisDays
                 || !Object.prototype.hasOwnProperty.call(riskLabels, row.analysis.risk))) || (risk && row.analysis?.risk !== risk))) {
               throw new Error(tr('补货建议暂不可用'));
+            }
+            if (healthEnabled) {
+              if (!result.health) throw new Error(tr('补货建议暂不可用'));
+              setHealth({ scope, data: result.health });
             }
             setAnalysisAsOf(result.analysisAsOf);
             setListError('');

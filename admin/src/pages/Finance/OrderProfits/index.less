@@ -58,3 +58,61 @@
     overflow-wrap: anywhere;
   }
 }
+
+.tm-order-profit-page {
+  .tm-profit-overview {
+    min-width: 0;
+    max-width: 100%;
+    font-variant-numeric: tabular-nums;
+
+    .tm-metric-card__value {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-size: clamp(18px, 1.5vw, 25px);
+    }
+  }
+
+  .tm-profit-gap-counts {
+    margin-bottom: 16px;
+  }
+
+  .tm-profit-costs {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+    gap: 16px;
+    margin: 20px 0;
+    overflow-wrap: anywhere;
+
+    > div {
+      display: grid;
+      gap: 4px;
+    }
+  }
+
+  .tm-profit-bar {
+    position: relative;
+    isolation: isolate;
+
+    > span {
+      position: absolute;
+      inset: 0 0 0 auto;
+      z-index: -1;
+      border-radius: 4px;
+      background: var(--ant-color-success-bg);
+    }
+
+    > .loss { background: var(--ant-color-error-bg); }
+  }
+}
+
+@media (max-width: 767px) {
+  .tm-profit-analysis-controls .tm-order-profit-toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    > .ant-space-item:first-child,
+    > .ant-space-item:has(.tm-order-profit-filter--range) {
+      grid-column: 1 / -1;
+    }
+  }
+}

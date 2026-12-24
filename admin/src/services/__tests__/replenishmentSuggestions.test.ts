@@ -47,6 +47,10 @@ describe('replenishment suggestions API service', () => {
     expect(requestMock).toHaveBeenLastCalledWith('/api/v1/procurement/replenishment-suggestions', {
       method: 'GET', params: expect.objectContaining(params),
     });
+    await queryReplenishmentSuggestions({ ...params, health: true });
+    expect(requestMock).toHaveBeenLastCalledWith('/api/v1/procurement/replenishment-suggestions', {
+      method: 'GET', params: expect.objectContaining({ ...params, health: 1 }),
+    });
     expect(result.list[0].analysis?.outbound).toBe(0);
     expect(result.list[1].analysis?.outbound).toBeUndefined();
     await queryReplenishmentSuggestions({ ...params, risk: 'short_history' });

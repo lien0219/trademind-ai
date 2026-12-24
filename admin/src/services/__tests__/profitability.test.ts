@@ -22,6 +22,16 @@ describe('order profitability API service', () => {
     });
   });
 
+  it('requests a named projection only on the selected report scope', async () => {
+    requestMock.mockResolvedValue({ code: 0, message: 'ok', data: { orders: [], groups: {} } });
+    for (const params of [{ mode: 'overview' }, { allocation: 'sales_units_v1' }] as const) {
+      await queryProfitAnalysis({ ...params, shopId: 's1', page: 3 });
+      expect(requestMock).toHaveBeenLastCalledWith('/api/v1/finance/profit-analysis', {
+        method: 'GET', params: { ...params, shopId: 's1' },
+      });
+    }
+  });
+
   it('keeps missing amounts, incomplete groups and threshold equality out of exception lists', () => {
     const money = { currency: 'CNY', verifiedRevenueMinor: 100, verifiedProfitMinor: -5, marginBps: -500 };
     const group = { ...money, key: 'p', label: 'Product', verifiedCount: 1, pendingCount: 0, orderIds: ['o'], unattributedOrderIds: [] };

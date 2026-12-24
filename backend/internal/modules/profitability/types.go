@@ -33,6 +33,10 @@ type Scope struct {
 }
 
 type ListQuery struct {
+	AnalysisMode string
+	Allocation   string
+	after        *OrderFact // keyset cursor private to a repeatable-read analysis
+
 	Page        int
 	PageSize    int
 	OrderNo     string
@@ -201,6 +205,7 @@ type OrderProfit struct {
 }
 
 type ProductCostLine struct {
+	totalPriceText   string     // exact order line decimal; never serialize raw evidence
 	ProductID        *uuid.UUID `json:"productId,omitempty"`
 	OrderItemID      uuid.UUID  `json:"orderItemId"`
 	ProductSKUID     *uuid.UUID `json:"productSkuId,omitempty"`

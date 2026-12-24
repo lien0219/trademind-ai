@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"errors"
 	"math"
+	"math/big"
 	"strconv"
 	"strings"
 	"time"
@@ -35,6 +36,49 @@ type StockAnalysis struct {
 	ReferenceQuantity     *int64   `json:"referenceQuantity,omitempty"`
 }
 
+// Health covers the whole selected warehouse search, before risk and page.
+// The cost reference is a current supplier quote, never a booked valuation.
+type StockHealth struct {
+	Total       int               `json:"total"`
+	Counts      map[string]int    `json:"counts"`
+	ExcessUnits int64             `json:"excessUnits"`
+	Unpriced    int               `json:"unpriced"`
+	QuoteMinor  map[string]string `json:"quoteMinor"`
+}
+
+func stockHealth(rows []ReplenishmentSuggestion) *StockHealth {
+	health := &StockHealth{Total: len(rows), Counts: map[string]int{}, QuoteMinor: map[string]string{}}
+	totals := map[string]*big.Int{}
+	for _, row := range rows {
+		risk := row.Analysis.Risk
+		health.Counts[risk]++
+		if risk != "slow_moving" && risk != "high_cover" {
+			continue
+		}
+		units := int64(row.AvailableStock)
+		health.ExcessUnits += units
+		if len(row.SupplierOptions) != 1 {
+			health.Unpriced++
+			continue
+		}
+		quote := row.SupplierOptions[0]
+		currency := strings.ToUpper(strings.TrimSpace(quote.Currency))
+		if quote.UnitCostMinor < 0 || len(currency) != 3 || strings.Trim(currency, "ABCDEFGHIJKLMNOPQRSTUVWXYZ") != "" {
+			health.Unpriced++
+			continue
+		}
+		if totals[currency] == nil {
+			totals[currency] = new(big.Int)
+		}
+		value := new(big.Int).Mul(big.NewInt(quote.UnitCostMinor), big.NewInt(units))
+		totals[currency].Add(totals[currency], value)
+	}
+	for currency, total := range totals {
+		health.QuoteMinor[currency] = total.String()
+	}
+	return health
+}
+
 func validAnalysisFilter(days int, risk string) bool {
 	if days == 0 {
 		return risk == ""
@@ -54,11 +98,16 @@ func validAnalysisFilter(days int, risk string) bool {
 
 func (s *Service) ListReplenishmentSuggestions(ctx context.Context, tenantID int64, q ReplenishmentQuery) (*ReplenishmentResult, error) {
 	q.Risk = strings.TrimSpace(q.Risk)
-	if !validAnalysisFilter(q.AnalysisDays, q.Risk) {
+	if (q.Health && (q.AnalysisDays == 0 || q.Export)) || !validAnalysisFilter(q.AnalysisDays, q.Risk) {
 		return nil, errInvalidAnalysis
 	}
 	if q.AnalysisDays == 0 || s == nil || s.DB == nil {
 		return s.listSuggestions(ctx, tenantID, q)
+	}
+	if q.Health {
+		var cancel context.CancelFunc
+		ctx, cancel = context.WithTimeout(ctx, 15*time.Second)
+		defer cancel()
 	}
 	var result *ReplenishmentResult
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {

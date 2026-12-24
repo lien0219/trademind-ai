@@ -188,6 +188,7 @@ export function procurementResponse(path: string, query?: URLSearchParams) {
       projectedCoverageDays: 1.5, leadTimeDays: 7, leadDemand: 14, leadGap: 15, referenceQuantity: 16,
     } : undefined;
     return ok({
+      health: query?.get('health') === '1' && analysis ? { total: 1, counts: { [analysis.risk]: 1 }, excessUnits: 0, quoteMinor: {}, unpriced: 0 } : undefined,
       analysisAsOf: days ? '2026-12-24T00:00:00Z' : undefined,
       warehouseId: E2E_WAREHOUSE_ID,
       warehouseCode: e2eWarehouse.code,

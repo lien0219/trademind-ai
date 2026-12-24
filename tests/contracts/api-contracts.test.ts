@@ -266,12 +266,14 @@ describe("TradeMind API contract registry", () => {
       "status",
       "analysisDays",
       "risk",
+      "health",
       "page",
       "pageSize",
       "format",
     ]);
     const analysis = endpoint("GET /api/v1/procurement/replenishment-suggestions")?.analysis;
     expect(analysis?.days).toEqual([7, 30, 90]);
+    expect(analysis?.healthLimit).toBe(5000);
     expect(analysis?.additionalPermission).toBe("inventory.view");
     expect(analysis?.risk).toEqual(expect.arrayContaining(["ledger_gap", "short_history", "no_outbound", "slow_moving", "lead_shortfall"]));
     expect(analysis?.requiredFields).toEqual(["analysisAsOf", "list[].analysis.days", "list[].analysis.risk"]);
@@ -900,6 +902,8 @@ describe("TradeMind API contract registry", () => {
     expect(endpoint("GET /api/v1/finance/profit-analysis")).toMatchObject({
       auth: true, requiredPermission: "order_profit.view", readonly: true, externalWrite: false,
       dimensions: ["shop", "platform", "product", "sku"], maxRows: 5000,
+      query: ["orderNo", "platform", "shopId", "warehouseId", "currency", "status", "start", "end", "mode", "allocation"],
+      overviewMaxRows: 30000, allocationVersion: "sales_units_v1",
       formulaVersion: detail?.formulaVersion,
       nullableMoneyFields: ["verifiedRevenueMinor", "verifiedProfitMinor", "marginBps", "grossMarginBps"],
     });

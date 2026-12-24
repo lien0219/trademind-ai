@@ -101,6 +101,7 @@ func (h *Handler) Analysis(c *gin.Context) {
 		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, ErrInvalidQuery.Error())
 		return
 	}
+	query.AnalysisMode, query.Allocation = c.Query("mode"), c.Query("allocation")
 	result, err := h.Svc.Analysis(c.Request.Context(), tenantID, scopeForPrincipal(principal), query)
 	switch {
 	case errors.Is(err, ErrInvalidQuery):

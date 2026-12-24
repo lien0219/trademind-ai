@@ -2,6 +2,7 @@ package profitability
 
 import (
 	"context"
+	"database/sql"
 	"errors"
 	"math/big"
 	"sort"
@@ -9,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"gorm.io/gorm"
 )
 
 var errAnalysisLimit = errors.New("经营利润分析超出安全范围，请缩小筛选范围")
@@ -22,18 +24,25 @@ type VerifiedAmounts struct {
 }
 
 type AnalysisOrder struct {
-	OrderID  uuid.UUID `json:"orderId"`
-	OrderNo  string    `json:"orderNo"`
-	Currency string    `json:"currency"`
+	Gaps            []string          `json:"gaps"`
+	Fees            *ExpenseBreakdown `json:"fees,omitempty"`
+	Allocation      []LineAllocation  `json:"allocation,omitempty"`
+	AllocationIssue string            `json:"allocationIssue,omitempty"`
+	OrderID         uuid.UUID         `json:"orderId"`
+	OrderNo         string            `json:"orderNo"`
+	Currency        string            `json:"currency"`
 	VerifiedAmounts
 	GrossMargin   *int64 `json:"grossMarginBps"`
 	PendingReason string `json:"pendingReason,omitempty"`
 }
 
 type AnalysisGroup struct {
-	Key      string `json:"key"`
-	Label    string `json:"label"`
-	Currency string `json:"currency"`
+	VerifiedUnits   int64  `json:"verifiedUnits"`
+	AllocatedCount  int    `json:"allocatedCount"`
+	AllocatedProfit *int64 `json:"allocatedProfitMinor"`
+	Key             string `json:"key"`
+	Label           string `json:"label"`
+	Currency        string `json:"currency"`
 	VerifiedAmounts
 	VerifiedCount int         `json:"verifiedCount"`
 	PendingCount  int         `json:"pendingCount"`
@@ -42,10 +51,13 @@ type AnalysisGroup struct {
 }
 
 type AnalysisResult struct {
-	Orders         []AnalysisOrder             `json:"orders"`
-	Groups         map[string][]*AnalysisGroup `json:"groups"`
-	CalculatedAt   time.Time                   `json:"calculatedAt"`
-	FormulaVersion string                      `json:"formulaVersion"`
+	Overview          []*CurrencyOverview         `json:"overview"`
+	Mode              string                      `json:"mode,omitempty"`
+	AllocationVersion string                      `json:"allocationVersion,omitempty"`
+	Orders            []AnalysisOrder             `json:"orders"`
+	Groups            map[string][]*AnalysisGroup `json:"groups"`
+	CalculatedAt      time.Time                   `json:"calculatedAt"`
+	FormulaVersion    string                      `json:"formulaVersion"`
 }
 
 func (s *Service) Analysis(ctx context.Context, tenantID int64, scope Scope, q ListQuery) (*AnalysisResult, error) {
@@ -56,19 +68,88 @@ func (s *Service) Analysis(ctx context.Context, tenantID int64, scope Scope, q L
 	if err != nil {
 		return nil, err
 	}
+	if (q.AnalysisMode != "" && q.AnalysisMode != "overview") || (q.Allocation != "" && (q.Allocation != allocationVersion || q.AnalysisMode != "")) {
+		return nil, ErrInvalidQuery
+	}
 	at := s.now()
-	orders, total, err := s.repository().ListOrders(ctx, tenantID, scope, q, 0, maxExportRows+1)
+	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if s.AnalysisReader == nil || s.Repo != nil {
+		return s.readAnalysis(ctx, tenantID, scope, q, at)
+	}
+	var report *AnalysisResult
+	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		var loadErr error
+		report, loadErr = s.AnalysisReader(tx).readAnalysis(ctx, tenantID, scope, q, at)
+		return loadErr
+	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead, ReadOnly: true})
 	if err != nil {
 		return nil, err
 	}
-	if total > maxExportRows || len(orders) > maxExportRows {
-		return nil, ErrTooManyRows
+	return report, nil
+}
+
+const (
+	analysisBatch          = 500
+	maxOverviewRows        = 30000
+	maxAllocationLines     = 25000
+	maxAnalysisMemberships = 100000
+)
+
+func (s *Service) readAnalysis(ctx context.Context, tenantID int64, scope Scope, q ListQuery, at time.Time) (*AnalysisResult, error) {
+	a := newAnalysis(at, q)
+	repo := s.repository()
+	total := 0
+	for offset := 0; ; {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		orders, count, err := repo.ListOrders(ctx, tenantID, scope, q, offset, analysisBatch)
+		if err != nil {
+			return nil, err
+		}
+		if offset == 0 {
+			if q.AnalysisMode == "" && count > maxExportRows {
+				return nil, ErrTooManyRows
+			}
+			if count > maxOverviewRows {
+				return nil, errAnalysisLimit
+			}
+			total = int(count)
+		}
+		if offset+len(orders) > total || (len(orders) == 0 && offset < total) {
+			return nil, errAnalysisLimit
+		}
+		profits, lines, err := s.calculate(ctx, tenantID, orders, at)
+		if err != nil {
+			return nil, err
+		}
+		var refunds map[uuid.UUID][]itemRefund
+		if q.Allocation != "" {
+			refunds, err = readItemRefunds(ctx, repo, tenantID, profits)
+			if err != nil {
+				return nil, err
+			}
+		}
+		for i, row := range profits {
+			if q.Status != "" && row.Status != q.Status {
+				continue
+			}
+			day := orders[i].CreatedAt
+			if row.OrderedAt != nil {
+				day = *row.OrderedAt
+			}
+			if err := a.add(row, lines[row.OrderID], refunds[row.OrderID], day); err != nil {
+				return nil, err
+			}
+		}
+		offset += len(orders)
+		if offset == total {
+			break
+		}
+		q.after = &orders[len(orders)-1]
 	}
-	profits, lines, err := s.calculate(ctx, tenantID, orders, at)
-	if err != nil {
-		return nil, err
-	}
-	return aggregateAnalysis(profits, lines, q.Status, at)
+	return a.finish(), nil
 }
 
 // Keep the full V6 evidence gate, then exclude any usable but provisional
@@ -81,7 +162,7 @@ func analysisPendingReason(row OrderProfit) string {
 		}
 		return "incomplete"
 	}
-	if row.OrderStatus == "cancelled" || (row.PaymentStatus != "paid" && row.PaymentStatus != "refunded" && row.PaymentStatus != "partially_refunded") {
+	if invalidPayment(row) {
 		return "payment"
 	}
 	if c.ProductCost.Source != "fulfillment_cost_snapshot" || (row.FulfillmentStatus != "fulfilled" && row.FulfillmentStatus != "returned") {
@@ -95,8 +176,7 @@ func analysisPendingReason(row OrderProfit) string {
 			return "incomplete"
 		}
 	}
-	revenue, refund := *c.Revenue.AmountMinor, *c.Refund.AmountMinor
-	if refund > revenue || ((row.PaymentStatus == "refunded" || row.OrderStatus == "refunded") && refund != revenue) || (row.PaymentStatus == "partially_refunded" && (refund <= 0 || refund >= revenue)) {
+	if refundConflict(row) {
 		return "refund_ledger"
 	}
 	return ""
@@ -117,11 +197,12 @@ func analysisRatio(numerator, denominator int64) *int64 {
 }
 
 func analyzeOrder(row OrderProfit) AnalysisOrder {
-	order := AnalysisOrder{OrderID: row.OrderID, OrderNo: row.OrderNo, Currency: row.Currency, PendingReason: analysisPendingReason(row)}
+	order := AnalysisOrder{Gaps: analysisGaps(row), OrderID: row.OrderID, OrderNo: row.OrderNo, Currency: row.Currency, PendingReason: analysisPendingReason(row)}
 	if order.PendingReason != "" {
 		return order
 	}
 	c := row.Components
+	order.Fees = expenses(c)
 	order.VerifiedAmounts = VerifiedAmounts{Revenue: c.Revenue.AmountMinor, Profit: row.EstimatedProfitMinor, Margin: row.EstimatedMarginBps}
 	net := *c.Revenue.AmountMinor - *c.Refund.AmountMinor
 	order.GrossMargin = analysisRatio(net-*c.ProductCost.AmountMinor, net)
@@ -178,34 +259,102 @@ func (g *AnalysisGroup) add(order AnalysisOrder, attributable bool) error {
 	return nil
 }
 
-func aggregateAnalysis(rows []OrderProfit, lines map[uuid.UUID][]ProductCostLine, status string, at time.Time) (*AnalysisResult, error) {
-	result := &AnalysisResult{Orders: []AnalysisOrder{}, Groups: map[string][]*AnalysisGroup{"shop": {}, "platform": {}, "product": {}, "sku": {}}, CalculatedAt: at, FormulaVersion: FormulaVersion}
-	type bucket struct{ dimension, currency, key string }
-	groups := make(map[bucket]*AnalysisGroup)
-	for _, row := range rows {
-		if status != "" && row.Status != status {
-			continue
+type bucket struct{ dimension, currency, key string }
+type analysisBuilder struct {
+	result          *AnalysisResult
+	groups          map[bucket]*AnalysisGroup
+	currencies      map[string]*CurrencyOverview
+	memberships     int
+	allocationLines int
+}
+
+func newAnalysis(at time.Time, q ListQuery) *analysisBuilder {
+	result := &AnalysisResult{
+		Orders: []AnalysisOrder{}, Groups: map[string][]*AnalysisGroup{"shop": {}, "platform": {}, "product": {}, "sku": {}},
+		CalculatedAt: at, FormulaVersion: FormulaVersion, Overview: []*CurrencyOverview{},
+		Mode: q.AnalysisMode, AllocationVersion: q.Allocation,
+	}
+	return &analysisBuilder{result: result, groups: make(map[bucket]*AnalysisGroup), currencies: make(map[string]*CurrencyOverview)}
+}
+
+func (a *analysisBuilder) add(row OrderProfit, lines []ProductCostLine, refunds []itemRefund, day time.Time) error {
+	order := analyzeOrder(row)
+	members := orderDimensions(row, lines)
+	mixed := len(members["product"]) > 1 || len(members["sku"]) > 1
+	for _, dim := range []string{"product", "sku"} {
+		_, missing := members[dim][""]
+		if missing || len(members[dim]) > 1 {
+			order.Gaps = append(order.Gaps, "attribution")
+			break
 		}
-		order := analyzeOrder(row)
-		result.Orders = append(result.Orders, order)
-		for dim, members := range orderDimensions(row, lines[row.OrderID]) {
-			for key, label := range members {
-				id := bucket{dim, row.Currency, key}
-				group := groups[id]
-				if group == nil {
-					if key == "" {
-						label = ""
-					}
-					group = &AnalysisGroup{Key: key, Label: label, Currency: row.Currency, Unattributed: []uuid.UUID{}}
-					groups[id] = group
-					result.Groups[dim] = append(result.Groups[dim], group)
+	}
+	if err := a.recordOverview(row, order, day); err != nil {
+		return err
+	}
+	if a.result.Mode == "overview" {
+		return nil
+	}
+	if a.result.AllocationVersion != "" && mixed && order.Profit != nil {
+		a.allocationLines += len(lines)
+		if a.allocationLines > maxAllocationLines {
+			return errAnalysisLimit
+		}
+		order.Allocation, order.AllocationIssue = allocateOrder(order, lines, refunds)
+	}
+	a.result.Orders = append(a.result.Orders, order)
+	var units int64
+	if order.Profit != nil {
+		for _, line := range lines {
+			if line.Quantity < 0 || int64(line.Quantity) > maxJSONSafeInteger-units {
+				return errAnalysisLimit
+			}
+			units += int64(line.Quantity)
+		}
+	}
+	allocated := groupAllocations(order.Allocation)
+	for dim, keys := range members {
+		for key, label := range keys {
+			a.memberships++
+			if a.memberships > maxAnalysisMemberships {
+				return errAnalysisLimit
+			}
+			id := bucket{dim, row.Currency, key}
+			group := a.groups[id]
+			if group == nil {
+				if key == "" {
+					label = ""
 				}
-				if err := group.add(order, key != "" && len(members) == 1); err != nil {
-					return nil, err
+				group = &AnalysisGroup{Key: key, Label: label, Currency: row.Currency, Unattributed: []uuid.UUID{}}
+				a.groups[id] = group
+				a.result.Groups[dim] = append(a.result.Groups[dim], group)
+			}
+			direct := key != "" && len(keys) == 1
+			if err := group.add(order, direct); err != nil {
+				return err
+			}
+			if direct && order.Profit != nil {
+				if units > maxJSONSafeInteger-group.VerifiedUnits {
+					return errAnalysisLimit
 				}
+				group.VerifiedUnits += units
+			} else if value, ok := allocated[dim][key]; ok {
+				if !addAmount(&group.AllocatedProfit, value) {
+					return errAnalysisLimit
+				}
+				group.AllocatedCount++
 			}
 		}
 	}
+	return nil
+}
+
+func (a *analysisBuilder) finish() *AnalysisResult {
+	result := a.result
+	for _, summary := range a.currencies {
+		sort.Slice(summary.Days, func(i, j int) bool { return summary.Days[i].Date < summary.Days[j].Date })
+		result.Overview = append(result.Overview, summary)
+	}
+	sort.Slice(result.Overview, func(i, j int) bool { return result.Overview[i].Currency < result.Overview[j].Currency })
 	for _, list := range result.Groups {
 		sort.Slice(list, func(i, j int) bool {
 			a, b := list[i], list[j]
@@ -224,5 +373,5 @@ func aggregateAnalysis(rows []OrderProfit, lines map[uuid.UUID][]ProductCostLine
 			return a.Key < b.Key
 		})
 	}
-	return result, nil
+	return result
 }

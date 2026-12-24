@@ -30,13 +30,14 @@ type OrderFact struct {
 }
 
 type OrderItemFact struct {
-	ProductID    *uuid.UUID `gorm:"column:product_id"`
-	ID           uuid.UUID  `gorm:"column:id"`
-	OrderID      uuid.UUID  `gorm:"column:order_id"`
-	ProductSKUID *uuid.UUID `gorm:"column:product_sku_id"`
-	ProductTitle string     `gorm:"column:product_title"`
-	SKUCode      string     `gorm:"column:sku_code"`
-	Quantity     int        `gorm:"column:quantity"`
+	TotalPriceText string     `gorm:"column:total_price_text"`
+	ProductID      *uuid.UUID `gorm:"column:product_id"`
+	ID             uuid.UUID  `gorm:"column:id"`
+	OrderID        uuid.UUID  `gorm:"column:order_id"`
+	ProductSKUID   *uuid.UUID `gorm:"column:product_sku_id"`
+	ProductTitle   string     `gorm:"column:product_title"`
+	SKUCode        string     `gorm:"column:sku_code"`
+	Quantity       int        `gorm:"column:quantity"`
 }
 
 type SupplierCostFact struct {
@@ -146,11 +147,15 @@ func (r *GormRepository) ListOrders(ctx context.Context, tenantID int64, scope S
 	}
 	base := r.orderQuery(ctx, tenantID, scope, q)
 	var total int64
-	if err := base.Count(&total).Error; err != nil {
+	// Seek only inside the analysis transaction; ordinary list/export still use offset.
+	if q.after != nil {
+		offset = 0
+		base = base.Where("(orders.created_at, orders.id) < (?, ?)", q.after.CreatedAt, q.after.ID)
+	} else if err := base.Count(&total).Error; err != nil {
 		return nil, 0, fmt.Errorf("count order profit candidates: %w", err)
 	}
 	rows := make([]OrderFact, 0)
-	if total == 0 || limit < 1 {
+	if (q.after == nil && total == 0) || limit < 1 {
 		return rows, total, nil
 	}
 	err := base.
@@ -198,7 +203,7 @@ func (r *GormRepository) ListOrderItems(ctx context.Context, tenantID int64, ord
 		return rows, nil
 	}
 	err := r.DB.WithContext(ctx).Table("order_items AS item").
-		Select("item.id, item.order_id, item.product_id, item.product_sku_id, item.product_title, item.sku_code, item.quantity").
+		Select("item.id, item.order_id, item.total_price AS total_price_text, item.product_id, item.product_sku_id, item.product_title, item.sku_code, item.quantity").
 		Joins("JOIN orders ON orders.id = item.order_id AND orders.tenant_id = ? AND orders.deleted_at IS NULL", tenantID).
 		Where("item.order_id IN ?", orderIDs).
 		Order("item.order_id ASC, item.created_at ASC, item.id ASC").Scan(&rows).Error
@@ -280,4 +285,30 @@ func (r *GormRepository) ListRefundFacts(ctx context.Context, tenantID int64, or
 		return nil, fmt.Errorf("list refund facts: %w", err)
 	}
 	return rows, nil
+}
+
+// The execution ledger is validated by V6. In addition, each return's lines
+// must reconcile independently before assigning any refund to an order item.
+type itemRefund struct {
+	OrderID  uuid.UUID
+	ReturnID uuid.UUID
+	ItemID   uuid.UUID
+	SKUID    uuid.UUID `gorm:"column:sku_id"`
+	Amount   int64
+	Total    int64
+}
+
+type itemRefundReader interface {
+	listItemRefunds(context.Context, int64, []uuid.UUID) ([]itemRefund, error)
+}
+
+func (r *GormRepository) listItemRefunds(ctx context.Context, tenantID int64, ids []uuid.UUID) ([]itemRefund, error) {
+	var rows []itemRefund
+	err := r.DB.WithContext(ctx).Table("sales_returns AS sr").
+		Select(`sr.order_id, sr.id AS return_id, ri.order_item_id AS item_id, ri.product_sku_id AS sku_id,
+          ri.refund_amount_minor AS amount, sr.refund_amount_minor AS total`).
+		Joins("JOIN sales_return_items AS ri ON ri.sales_return_id = sr.id AND ri.tenant_id = sr.tenant_id").
+		Where("sr.tenant_id = ? AND sr.order_id IN ? AND sr.deleted_at IS NULL AND sr.status = ? AND sr.refund_amount_minor > 0", tenantID, ids, "completed").
+		Scan(&rows).Error
+	return rows, err
 }

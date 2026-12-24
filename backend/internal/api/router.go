@@ -562,6 +562,16 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 	freightFeeSvc := &freightfee.Service{DB: dep.DB}
 	freightFeeH := &freightfee.Handler{Svc: freightFeeSvc, OpLog: opLogSvc}
 	profitabilitySvc := &profitability.Service{DB: dep.DB, PlatformFees: settlementProfitabilityAdapter{svc: settlementSvc}, AdvertisingFees: advertisingFeeProfitabilityAdapter{svc: advertisingFeeSvc}, WarehouseFees: warehouseFeeProfitabilityAdapter{svc: warehouseFeeSvc}, FreightFees: freightFeeProfitabilityAdapter{svc: freightFeeSvc}}
+	profitabilitySvc.AnalysisReader = func(tx *gorm.DB) *profitability.Service {
+		platform, ads, storage, carrier := *settlementSvc, *advertisingFeeSvc, *warehouseFeeSvc, *freightFeeSvc
+		platform.DB, ads.DB, storage.DB, carrier.DB = tx, tx, tx, tx
+		return &profitability.Service{
+			DB: tx, PlatformFees: settlementProfitabilityAdapter{svc: &platform},
+			AdvertisingFees: advertisingFeeProfitabilityAdapter{svc: &ads},
+			WarehouseFees:   warehouseFeeProfitabilityAdapter{svc: &storage},
+			FreightFees:     freightFeeProfitabilityAdapter{svc: &carrier},
+		}
+	}
 	profitabilityH := &profitability.Handler{Svc: profitabilitySvc, Audit: opLogSvc}
 
 	orderSyncSvc := &ordersync.Service{

@@ -957,6 +957,12 @@ func (s *Service) ProfitabilityFeesForOrders(ctx context.Context, tenantID int64
 	if err != nil {
 		return nil, err
 	}
+	// A shop-day can contain many requested orders. Validate that immutable
+	// group once per read, not once per order. Never cache across snapshots.
+	validGroups := make(map[uuid.UUID]bool, len(spends))
+	for id, spend := range spends {
+		validGroups[id] = validProfitGroup(spend, allBySpend[id])
+	}
 	for _, allocation := range requested {
 		spend, exists := spends[allocation.SpendID]
 		fact := ProfitabilityFact{OrderID: allocation.OrderID, ImportID: allocation.ImportID, SpendID: allocation.SpendID, AllocationID: allocation.ID, Currency: allocation.Currency, SourceAt: allocation.AttributedAt}
@@ -965,26 +971,7 @@ func (s *Service) ProfitabilityFeesForOrders(ctx context.Context, tenantID int64
 			result[allocation.OrderID] = fact
 			continue
 		}
-		group := allBySpend[spend.ID]
-		var total int64
-		groupValid := len(group) == spend.EligibleOrderCount && spend.EligibleOrderCount > 0
-		seenOrders := make(map[uuid.UUID]struct{}, len(group))
-		for _, item := range group {
-			if item.SpendID != spend.ID || item.ImportID != spend.ImportID || item.ShopID != spend.ShopID || item.Currency != spend.Currency || item.PolicyVersion != spend.PolicyVersion || item.CalculationHash != spend.CalculationHash || item.AmountMinor < 0 || item.AmountMinor > MaxJSONSafeInt64 {
-				groupValid = false
-			}
-			if _, duplicate := seenOrders[item.OrderID]; duplicate {
-				groupValid = false
-			}
-			seenOrders[item.OrderID] = struct{}{}
-			var ok bool
-			total, ok = safeAdd(total, item.AmountMinor)
-			groupValid = groupValid && ok
-		}
-		if total != spend.AmountMinor {
-			groupValid = false
-		}
-		if !groupValid {
+		if !validGroups[spend.ID] {
 			fact.Status, fact.ReasonCode, fact.Reason = "blocked", "advertising_allocation_invalid", "广告费用分配事实不完整或金额不守恒"
 			result[allocation.OrderID] = fact
 			continue
@@ -1003,4 +990,28 @@ func (s *Service) ProfitabilityFeesForOrders(ctx context.Context, tenantID int64
 		result[allocation.OrderID] = fact
 	}
 	return result, nil
+}
+
+func validProfitGroup(spend Spend, group []Allocation) bool {
+	if len(group) != spend.EligibleOrderCount || spend.EligibleOrderCount <= 0 {
+		return false
+	}
+	var total int64
+	seen := make(map[uuid.UUID]struct{}, len(group))
+	for _, item := range group {
+		if item.SpendID != spend.ID || item.ImportID != spend.ImportID || item.ShopID != spend.ShopID || item.Currency != spend.Currency ||
+			item.PolicyVersion != spend.PolicyVersion || item.CalculationHash != spend.CalculationHash || item.AmountMinor < 0 || item.AmountMinor > MaxJSONSafeInt64 {
+			return false
+		}
+		if _, duplicate := seen[item.OrderID]; duplicate {
+			return false
+		}
+		seen[item.OrderID] = struct{}{}
+		next, ok := safeAdd(total, item.AmountMinor)
+		if !ok {
+			return false
+		}
+		total = next
+	}
+	return total == spend.AmountMinor
 }

@@ -109,4 +109,9 @@ export const procurementTranslations: Record<string, [string, string, string, st
   '请选择目标仓库': ['Select a target warehouse', '対象倉庫を選択してください', '請選擇目標倉庫', '대상 창고를 선택하세요', 'โปรดเลือกคลังสินค้าเป้าหมาย'],
   '采购单没有明细。': ['This purchase order has no line items.', 'この発注には明細がありません。', '此採購單沒有明細。', '이 구매 주문에는 상세 항목이 없습니다.', 'ใบสั่งซื้อนี้ไม่มีรายการรายละเอียด'],
   '退货单没有明细。': ['This purchase return has no line items.', 'この仕入返品には明細がありません。', '此採購退貨單沒有明細。', '이 구매 반품에는 상세 항목이 없습니다.', 'รายการคืนสินค้านี้ไม่มีรายละเอียด'],
+  "{count} 个规格缺少唯一报价，未计入估值": ["{count} SKUs excluded: no unique quote","見積りを特定できない {count} SKU は除外","{count} 個規格缺少唯一報價，未計入估值","단일 견적이 없는 SKU {count}개 제외","ไม่รวม {count} SKU ที่ไม่มีราคาเดียวที่ยืนยันได้"],
+  "库存健康": ["Stock health","在庫健全性","庫存健康","재고 상태","สุขภาพสต็อก"],
+  "库存健康 · {count} 个规格": ["Stock health · {count} SKUs","在庫健全性 · {count} SKU","庫存健康 · {count} 個規格","재고 상태 · SKU {count}개","สุขภาพสต็อก · {count} SKU"],
+  "按当前采购报价估算": ["At current supplier prices","現在の仕入見積り","按目前採購報價估算","현재 공급가 기준 추정","ประมาณตามราคาซื้อปัจจุบัน"],
+  "滞销及高覆盖库存 {count} 件": ["Slow-moving and high-cover stock: {count} units","滞留・高在庫 {count} 点","滯銷及高覆蓋庫存 {count} 件","저회전 및 과다 재고 {count}개","สินค้าหมุนช้าและสต็อกสูง {count} ชิ้น"],
 };
