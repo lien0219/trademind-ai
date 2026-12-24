@@ -1,5 +1,6 @@
 import { test, expect } from '../fixtures/admin.fixture';
 import { ok } from '../mocks/envelope';
+import type { WriteRecord } from '../utils/network-guard';
 import { e2eUser } from '../mocks/auth';
 import { supportedLanguages, translateMessage, type AppLanguage } from '../../src/i18n/dictionaries';
 import { expectHeaderContentAligned, expectNoRootOverflow } from '../utils/assertions';
@@ -149,7 +150,7 @@ test('@smoke switching language persists once and updates the view without reloa
   const state = await mockLocalizedWorkspace(page, 'zh-CN');
   admin.writeGuard.allow({
     operation: 'save-language', method: 'PUT', path: /^\/api\/v1\/tenant\/preferences$/,
-    response: record => {
+    response: (record: WriteRecord) => {
       expect(record.postDataJSON).toEqual({ expectedVersion: 1, values: { language: 'en-US', theme: 'light', dateFormat: 'DD/MM/YYYY' } });
       state.values.language = 'en-US';
       state.version++;
@@ -181,7 +182,7 @@ test('@smoke configuration templates follow language changes after an English bo
   }) }));
   admin.writeGuard.allow({
     operation: 'change-template-language', method: 'PUT', path: /^\/api\/v1\/tenant\/preferences$/,
-    response: record => {
+    response: (record: WriteRecord) => {
       const body = record.postDataJSON as { expectedVersion: number; values: Preferences };
       expect(body.expectedVersion).toBe(state.version);
       expect(body.values).toMatchObject({ theme: 'light', dateFormat: 'DD/MM/YYYY' });
@@ -211,15 +212,9 @@ for (const scene of [
   test(`@smoke mounted fallback copy follows language changes on ${scene.path}`, async ({ admin, page }) => {
     const state = await mockLocalizedWorkspace(page, 'en-US');
     let expectedLanguage: AppLanguage = 'en-US';
-    if (scene.path === '/dashboard/product-operations') {
-      await page.route('**/api/v1/dashboard/product-operations*', route => {
-        if (route.request().method() !== 'GET') return route.fallback();
-        return route.fulfill({ json: ok({ todos: [], funnel: [], exceptions: [], recent: {} }) });
-      });
-    }
     admin.writeGuard.allow({
       operation: 'change-fallback-language', method: 'PUT', path: /^\/api\/v1\/tenant\/preferences$/,
-      response: record => {
+      response: (record: WriteRecord) => {
         const body = record.postDataJSON as { expectedVersion: number; values: Preferences };
         expect(body).toEqual({ expectedVersion: state.version, values: { ...state.values, language: expectedLanguage } });
         state.values = body.values;
@@ -278,7 +273,7 @@ test.describe('mounted control localization', () => {
       let expectedLanguage: AppLanguage = 'en-US';
       admin.writeGuard.allow({
         operation: 'change-control-language', method: 'PUT', path: /^\/api\/v1\/tenant\/preferences$/,
-        response: record => {
+        response: (record: WriteRecord) => {
           const body = record.postDataJSON as { expectedVersion: number; values: Preferences };
           expect(body).toEqual({ expectedVersion: state.version, values: { ...state.values, language: expectedLanguage } });
           state.values = body.values;
@@ -287,14 +282,15 @@ test.describe('mounted control localization', () => {
         },
       });
       const label = (language: AppLanguage) => page.getByRole(scene.role).filter({ hasText: translateMessage(language, scene.label) }).first();
-      const selectOption = scene.select
-        ? (language: AppLanguage) => page.getByRole('combobox', { name: translateMessage(language, scene.select.field), exact: true })
+      const select = 'select' in scene ? scene.select : undefined;
+      const selectOption = select
+        ? (language: AppLanguage) => page.getByRole('combobox', { name: translateMessage(language, select.field), exact: true })
         : undefined;
       await admin.goto(scene.path);
       await expect(label('en-US')).toBeVisible();
-      if (selectOption && scene.select) {
+      if (selectOption && select) {
         await selectOption('en-US').press('ArrowDown');
-        await expect(page.getByText(translateMessage('en-US', scene.select.option), { exact: true }).last()).toBeVisible();
+        await expect(page.getByText(translateMessage('en-US', select.option), { exact: true }).last()).toBeVisible();
         await page.keyboard.press('Escape');
       }
       await page.evaluate(() => { document.documentElement.dataset.e2eLocaleMarker = 'preserved'; });
@@ -305,9 +301,9 @@ test.describe('mounted control localization', () => {
         await page.getByRole('combobox', { name: translateMessage(current, '语言'), exact: true }).press('ArrowDown');
         await page.getByText(names[language], { exact: true }).last().click();
         await expect(label(language)).toBeVisible();
-        if (selectOption && scene.select) {
+        if (selectOption && select) {
           await selectOption(language).press('ArrowDown');
-          await expect(page.getByText(translateMessage(language, scene.select.option), { exact: true }).last()).toBeVisible();
+          await expect(page.getByText(translateMessage(language, select.option), { exact: true }).last()).toBeVisible();
           await page.keyboard.press('Escape');
         }
         await expect(page.locator('html')).toHaveAttribute('data-e2e-locale-marker', 'preserved');
@@ -388,7 +384,7 @@ test('@smoke saving and restoring branding refreshes the workspace header', asyn
   ] }) }));
   admin.writeGuard.allow({
     operation: 'save-branding', method: 'PUT', path: /^\/api\/v1\/tenant\/settings\/branding$/,
-    response: record => {
+    response: (record: WriteRecord) => {
       expect(record.postDataJSON).toEqual({ expectedVersion: 1, values: { ...original, displayName: 'E2E updated brand' } });
       branding = { ...branding, version: 2, values: { ...original, displayName: 'E2E updated brand' } };
       return ok(branding);
@@ -396,7 +392,7 @@ test('@smoke saving and restoring branding refreshes the workspace header', asyn
   });
   admin.writeGuard.allow({
     operation: 'restore-branding', method: 'POST', path: /^\/api\/v1\/tenant\/settings\/branding\/restore$/,
-    response: record => {
+    response: (record: WriteRecord) => {
       expect(record.postDataJSON).toEqual({ expectedVersion: 2, targetVersion: 1 });
       branding = { ...branding, version: 3, values: original };
       return ok(branding);

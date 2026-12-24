@@ -314,6 +314,28 @@ test.describe("@smoke Admin route smoke", () => {
     });
   }
 
+  test("distinguishes a missing operations summary from an empty dashboard on retry", async ({ admin, page }) => {
+    let missingSummary = true;
+    await page.route("**/api/v1/dashboard/product-operations*", async (route) => {
+      if (route.request().method() !== "GET" || !missingSummary) return route.fallback();
+      await route.fulfill({ json: ok({ todos: [], funnel: [], exceptions: [], recent: {} }) });
+    });
+
+    await admin.goto("/dashboard/product-operations");
+    const retry = page.getByRole("button", { name: "重新加载", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(page.getByText("看板数据加载失败，请稍后重试", { exact: true }).first()).toBeVisible();
+    await expect(page.locator(".tm-metric-card")).toHaveCount(0);
+    await expect(page.getByText("暂无最近动态", { exact: true })).toHaveCount(0);
+
+    missingSummary = false;
+    await retry.click();
+    await expect(page.locator(".tm-metric-card").first()).toBeVisible();
+    await expect(page.getByText("暂无最近动态", { exact: true })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
   test("opens the shared table density and column setting controls", async ({
     admin,
     page,
