@@ -23,6 +23,11 @@ test.describe('@smoke warehouse inventory ledger', () => {
       await expectNoRootOverflow(page);
       await expectHeaderContentAligned(page);
       await expectTableFilterBarAlignedLeft(page);
+      await main.getByRole('button', { name: '查看详情' }).first().click();
+      const balances = page.getByRole('dialog', { name: '仓库余额' });
+      await expect(balances).toContainText('E2E 华东主仓');
+      await expect(balances.getByRole('link', { name: '库存流水' })).toHaveAttribute('href', /productSkuId=e2e-product-sku-blue/);
+      await expectNoRootOverflow(page);
       await admin.writeGuard.expectRequestCount('unexpected', 0);
     });
   }

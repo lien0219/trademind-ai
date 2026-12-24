@@ -92,14 +92,20 @@ func (h *Handler) List(c *gin.Context) {
 		return
 	}
 	q := ListQuery{
-		Page:     atoiCollectQP(c, "page", 1),
-		PageSize: atoiCollectQP(c, "pageSize", 20),
-		Status:   c.Query("status"),
-		Source:   c.Query("source"),
-		Keyword:  c.Query("keyword"),
-		BatchID:  c.Query("batchId"),
+		Quality:      c.Query("quality"),
+		MissingField: c.Query("missingField"),
+		Page:         atoiCollectQP(c, "page", 1),
+		PageSize:     atoiCollectQP(c, "pageSize", 20),
+		Status:       c.Query("status"),
+		Source:       c.Query("source"),
+		Keyword:      c.Query("keyword"),
+		BatchID:      c.Query("batchId"),
 	}
 	res, err := h.Svc.List(c, q)
+	if errors.Is(err, errQualityFilter) {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, errQualityFilter.Error())
+		return
+	}
 	if err != nil {
 		response.HandleError(c, err)
 		return

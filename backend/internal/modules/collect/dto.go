@@ -81,12 +81,14 @@ type RetryBatchFailedResult struct {
 
 // ListQuery binds GET /collect/tasks.
 type ListQuery struct {
-	Page     int
-	PageSize int
-	Status   string
-	Source   string
-	Keyword  string
-	BatchID  string
+	Quality      string
+	MissingField string
+	Page         int
+	PageSize     int
+	Status       string
+	Source       string
+	Keyword      string
+	BatchID      string
 }
 
 // TaskDTO is API-facing task shape.

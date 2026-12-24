@@ -87,6 +87,7 @@ export type AIProductTextItemRow = {
 };
 
 export type AIProductTextBatchDetail = AIProductTextBatchRow & {
+  linkedUsage?: { reportedTasks: number; tokenInput: number; tokenOutput: number };
   items: AIProductTextItemRow[];
   input?: Record<string, unknown>;
   output?: Record<string, unknown>;

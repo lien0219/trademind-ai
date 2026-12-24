@@ -1,6 +1,8 @@
+import type { CollectQualityFilter, CollectResultQuality } from './collectTasks';
 import { deleteJSON, getJSON, getWithParams, postJSON, putJSON } from './request';
 
 export type ProductListRow = {
+  collectQuality?: CollectResultQuality;
   id: string;
   tenantId?: number;
   createdBy?: string;
@@ -22,13 +24,15 @@ export type Pagination = {
   totalPages: number;
 };
 
-export async function fetchProducts(params: {
+export async function fetchProducts(params: CollectQualityFilter & {
   page?: number;
   pageSize?: number;
   status?: string;
   source?: string;
   keyword?: string;
   operationStep?: string;
+  updatedFrom?: string;
+  updatedTo?: string;
   missingAiTitle?: boolean;
   missingAiDescription?: boolean;
   readinessBlocked?: boolean;
@@ -41,6 +45,10 @@ export async function fetchProducts(params: {
     source: params.source,
     keyword: params.keyword,
     operationStep: params.operationStep,
+    quality: params.quality,
+    missingField: params.missingField,
+    updatedFrom: params.updatedFrom,
+    updatedTo: params.updatedTo,
     missingAiTitle: params.missingAiTitle ? '1' : undefined,
     missingAiDescription: params.missingAiDescription ? '1' : undefined,
     readiness: params.readinessBlocked ? 'blocked' : undefined,
@@ -57,6 +65,7 @@ export type ProductOperationProgressSummary = {
   nextActionUrl?: string;
   blockerCount: number;
   warningCount: number;
+  basicReady?: boolean;
   publishReady: boolean;
 };
 
@@ -98,6 +107,7 @@ export type ProductImageRow = {
 };
 
 export type ProductSKURow = {
+  rawData?: { compatibilityPlaceholder?: boolean; source?: string };
   id: string;
   productId: string;
   skuCode: string;
@@ -115,6 +125,7 @@ export type ProductSKURow = {
 };
 
 export type ProductDetail = {
+  collectQuality?: CollectResultQuality;
   id: string;
   tenantId: number;
   createdBy?: string;

@@ -158,8 +158,9 @@ AI 批次、商品图片批次与图片任务的读取需要 `product.view`，�
 | `PUT` | `/api/v1/suppliers/:id` | `supplier.manage` | 更新供应商名称、启停状态和联系方式；JSON：`name`、`status`、`contactName`，可选 `phone`、`email`，敏感字段省略时保留原值，响应继续按权限脱敏。 |
 | `GET` | `/api/v1/suppliers/:id/skus` | `supplier.view` | 查询供应商关联的本地商品规格及供应商货号、采购价、起订量和交期。 |
 | `POST` | `/api/v1/suppliers/:id/skus` | `supplier.manage` | 绑定本地 SKU；JSON：`productSkuId`、`supplierSkuCode`、`unitCostMinor`、`currency`、`minOrderQty`、`leadTimeDays`。 |
-| `GET` | `/api/v1/purchase-orders` | `procurement.view` | 采购单分页列表，支持 `page`、`pageSize`。 |
-| `GET` | `/api/v1/procurement/replenishment-suggestions` | `procurement.view` | 安全库存/补货建议工作台；必须提供 `warehouseId`，支持 `keyword`、`status=actionable|not_needed|blocked_inventory_mismatch|blocked_inventory_unmigrated|blocked_supplier_missing|blocked_supplier_selection`、`page`、`pageSize`；`format=csv` 导出当前筛选结果（最多 5000 行）。计算口径为 `warningStock - (available + inTransitTransfer + pendingPurchase)`；唯一有效供应商时按起订量向上取整，多个供应商时返回候选供人工选择。兼容投影按全局仓库可售合计对账；库存账不一致/未迁移或无供应商时返回阻断状态。GET 不产生写入。 |
+| `GET` | `/api/v1/purchase-orders` | `procurement.view` | 采购跟单分页，支持 `page`、`pageSize`、`orderNo`、`supplierId`、`warehouseId`、`status`、`minWaitingDays`、`pendingSkuId`。 |
+| `GET` | `/api/v1/procurement/supplier-performance` | `procurement.view` + `supplier.view` | 必填 `supplierId`；返回同租户供应商最近审批记录的分币种收货、退货、订单原额和同规格采购价变化。 |
+| `GET` | `/api/v1/procurement/replenishment-suggestions` | `procurement.view` | 安全库存/补货建议工作台；可选 [周转分析](#库存周转与交期参考) `analysisDays`、`risk`（另需 `inventory.view`）；必须提供 `warehouseId`，支持 `keyword`、`status=actionable|not_needed|blocked_inventory_mismatch|blocked_inventory_unmigrated|blocked_supplier_missing|blocked_supplier_selection`、`page`、`pageSize`；`format=csv` 导出当前筛选结果（最多 5000 行）。计算口径为 `warningStock - (available + inTransitTransfer + pendingPurchase)`；唯一有效供应商时按起订量向上取整，多个供应商时返回候选供人工选择。兼容投影按全局仓库可售合计对账；库存账不一致/未迁移或无供应商时返回阻断状态。GET 不产生写入。 |
 | `POST` | `/api/v1/purchase-orders` | `procurement.manage` | 幂等创建采购单；JSON：`idempotencyKey`、`supplierId`、`warehouseId`、`currency`、`remark`、`items[]`。明细含 `productSkuId`、可选 `supplierSkuId`、`quantity`、`unitCostMinor`。 |
 | `POST` | `/api/v1/purchase-orders/from-replenishment` | `procurement.manage` | 人工确认补货建议后创建一张本地采购草稿；JSON：`idempotencyKey`、`warehouseId`、`supplierId`、`remark`、`items[]`，明细含 `productSkuId`、`supplierSkuId`、`quantity`、`suggestionHash`。服务端重新计算目标仓缺口、库存投影、供应商资料、币种和起订量；建议过期、被阻断、供应商或数量不匹配时返回 `409`，整笔不创建。成功仅为 `draft`，不自动提交、审批、收货，不调用供应商或真实平台，不启动任务。 |
 | `GET` | `/api/v1/purchase-orders/:id` | `procurement.view` | 采购单及明细；明细附带租户内商品标题、规格编码和规格名称作为只读展示字段。 |
@@ -178,6 +179,33 @@ AI 批次、商品图片批次与图片任务的读取需要 `product.view`，�
 | `POST` | `/api/v1/purchase-returns/:id/cancel` | `procurement.manage` | 取消草稿、待审批或已审批退货并释放原收货可退额度；完成后不可取消。 |
 
 金额字段均为整数最小货币单位。`400` 表示字段或租户资源无效，`404` 表示资源在当前租户不可见，`409` 表示 revision、状态、超收/超退、库存不足、库存账差异、职责分离或幂等冲突。采购工作台位于采购菜单下，库存账迁移与对账位于库存菜单下；这些 API 不触发真实平台库存同步，也不包含供应商退款或财务结算。
+
+### 库存周转与交期参考
+
+`GET /api/v1/procurement/replenishment-suggestions?warehouseId=<UUID>&analysisDays=30&risk=lead_shortfall`。基础查询仍只需 `procurement.view`。分析与带分析的 CSV 还需 `inventory.view`，权限不足返回 403。周期只接受 7、30、90，传 `risk` 必须指定周期；非法组合返回 400。Admin 有权限时默认 30 天，选择“仅补货建议”后不发送分析参数。`analysisDays=off` 仅供前端页面 URL 恢复状态，不是 API 参数值。
+
+- 时间范围为 `[analysisAsOf − days × 24 小时, analysisAsOf)`，`analysisAsOf` 为 UTC 查询时刻。每行 `analysis` 至少有 `days`、`risk`。库存与待收量来自同一个只读快照。基础建议和分析均排除已删除的调拨单、供应商及规格绑定；旧建议在确认时按原规则重新校验。筛选在分页与 5000 行导出上限检查之前执行。另一次导出会按新的时刻重新查询。
+- `outbound` 仅计该仓该规格订单实际扣减的正件数，要求流水与成功库存效果的租户、仓、商品、规格、订单行、事件键和数量相符。预占、释放、调拨、采购退货、盘点和调整不算订单出库。`salesReturns` 为销售退货入仓流水件数，`refundRestores` 为订单退款回补件数，分别列示，均不冲减出库。不是净销量或金额周转。
+- `dailyOutbound` = 出库件数 / 天数。`averageOnHand` = 各段在手量 × 持续时长之和 / 窗口时长，含预占及残次。`turnover` = 出库件数 / 平均在手量，分母为零时省略。日均出库、周转次数保留至 3 位小数，平均在手量至 2 位。
+- `coverageDays` = 当前可用量 / 日均出库；`projectedCoverageDays` 的分子再加待收采购和入仓在途调拨。计算用未舍入的日均值，覆盖天数向下取至 2 位小数。无出库不计算覆盖或交期，不以无限大或 0 替代。
+- 仅有一个供应商绑定且 `leadTimeDays` 在 1–3650 天时，`leadDemand` = 向上取整（出库件数 × 交期 / 周期天数）；`leadGap` = max(0, 交期需求 + 安全库存 − 可用 − 待收采购 − 在途调拨)。`referenceQuantity` 再按起订量的整数倍向上取整；起订量无效或结果超过 1,000,000 时省略。此情景假设全部在途和待收均及时到货，不是到货承诺。**不覆盖原预警库存缺口、建议采购量、建议哈希或草稿输入。**
+
+每行仅有一个主风险，按以下顺序判断：
+
+1. `ledger_gap`：库存投影阻断、流水不连续、版本/余额或订单效果不符等；`short_history`：目标仓历史不足或缺少期初锚点。这两类只返回周期和风险，不将缺失填成 0。
+2. `out_of_stock`：可用为零。否则无出库为 `no_outbound`，仅 90 天持续有在手量且无出库为 `slow_moving`（该筛选仅适用 90 天，不代表一直可售）。
+3. 有出库，计入在途和待收仍有交期缺口为 `lead_shortfall`；仅计入后才够为 `inbound_dependent`。其余按现货可覆盖至少 90 天 `high_cover`、现货满足交期及安全库存 `covered` 或缺少唯一有效交期 `lead_unknown` 区分。
+
+`format=csv` 不传周期仍为原 17 列；带周期追加周期、风险码及上述 12 个指标，未知值留空，有凭据的零保留 `0`。分析不回填历史，不启动采购、发货或外部调用。
+
+### 采购跟单和供应商表现
+
+- `GET /api/v1/purchase-orders`：`orderNo` 为最长 64 字符的单号片段，`%`、`_` 按字面匹配；状态使用原采购单枚举。`minWaitingDays` 接受 1–3650 的正整数，仅匹配已审批待收货和部分收货的订单，从审批时刻起按满 24 小时计，最早审批在前。未选择天数时仍按创建时间倒序。`pendingSkuId` 要求同时传 `warehouseId`，只返回该仓库和规格实际还有未收数量的订单。非空 ID 必须为非零 UUID；非法条件返回 400。
+- `followUp` 是订单号、供应商、仓库及可选待收规格范围的全量统计，不受分页、状态或等待天数二次筛选影响。`pendingApproval`、`approved`、`partial` 为互斥订单数；`waitingSevenDays` 为后两者中审批后已满 7 天的子集，不可相加。指定待收规格时 `pendingSkuQuantity` 是该规格待收件数，`pendingSkuLabel` 是可用时的当前规格编码或名称。补货建议与此查询复用同一在途采购明细条件，读取时间不同可能产生变化。
+- 列表行可选 `progress` 返回整单 `ordered`、`received`、`outstanding`，特定规格查询另返回行内 `pendingSkuQuantity`。`waitingDays` 只在未收齐且审批时间有效时存在；缺少明细、数量不合法或状态矛盾时省略进度。关闭单的余量不再计入待收，已完成退货不改写原收货量。列表不返回全部采购明细。
+- `GET /api/v1/procurement/supplier-performance?supplierId=…`：单一供应商、全部仓库，按审批时间倒序取最近 100 张 `approved`、`partially_received`、`received`、`closed` 的非删除订单，缺少审批时间的记录排在最后。`sampleSize` 包含排除单，`hasMore` 表示有更早采购记录。无权限返回 403，不可见供应商返回 404。结果不包含联系人、电话、密钥或单据幂等键。
+- `currencies[]` 按币种返回核验通过的 `orderCount`、`amountMinor`（原始订单总额，整数字符串，按采购模块两位小数展示，未扣退货，非应付）、`ordered`、`received`、`outstanding`、`returned`、`fullyReceived`。`returnRateBps` 为已完成退货数量 / 已收数量，四舍五入至基点；未收货不返回。`averageReceiptHours` 仅统计已全部收货单，从审批到最后一笔收货的平均时长，四舍五入为整小时；无样本时不返回。未记录历史承诺交期，不计算逾期或准时率。
+- `excluded[]` 提供原单 `id`、`purchaseOrderNo` 和 `reason`：`receipt_mismatch`、`return_mismatch`、`invalid_approval_time`、`invalid_receipt_time`、`invalid_currency` 或 `amount_mismatch`。存在排除单时暂停整个样本比价。`priceChanges[]` 仅列同一 SKU 同币种最近两次审批价格不同且先后顺序明确的记录，含两张原单 ID、编号和原币单价；不以供应商当前报价替代。只读统计不触发收货、退货、库存或财务写入。
 
 ## 订单库存生命周期
 
@@ -418,7 +446,7 @@ V6 按订单动态汇总现有只读事实，不落库利润，不生成会计�
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/v1/products` | 商品草稿列表；支持 `operationStep`（`collect_review` / `title` / `description` / `images` / `pricing` / `publish_check` / `ready`）筛选，并在列表行返回轻量 `operationProgress` 摘要。 |
+| `GET` | `/api/v1/products` | 商品草稿列表；支持 `operationStep`（`collect_review` / `title` / `description` / `images` / `pricing` / `sku_review` / `publish_check` / `ready`）筛选，并在列表行返回轻量 `operationProgress` 摘要。 |
 | `POST` | `/api/v1/products` | 创建商品草稿。 |
 | `GET` | `/api/v1/products/:id` | 商品详情。 |
 | `GET` | `/api/v1/products/:id/operation-progress` | 商品运营进度摘要；只读聚合商品、图片、SKU 与既有发布前检查，不调用平台 API、不创建任务、不修改商品。 |
@@ -435,6 +463,13 @@ V6 按订单动态汇总现有只读事实，不落库利润，不生成会计�
 | `POST` | `/api/v1/products/:id/undo-ai-description` | 安全撤销最近一次 AI 描述应用；若应用后字段又被人工修改，返回 `AI_CONTENT_UNDO_CONFLICT`。 |
 
 SKU 元数据写接口只允许访问当前租户可见商品；跨租户商品统一按 `404` 处理。`POST` / `PUT .../skus` 一旦收到 `stock` 即返回 `400`，库存调整必须改用需 `inventory.operate` 的分仓接口 `POST /api/v1/products/:id/skus/:skuId/adjust-stock`。手工新建与采集导入 SKU 的 ERP 兼容投影从 `0` 开始；采集来源库存只保留在原始 SKU 元数据中。历史导入数据继续通过有界库存账迁移接口处理。
+
+### 采集证据与草稿当前状态
+
+- `GET /api/v1/products` 可组合 `quality`、`missingField`（见下方采集接口）、`operationStep` 和 `updatedFrom` / `updatedTo`。两个时间参数均为可选 RFC 3339，按 `updated_at` 包含端点，格式错误或起止反向返回 400。筛选在分页前执行，条件变化须重新获取游标。管理端 `source=dashboard` 仅为导航来源；`productSource` 才映射到 API 的 `source`。
+- 非空、非 `manual` 来源的草稿列表与详情提供 `collectQuality`，结构同采集任务 `resultQuality`。这是草稿保存的**原始采集记录**，并非当前内容是否已修复。历史草稿未回填；缺少证据为 `unknown`。人工来源不推断采集质量。新导入的自定义、拼多多及淘宝/天猫结果保留与任务一致的规范化质量证据。
+- `operationStep=sku_review` 定位当前含兼容占位规格的草稿（含早期 `source=product-level-price`）。`operationStep=ready` / `publishable=1` 表示处于草稿或就绪状态且**基础资料完整**；`operationStep=publish_check` / `readiness=blocked` 表示非归档商品存在基础资料问题。检查来源、有效标题（4–180 个字符，不含“未命名”）、至少 20 字符的描述、可用非 SKU 图片、币种、实际规格和各规格的正销售价。标题和描述沿用原始标题与 AI 描述的回退规则。价格兼容规格不代表来源真实规格。
+- 运营进度新增 `basicReady`。轻量列表不执行完整发布检查，不再推断 `publishReady=true`；详情进度需要实际草稿检查通过且无阻断才可能返回 `publishReady=true`，检查服务失败时返回错误。以上均不替代指定平台和店铺的正式发布检查、审批与写入门控。
 
 ### 本地 SKU 搜索安全合同
 
@@ -462,6 +497,10 @@ SKU 元数据写接口只允许访问当前租户可见商品；跨租户商品�
 | `POST` | `/api/v1/products/ai-text/items/:id/update-edited-text` | 保存编辑文案。 |
 | `POST` | `/api/v1/products/ai-text/items/:id/apply` | 单条应用；冲突 409 + `AI_CONTENT_APPLY_CONFLICT`。 |
 | `POST` | `/api/v1/products/ai-text/items/:id/reject` | 放弃建议。 |
+
+批量文案的检查和读取使用 `product.view`，创建、重试、取消、重新生成、编辑、应用、拒绝和撤销使用非只读 `ai_text.apply`。新批次按已核实商品的企业归属保存；列表、详情、子项操作要求同租户且整批商品都可见。不对历史归属不明的记录作推断。新建时会再次检查当前商品，遇到 `blocked` 不生成部分批次。`warning` 可继续人工复核。预检和创建共用同一份 `productIds`、`operationTypes` 和 `options`；`keywords`、`forbiddenWords` 是字符串数组。重新生成和手动重试从批次恢复原始检查要求，无法解析时停止。`keywords_missing` 仅提示核实，不自动补写商品信息。
+
+批次详情可选 `linkedUsage: { reportedTasks, tokenInput, tokenOutput }`。仅统计当前结果关联、商品和任务类型一致、状态成功并且有完整正值输入/输出用量的去重任务。复核列表的状态筛选不改变该统计。无可核实记录时省略，不以零代替未知。分母为批次 `itemCount`，不是所有历史尝试；不累计已被替换的结果，不按模型价格估算费用，也不代表 Provider 账单。
 
 设计见 [`BATCH_AI_TEXT_OPERATION_DESIGN.md`](BATCH_AI_TEXT_OPERATION_DESIGN.md)。
 
@@ -492,6 +531,11 @@ SKU 元数据写接口只允许访问当前租户可见商品；跨租户商品�
 `GET /api/v1/products/:id` 商品详情会返回统一商品草稿视图：基础字段 `source`、`sourceUrl`、`title`、`originalTitle`、`aiTitle`、`description`、`aiDescription`、`currency`、`status`；图片字段 `mainImages`、`descriptionImages`；结构字段 `attributes`、`skuGroups`、`skus`；价格 / 库存聚合字段 `costPrice`、`salePrice`、`stock`；采集与发布字段 `collectWarnings`、`publishStatus`；高级调试字段 `raw` / `rawData`。前端普通视图只展示标准字段与 warning，`raw` 仅用于高级详情。
 
 `operationProgress` 统一使用实际数据实时计算：采集结果、标题、描述、图片、价格、通用参数、发布检查、刊登草稿准备。返回字段包括 `completionPercent`、`currentStep`、`currentStepLabel`、`nextActionLabel`、`nextActionKey`、`nextActionUrl`、`completedSteps`、`pendingSteps`、`blockers`、`warnings`、`publishReady`、`updatedAt`。列表摘要只返回完成度、当前步骤、下一步入口、阻断/建议数量和可刊登状态；列表聚合批量读取图片、SKU 与图片任务状态，禁止逐行调用平台或自动创建任务。
+
+**定价试算与确认。** 试算使用 `product.view`，确认写入需要非只读 `product.write`；按当前租户与已授权商品范围查询。批量指定 `productIds` 时按去重后的明确选择处理，不能静默丢弃不可见或不存在的商品/规格；按筛选试算仅支持 `status`、`source`、`keyword`。管理端有日期、采集质量、缺失字段、AI 待补或运营进度筛选时要求先勾选商品；无条件试算全部可见商品须显式勾选。单次商品数与 SKU 数均受 `batch_max_size` 限制。
+
+- `confirm=false` 不写库，返回 `previewRevision`。`preview[]` 新增 `costBasis=sku_cost|manual|current_price|missing`、`basePrice`（实际参与计算的原始基数）、`currency`（商品币种）、`shippingCost`（按规则换算后）、`placeholder`、`belowProtection`。当前售价回退不是采购成本，管理端不展示其预估利润或利润率；本地试算不是结算账单，不修改成本和库存。
+- 管理端使用原请求参数、`confirm=true` 和 `previewRevision` 明确确认。后端在事务中按固定顺序锁定商品和 SKU，重新核对商品范围、有效规则、币种、价格和版本。试算变化返回 HTTP 409 / `data.errorCode=PRICING_PREVIEW_CHANGED`，要求重新试算；缺少依据或币种、占位规格、价格不为正、舍入后未达到保护要求的版本化申请不提交。查询越界返回 404，选择无效或过大返回 400。旧客户端不传版本时保留原确认接口，但不提供预览一致性保证；版本不是权限凭证或幂等键。
 
 `pricing.rule` 支持：`costSource`（`collected` / `manual`）、`manualCostPrice`、`markupType`（`fixed` / `percent` / `multiplier` / `none`）、`markupAmount`、`markupPercent`、`markupMultiplier`、`shippingCost`、`weight`、`shippingCostPerWeight`、`platformCommissionPercent`、`exchangeRate`、`minProfit`、`minMarginPercent`、`minPublishPrice`、`roundingMode`（`none` / `integer` / `.9` / `.95` / `.99` / `9.99` / `19.90`）。试算返回 `landedCost`、`commissionFee`、`estimatedProfit`、`profitMarginPercent`；应用后写入 `product_skus.price` 并写操作日志。
 
@@ -583,6 +627,8 @@ SKU 元数据写接口只允许访问当前租户可见商品；跨租户商品�
 | `POST` | `/api/collector/providers/taobao_tmall/open-login-browser` | 打开淘宝/天猫采集浏览器手动登录；body 可选 `{ "url": "商品链接" }`。 |
 
 新建单条或批次时，实时目录不可用返回 HTTP 503，不创建任务或写入队列。历史任务与配置仍可读。HTTP 429、登录/验证/访问拒绝以及 Collector 响应超时、断连或 Worker 中断造成的结果不确定均不会自动重放。仅 Collector 已返回完成的页面超时错误时，才沿用既有自动重试开关和来源策略。任务表单与商品 payload 不变，手动重试前须先核对上一轮是否结束。
+
+`GET /api/v1/collect/tasks` 与 `GET /api/v1/collect/batches/:id/tasks` 支持可选 `quality=complete|partial|unknown` 与 `missingField=title|price|currency|mainImages|detailImages|attributes|skus|stock`。使用任一条件时只匹配成功任务；其他状态条件取交集。字段筛选合并历史别名与 `raw.accessReport.missingFields`，仅匹配部分结果。非法枚举返回 400；筛选不触发重试或重新采集。
 
 成功任务在任务列表、详情及批次子任务响应中附带兼容性扩展字段 `resultQuality`：`status` 为 `complete`、`partial` 或 `unknown`；`missingFields` 列出已知缺失字段，`warningCount` 汇总去重后的质量提醒数量。历史结果缺少质量元数据时为 `unknown`，不推断为完整。任务 `status` 仍表示执行状态（如 `success` / `failed`），失败任务不会被改写为成功；成功只表示采集与导入任务执行完成，不代表字段完整。
 
@@ -836,6 +882,8 @@ List endpoints return `{items, nextCursor, hasMore, limit}` and never expose off
 | `GET` | `/api/v1/dashboard/overview` | 模块化 overview + 10 张运营卡片 |
 | `GET` | `/api/v1/dashboard/todos` | 统一待办流（P0/P1/P2 优先级） |
 | `GET` | `/api/v1/dashboard/health` | 子系统健康 + 配置风险摘要 |
+
+看板漏斗保留兼容键 `readiness_pass`、`readinessPassedCount` 和 `publishable`，含义为上述基础资料完整数，不是平台发布检查通过数。`readinessBlocked` 为基础资料问题数。草稿质量计数查询出错时，总览与待办返回 500，不能将不可用解释为零异常。健康摘要仍按子模块降级。
 
 ### AI 商品运营工作台（Phase A3.3）
 

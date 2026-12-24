@@ -4,6 +4,8 @@ import (
 	"encoding/json"
 	"testing"
 
+	"github.com/google/uuid"
+
 	"github.com/stretchr/testify/require"
 	"gorm.io/datatypes"
 )
@@ -66,4 +68,44 @@ func TestCountPartialCollectorResultsCountsOnlySuccessfulTasks(t *testing.T) {
 		{Status: StatusFailed, RawResult: datatypes.JSON(`{"raw":{"collectStatus":"partial_success"}}`)},
 	}
 	require.Equal(t, 2, countPartialCollectorResults(tasks))
+}
+
+func TestTaskQualityFilterMatchesDTOBeforePagination(t *testing.T) {
+	db := openCollectRecoveryTestDB(t)
+	batch := uuid.New()
+	cases := []string{`{}`, `{"raw":{"collectStatus":"success"}}`, `{"raw":{"collectStatus":"success","completeness":0.8}}`,
+		`{"raw":{"collectStatus":"complete","warnings":["  "]}}`, `{"raw":{"qualityWarnings":["low"]}}`,
+		`{"raw":{"accessReport":{"missingFields":["Sku","skus"]}}}`, `{"raw":{"missingFields":["SKUS"]}}`,
+		`{"raw":{"collectStatus":"success","missingFields":"broken"}}`,
+		`{"raw":{"missingFields":["skus",7]}}`,
+		`{"raw":{"collectStatus":"success","accessReport":{"missingFields":["skus"],"warnings":[true]}}}`, `{"raw":{"collectStatus":"partial_success"}}`}
+	expected := map[string]int64{}
+	for _, raw := range cases {
+		task := CollectTask{TenantID: 41, BatchID: &batch, Status: StatusSuccess, RawResult: datatypes.JSON(raw)}
+		require.NoError(t, db.Create(&task).Error)
+		expected[taskToDTO(&task).ResultQuality.Status]++
+	}
+	for _, task := range []CollectTask{{TenantID: 42, BatchID: &batch, Status: StatusSuccess}, {TenantID: 41, BatchID: &batch, Status: StatusFailed}, {TenantID: 41, Status: StatusSuccess}} {
+		require.NoError(t, db.Create(&task).Error)
+	}
+	for quality, want := range expected {
+		tx, err := filterResultQuality(db.Model(&CollectTask{}).Where("tenant_id = ? AND batch_id = ?", 41, batch), ListQuery{Quality: quality})
+		require.NoError(t, err)
+		var count int64
+		require.NoError(t, tx.Count(&count).Error)
+		require.Equal(t, want, count, quality)
+		var rows []CollectTask
+		require.NoError(t, tx.Limit(1).Find(&rows).Error)
+		require.Len(t, rows, 1)
+		require.Equal(t, quality, taskToDTO(&rows[0]).ResultQuality.Status)
+	}
+	tx, err := filterResultQuality(db.Model(&CollectTask{}), ListQuery{MissingField: "skus"})
+	require.NoError(t, err)
+	var count int64
+	require.NoError(t, tx.Count(&count).Error)
+	require.Equal(t, int64(2), count)
+	_, err = filterResultQuality(db, ListQuery{Quality: "success"})
+	require.ErrorIs(t, err, errQualityFilter)
+	_, err = filterResultQuality(db, ListQuery{MissingField: "other"})
+	require.ErrorIs(t, err, errQualityFilter)
 }

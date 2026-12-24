@@ -1,7 +1,11 @@
+import { usePermission } from '@/hooks/usePermission';
+import { PERMISSIONS } from '@/utils/permission';
+import { createTenantReadGuard } from '@/utils/tenantAsync';
+import { apiErrorReason } from '@/services/request';
 import { useLanguage } from '@/i18n/useLanguage';
 import { tr, trFormat } from '@/i18n';
-import { Alert, Button, Checkbox, Form, InputNumber, Modal, Select, Space, Table, Typography, message } from 'antd';
-import { useCallback, useEffect, useState } from 'react';
+import { Alert, Button, Checkbox, Form, InputNumber, Modal, Select, Space, Table, Tag, Typography, message } from 'antd';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import {
   applyProductPricing,
   batchApplyProductPricing,
@@ -20,157 +24,130 @@ type Props = {
   listFilters?: { status?: string; source?: string; keyword?: string };
 };
 
-const defaultRule = (): PricingRule => ({
-  costSource: 'collected',
-  markupType: 'percent',
-  markupPercent: 30,
-  markupMultiplier: 1.5,
-  shippingCost: 0,
-  shippingCostPerWeight: 0,
-  platformCommissionPercent: 0,
-  minProfit: 0,
-  exchangeRate: 1,
-  roundingMode: '.99',
-});
+type RuleFields = PricingRule & { platform: string };
+const defaults: RuleFields = {
+  platform: 'tiktok', costSource: 'collected', markupType: 'percent',
+  markupPercent: 30, markupAmount: 0, markupMultiplier: 1.5, shippingCost: 0,
+  shippingCostPerWeight: 0, platformCommissionPercent: 0, minProfit: 0,
+  minMarginPercent: 10, exchangeRate: 1, roundingMode: '.99',
+};
 
-export default function PricingApplyModal({
-  open,
-  onClose,
-  onApplied,
-  mode,
-  productId,
-  productIds,
-  listFilters,
-}: Props) {
+function pricingError(error: unknown, fallback: string) {
+  const reason = apiErrorReason(error);
+  if (reason === 'pricing preview changed') return tr('定价依据已变化，请重新试算');
+  if (reason === 'invalid or oversized pricing selection') return tr('请核对定价范围或减少商品数量后重试。');
+  return error instanceof Error ? error.message : fallback;
+}
+
+function priceIssue(row: PricingPreviewLine) {
+  if (row.placeholder) return tr('待核对规格');
+  if (!row.currency?.trim()) return tr('未填写商品币种');
+  if (!['manual', 'sku_cost', 'current_price'].includes(row.costBasis)) return tr('缺少定价依据');
+  if (row.belowProtection || !Number.isFinite(row.calculatedPrice) || row.calculatedPrice <= 0) return tr('未达到价格保护要求');
+  return '';
+}
+
+function hasCostEvidence(row: PricingPreviewLine) {
+  return !!row.currency && !row.placeholder && (row.costBasis === 'manual' || row.costBasis === 'sku_cost');
+}
+
+function amount(value?: number) {
+  return typeof value === 'number' && Number.isFinite(value) ? value.toFixed(2) : '—';
+}
+
+export default function PricingApplyModal(props: Props) {
+  // A change of scope discards the entire preview, including the confirmation checkbox.
+  const { open, mode, productId, productIds, listFilters } = props;
+  const { status, source, keyword } = listFilters ?? {};
+  const key = JSON.stringify([mode, productId, productIds, status, source, keyword]);
+  return open ? <PricingSession key={key} {...props} listFilters={{ status, source, keyword }} /> : null;
+}
+
+function PricingSession({ open, onClose, onApplied, mode, productId, productIds, listFilters }: Props) {
   useLanguage();
-  const [form] = Form.useForm();
+  const { can, readonly } = usePermission();
+  const canApply = !readonly && can(PERMISSIONS.PRODUCT_WRITE);
+  const [form] = Form.useForm<RuleFields>();
   const [step, setStep] = useState<'form' | 'preview' | 'done'>('form');
   const [loading, setLoading] = useState(false);
   const [preview, setPreview] = useState<PricingPreviewLine[]>([]);
   const [summary, setSummary] = useState<PricingApplySummary | null>(null);
+  const [checked, setChecked] = useState<{ fields: RuleFields; revision: string }>();
   const [confirmApply, setConfirmApply] = useState(false);
+  const [allVisible, setAllVisible] = useState(false);
+  const guard = useMemo(createTenantReadGuard, []);
+  const busy = useRef(false);
+  useEffect(() => () => guard.invalidate(), [guard]);
+  const unfiltered = mode === 'batch' && !productIds?.length &&
+    ![listFilters?.keyword, listFilters?.status, listFilters?.source].some((v) => v?.trim());
+  const blocked = !checked || !preview.length || preview.some((row) => !!priceIssue(row));
+  const hasFallback = preview.some((row) => row.costBasis === 'current_price');
 
-  const reset = useCallback(() => {
-    setStep('form');
-    setPreview([]);
-    setSummary(null);
-    setConfirmApply(false);
-    form.setFieldsValue({
-      platform: 'tiktok',
-      markupType: 'percent',
-      costSource: 'collected',
-      markupPercent: 30,
-      markupAmount: 0,
-      markupMultiplier: 1.5,
-      manualCostPrice: undefined,
-      shippingCost: 0,
-      weight: undefined,
-      shippingCostPerWeight: 0,
-      platformCommissionPercent: 0,
-      minProfit: 0,
-      minMarginPercent: 10,
-      exchangeRate: 1,
-      roundingMode: '.99',
-      minPublishPrice: undefined,
+  const request = async (fields: RuleFields, revision?: string) => {
+    const { platform, ...rule } = fields;
+    const body = { platform, rule, confirm: Boolean(revision), previewRevision: revision };
+    if (mode === 'product') {
+      if (!productId) throw new Error(tr('无效的商品 ID'));
+      return applyProductPricing(productId, body);
+    }
+    if (unfiltered && !allVisible) throw new Error(tr('请先勾选商品'));
+    return batchApplyProductPricing({
+      ...body, productIds: productIds?.length ? [...productIds] : undefined,
+      filters: productIds?.length ? undefined : listFilters, confirmAll: unfiltered && allVisible,
     });
-  }, [form]);
+  };
 
-  useEffect(() => {
-    if (open) reset();
-  }, [open, reset]);
+  const back = () => {
+    setChecked(undefined);
+    setConfirmApply(false);
+    setPreview([]);
+    setStep('form');
+  };
 
-  const buildRule = (vals: Record<string, unknown>): PricingRule => ({
-    costSource: vals.costSource as PricingRule['costSource'],
-    manualCostPrice: vals.manualCostPrice as number | undefined,
-    markupType: vals.markupType as PricingRule['markupType'],
-    markupPercent: vals.markupPercent as number | undefined,
-    markupAmount: vals.markupAmount as number | undefined,
-    markupMultiplier: vals.markupMultiplier as number | undefined,
-    shippingCost: vals.shippingCost as number | undefined,
-    weight: vals.weight as number | undefined,
-    shippingCostPerWeight: vals.shippingCostPerWeight as number | undefined,
-    platformCommissionPercent: vals.platformCommissionPercent as number | undefined,
-    minProfit: vals.minProfit as number | undefined,
-    minMarginPercent: vals.minMarginPercent as number | undefined,
-    minPublishPrice: vals.minPublishPrice as number | undefined,
-    roundingMode: vals.roundingMode as PricingRule['roundingMode'],
-    exchangeRate: vals.exchangeRate as number | undefined,
-  });
-
-  const runPreview = async () => {
-    const vals = await form.validateFields();
-    const rule = buildRule(vals);
+  const runPreview = async (fields: RuleFields) => {
+    if (step !== 'form' || busy.current || (unfiltered && !allVisible)) return;
+    busy.current = true;
+    const current = guard.begin();
     setLoading(true);
     try {
-      let res: PricingApplySummary;
-      if (mode === 'product' && productId) {
-        res = await applyProductPricing(productId, {
-          platform: vals.platform,
-          rule,
-          confirm: false,
-        });
-      } else {
-        const hasScope =
-          (productIds?.length ?? 0) > 0 ||
-          Boolean(listFilters?.keyword || listFilters?.status || listFilters?.source);
-        res = await batchApplyProductPricing({
-          productIds: productIds?.length ? productIds : undefined,
-          filters: listFilters,
-          platform: vals.platform,
-          rule,
-          confirm: false,
-          confirmAll: !hasScope && (productIds?.length ?? 0) === 0,
-        });
+      const result = await request(fields);
+      if (!current()) return;
+      if (!result?.skuCount) {
+        message.warning(tr('没有可计算的商品规格'));
+        return;
       }
-      setPreview(res.preview ?? []);
+      if (!result.previewRevision || !Array.isArray(result.preview) || result.preview.length !== result.skuCount || result.preview.some((row) => !row?.productSkuId || !row.productId)) throw new Error(tr('试算失败'));
+      setChecked({ fields, revision: result.previewRevision });
+      setPreview(result.preview);
+      setConfirmApply(false);
       setStep('preview');
-      if ((res.skuCount ?? 0) === 0) {
-        message.warning(tr("没有可计算的商品规格"));
-      }
-    } catch (e: unknown) {
-      message.error((e as Error)?.message || tr("试算失败"));
+    } catch (error) {
+      if (current()) message.error(pricingError(error, tr('试算失败')));
     } finally {
-      setLoading(false);
+      busy.current = false;
+      if (current()) setLoading(false);
     }
   };
 
   const runApply = async () => {
-    if (!confirmApply) {
-      message.warning(tr("请勾选确认后再应用"));
-      return;
-    }
-    const vals = form.getFieldsValue();
-    const rule = buildRule(vals);
+    if (busy.current || !canApply || !confirmApply || blocked || !checked) return;
+    busy.current = true;
+    const current = guard.begin();
     setLoading(true);
     try {
-      let res: PricingApplySummary;
-      if (mode === 'product' && productId) {
-        res = await applyProductPricing(productId, {
-          platform: vals.platform,
-          rule,
-          confirm: true,
-        });
-      } else {
-        const hasScope =
-          (productIds?.length ?? 0) > 0 ||
-          Boolean(listFilters?.keyword || listFilters?.status || listFilters?.source);
-        res = await batchApplyProductPricing({
-          productIds: productIds?.length ? productIds : undefined,
-          filters: listFilters,
-          platform: vals.platform,
-          rule,
-          confirm: true,
-          confirmAll: !hasScope && (productIds?.length ?? 0) === 0,
-        });
-      }
-      setSummary(res);
+      const result = await request(checked.fields, checked.revision);
+      if (!current()) return;
+      setSummary(result);
       setStep('done');
-      message.success(trFormat('已更新 {count} 个商品规格的销售价', { count: res.updated ?? 0 }));
+      message.success(trFormat('已更新 {count} 个商品规格的销售价', { count: result.updated ?? 0 }));
       onApplied?.();
-    } catch (e: unknown) {
-      message.error((e as Error)?.message || tr("应用失败"));
+    } catch (error) {
+      if (!current()) return;
+      back();
+      message.error(pricingError(error, tr('应用失败')));
     } finally {
-      setLoading(false);
+      busy.current = false;
+      if (current()) setLoading(false);
     }
   };
 
@@ -178,21 +155,22 @@ export default function PricingApplyModal({
     <Modal
       title={mode === 'product' ? tr("应用定价规则") : tr("批量设置发布价")}
       open={open}
-      onCancel={onClose}
-      width={880}
+      onCancel={() => { if (!loading) onClose(); }}
+      closable={!loading}
+      width="min(1080px, calc(100vw - 32px))"
       destroyOnHidden
       footer={
         step === 'form' ? (
           <Space size="middle" className="tm-action-space">
-            <Button onClick={onClose}>{tr("取消")}</Button>
-            <Button type="primary" loading={loading} onClick={() => void runPreview()}>
+            <Button disabled={loading} onClick={onClose}>{tr("取消")}</Button>
+            <Button type="primary" loading={loading} disabled={unfiltered && !allVisible} onClick={() => form.submit()}>
               {tr("预览试算")}
             </Button>
           </Space>
         ) : step === 'preview' ? (
           <Space size="middle" className="tm-action-space">
-            <Button onClick={() => setStep('form')}>{tr("返回修改")}</Button>
-            <Button type="primary" loading={loading} disabled={!confirmApply} onClick={() => void runApply()}>
+            <Button disabled={loading} onClick={back}>{tr("返回修改")}</Button>
+            <Button type="primary" loading={loading} disabled={!canApply || !confirmApply || blocked} onClick={() => void runApply()}>
               {tr("确认应用")}
             </Button>
           </Space>
@@ -203,15 +181,20 @@ export default function PricingApplyModal({
         )
       }
     >
-      {step === 'form' && (
-        <>
+      <div hidden={step !== 'form'}>
           <Alert
             type="info"
             showIcon
             style={{ marginBottom: 16 }}
             message={tr("仅更新本地商品规格销售价，不会自动刊登到平台")}
           />
-          <Form form={form} layout="vertical" initialValues={defaultRule()}>
+          {unfiltered && (
+            <Checkbox disabled={loading} checked={allVisible} onChange={(e) => setAllVisible(e.target.checked)}>
+              {tr('试算全部可见商品')}
+            </Checkbox>
+          )}
+          <Form form={form} layout="vertical" initialValues={defaults} onFinish={runPreview} disabled={loading}
+            style={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fit, minmax(min(100%, 280px), 1fr))', columnGap: 20 }}>
             <Form.Item name="platform" label={tr("目标平台（用于读取平台默认加价）")} rules={[{ required: true }]}>
               <Select
                 options={[
@@ -240,7 +223,8 @@ export default function PricingApplyModal({
                 ]}
               />
             </Form.Item>
-            <Form.Item name="manualCostPrice" label={tr("手动成本价")}>
+            <Form.Item name="manualCostPrice" label={tr('手动成本价')} dependencies={['costSource']}
+              rules={[({ getFieldValue }) => ({ required: getFieldValue('costSource') === 'manual', type: 'number', min: 0 })]}>
               <InputNumber min={0} precision={2} style={{ width: '100%' }} />
             </Form.Item>
             <Form.Item name="markupPercent" label={tr("加价比例（%）")}>
@@ -290,42 +274,57 @@ export default function PricingApplyModal({
               />
             </Form.Item>
           </Form>
-        </>
-      )}
+      </div>
       {step === 'preview' && (
         <>
-          <Typography.Paragraph>
-            {tr("将影响")} <Typography.Text strong>{preview.length}</Typography.Text> {tr("个规格。确认后将写入本地")}{' '}
-            <Typography.Text code>price</Typography.Text> {tr("字段。")}
-          </Typography.Paragraph>
+          <Typography.Paragraph>{trFormat('共 {count} 个规格', { count: preview.length })}</Typography.Paragraph>
+          {hasFallback && <Alert type="warning" showIcon message={tr('部分规格以当前售价试算，不代表采购成本，未展示其预估利润。')} />}
+          {blocked && <Alert type="error" showIcon message={tr('请先处理异常规格，再重新试算。')} />}
           <Table<PricingPreviewLine>
             size="small"
             rowKey="productSkuId"
             pagination={{ pageSize: 10 }}
             dataSource={preview}
-            scroll={{ x: 720 }}
+            scroll={{ x: 1210 }}
             columns={[
-              { title: tr("规格"), dataIndex: 'skuName', ellipsis: true },
-              { title: tr("成本价"), dataIndex: 'costPrice', width: 90, render: (v) => (v != null ? Number(v).toFixed(2) : '—') },
-              { title: tr("含运费成本"), dataIndex: 'landedCost', width: 110, render: (v) => (v != null ? Number(v).toFixed(2) : '—') },
-              { title: tr("当前价"), dataIndex: 'currentPrice', width: 90, render: (v) => (v != null ? Number(v).toFixed(2) : '—') },
-              { title: tr("计算后"), dataIndex: 'calculatedPrice', width: 90, render: (v) => Number(v).toFixed(2) },
-              { title: tr("佣金"), dataIndex: 'commissionFee', width: 80, render: (v) => (v != null ? Number(v).toFixed(2) : '—') },
               {
-                title: tr("预估利润"),
-                dataIndex: 'estimatedProfit',
-                width: 96,
-                render: (v) => {
-                  const n = Number(v ?? 0);
-                  return <span style={{ color: n < 0 ? 'var(--ant-color-error)' : 'var(--ant-color-success)' }}>{n.toFixed(2)}</span>;
-                },
+                title: tr('规格'), width: 174,
+                render: (_, row) => (
+                  <Space direction="vertical" size={2}>
+                    <Typography.Link target="_blank" rel="noopener noreferrer" href={`/product/drafts/${encodeURIComponent(row.productId)}?tab=skus&section=local-skus`}>
+                      {row.skuCode || row.skuName || row.productSkuId}
+                    </Typography.Link>
+                    {priceIssue(row) && <Tag color="error">{priceIssue(row)}</Tag>}
+                  </Space>
+                ),
               },
-              { title: tr("利润率"), dataIndex: 'profitMarginPercent', width: 86, render: (v) => (v != null ? `${Number(v).toFixed(2)}%` : '—') },
+              { title: tr('币种'), dataIndex: 'currency', width: 78 },
+              { title: tr('成本依据'), width: 136, render: (_, row) => {
+                if (row.costBasis === 'current_price') return <Tag color="warning">{tr('当前价')}</Tag>;
+                if (row.costBasis === 'manual') return tr('手动成本价');
+                return row.costBasis === 'sku_cost' ? tr('规格成本价') : '—';
+              } },
+              { title: tr('试算基数'), dataIndex: 'basePrice', width: 94, render: (v, row) => row.costBasis === 'missing' ? '—' : amount(v) },
+              { title: tr('运费'), dataIndex: 'shippingCost', width: 90, render: amount },
+              { title: tr('含运费成本'), dataIndex: 'landedCost', width: 116, render: (v, row) => row.costBasis === 'missing' ? '—' : amount(v) },
+              { title: tr('当前价'), dataIndex: 'currentPrice', width: 94, render: amount },
+              { title: tr('计算后'), dataIndex: 'calculatedPrice', width: 96, render: amount },
+              { title: tr('佣金'), dataIndex: 'commissionFee', width: 86, render: amount },
+              {
+                title: tr('预估利润'), width: 100,
+                render: (_, row) => !hasCostEvidence(row) ? '—' : (
+                  <Typography.Text type={row.estimatedProfit != null && row.estimatedProfit < 0 ? 'danger' : undefined}>
+                    {amount(row.estimatedProfit)}
+                  </Typography.Text>
+                ),
+              },
+              { title: tr('利润率'), width: 96, render: (_, row) => !hasCostEvidence(row) || row.profitMarginPercent == null ? '—' : `${amount(row.profitMarginPercent)}%` },
               {
                 title: tr("差额"),
                 dataIndex: 'delta',
                 width: 80,
-                render: (v) => {
+                render: (v, row) => {
+                  if (row.currentPrice == null || !Number.isFinite(v)) return '—';
                   const n = Number(v);
                   const color = n > 0 ? 'var(--ant-color-success)' : n < 0 ? 'var(--ant-color-error)' : undefined;
                   return <span style={{ color }}>{n >= 0 ? `+${n.toFixed(2)}` : n.toFixed(2)}</span>;
@@ -338,7 +337,7 @@ export default function PricingApplyModal({
             showIcon
             style={{ marginTop: 12 }}
             message={
-              <Checkbox checked={confirmApply} onChange={(e) => setConfirmApply(e.target.checked)}>
+              <Checkbox disabled={loading || blocked || !canApply} checked={confirmApply} onChange={(e) => setConfirmApply(e.target.checked)}>
                 {tr("我确认将上述计算结果写入本地规格销售价（不自动刊登）")}
               </Checkbox>
             }

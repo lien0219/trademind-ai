@@ -142,6 +142,10 @@ Profile 导出：`GET /api/v1/auth/profile` → `permissions[]`
 | `/collect/browser-profiles` | `product.view` / `product.write`，profile 同租户 | 列表与逐项操作校验租户；旧数据仅按可信创建人回填归属 |
 | `/collect/rules`、规则 AI、采集入口 | 商品读/写权限、当前租户；店铺操作再校验店铺范围 | 未授权请求在调用采集端或 Provider 前拒绝 |
 | AI Prompt、文件 | 对应读写能力；资源租户和店铺范围 | 无权限不能靠直接 URL 绕过页面控制 |
+| 补货建议与库存周转 | 基础列表与 CSV 需 `procurement.view`；指定分析周期还需 `inventory.view` | 仅读当前企业、指定启用仓的规格汇总，不返回订单行或客户信息。无库存查看权限时仅显示基础建议。草稿仍单独要求 `procurement.manage` 并人工确认。 |
+| 采购跟单与供应商表现 | 采购单列表 `procurement.view`；单供应商表现同时要求 `supplier.view`、`procurement.view` | 取当前企业的供应商、订单、收货与退货，跨租户供应商详情 404。只读查询不返回供应商联系方式，不执行采购或库存操作。 |
+| 本地 SKU 定价 | `product.view` 试算、`product.write` 确认，限本租户及已授权商品 | 预览版本不能代替权限；只读禁止写入，明确选择中有不可见记录时整批拒绝 |
+| 批量商品文案 | `product.view` 检查/读取；非只读 `ai_text.apply` 创建、修改、重试与复核 | 子项按父批次归属过滤；整批商品都必须可见。空店铺授权与管理员全范围严格区分 |
 | AI 批次、商品图片批次与图片任务 | `product.view`、`ai_text.apply` / `ai_image.apply`；批次、子任务、商品、图片、文件统一校验租户 | 重试按任务类型授权；跨租户输入在 Provider/队列调用前拒绝；Worker、租约、评分和清理延续任务租户 |
 | 客服消息同步、运营总览与订单关联店铺 | `customer.view` / `customer.operate` 等模块权限，租户及店铺范围 | 同步任务详情/重试、后台自动回复扫描、汇总/最近记录不跨租户；关联店铺摘要不能泄露未授权店铺 |
 | Douyin preflight / runtime | 对应配置/商品能力及受控租户上下文 | 只读检查和受控动作保持既有生产能力边界 |

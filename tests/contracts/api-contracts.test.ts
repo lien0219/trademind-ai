@@ -134,6 +134,7 @@ describe("TradeMind API contract registry", () => {
         "POST /api/v1/tenant/invitations/accept",
         "POST /api/v1/tenant/members/leave",
         "GET /api/v1/purchase-orders",
+        "GET /api/v1/procurement/supplier-performance",
         "GET /api/v1/procurement/replenishment-suggestions",
         "POST /api/v1/purchase-orders",
         "POST /api/v1/purchase-orders/from-replenishment",
@@ -242,16 +243,34 @@ describe("TradeMind API contract registry", () => {
     expect(endpoint("POST /api/v1/purchase-returns/:id/complete")?.requestBody).toEqual(["expectedRevision", "idempotencyKey", "reason"]);
   });
 
+  it("keeps follow-up and supplier metrics read-only with explicit scopes", () => {
+    const orders = contracts.endpoints.find((item) => routeKey(item) === "GET /api/v1/purchase-orders");
+    expect(orders?.query).toEqual(["page", "pageSize", "orderNo", "supplierId", "warehouseId", "status", "minWaitingDays", "pendingSkuId"]);
+    expect(orders?.requiredResponseFields).toEqual(["list", "total", "followUp"]);
+    const performance = contracts.endpoints.find((item) => routeKey(item) === "GET /api/v1/procurement/supplier-performance");
+    expect(performance).toMatchObject({
+      auth: true, query: ["supplierId"], requiredPermission: "procurement.view", additionalPermission: "supplier.view",
+      requiredResponseFields: ["supplierId", "sampleSize", "hasMore", "currencies", "priceChanges", "excluded"],
+    });
+  });
+
   it("defines the warehouse-bound replenishment and confirmed-draft contracts", () => {
     const endpoint = (key: string) => contracts.endpoints.find((item) => routeKey(item) === key);
     expect(endpoint("GET /api/v1/procurement/replenishment-suggestions")?.query).toEqual([
       "warehouseId",
       "keyword",
       "status",
+      "analysisDays",
+      "risk",
       "page",
       "pageSize",
       "format",
     ]);
+    const analysis = endpoint("GET /api/v1/procurement/replenishment-suggestions")?.analysis;
+    expect(analysis?.days).toEqual([7, 30, 90]);
+    expect(analysis?.additionalPermission).toBe("inventory.view");
+    expect(analysis?.risk).toEqual(expect.arrayContaining(["ledger_gap", "short_history", "no_outbound", "slow_moving", "lead_shortfall"]));
+    expect(analysis?.requiredFields).toEqual(["analysisAsOf", "list[].analysis.days", "list[].analysis.risk"]);
     expect(endpoint("GET /api/v1/procurement/replenishment-suggestions")?.requiredPermission).toBe("procurement.view");
     expect(endpoint("POST /api/v1/purchase-orders/from-replenishment")?.requestBody).toEqual([
       "idempotencyKey",

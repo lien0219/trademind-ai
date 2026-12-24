@@ -1,5 +1,5 @@
 import { getJSON, getWithParams, postJSON } from './request';
-import type { CollectTaskRow, Pagination } from './collectTasks';
+import type { CollectQualityFilter, CollectTaskRow, Pagination } from './collectTasks';
 
 export type CollectBatchRow = {
   id: string;
@@ -57,7 +57,7 @@ export async function getCollectBatch(id: string) {
 
 export async function queryCollectBatchTasks(
   batchId: string,
-  params: { page?: number; pageSize?: number; status?: string },
+  params: CollectQualityFilter & { page?: number; pageSize?: number; status?: string },
 ) {
   return getWithParams<{ list: CollectTaskRow[]; pagination: Pagination }>(
     `/api/v1/collect/batches/${batchId}/tasks`,
@@ -65,6 +65,8 @@ export async function queryCollectBatchTasks(
       page: params.page,
       pageSize: params.pageSize,
       status: params.status,
+      quality: params.quality,
+      missingField: params.missingField,
     },
   );
 }

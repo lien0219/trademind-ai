@@ -36,6 +36,25 @@ describe('replenishment suggestions API service', () => {
     });
   });
 
+  it('preserves a verified zero and keeps missing metrics absent on the read-only analysis query', async () => {
+    const list = [
+      { analysis: { days: 7, risk: 'no_outbound', outbound: 0 } },
+      { analysis: { days: 7, risk: 'short_history' } },
+    ];
+    requestMock.mockResolvedValue({ code: 0, message: 'ok', data: { list } });
+    const params = { warehouseId: 'warehouse-1', analysisDays: 7 } as const;
+    const result = await queryReplenishmentSuggestions(params);
+    expect(requestMock).toHaveBeenLastCalledWith('/api/v1/procurement/replenishment-suggestions', {
+      method: 'GET', params: expect.objectContaining(params),
+    });
+    expect(result.list[0].analysis?.outbound).toBe(0);
+    expect(result.list[1].analysis?.outbound).toBeUndefined();
+    await queryReplenishmentSuggestions({ ...params, risk: 'short_history' });
+    expect(requestMock).toHaveBeenLastCalledWith('/api/v1/procurement/replenishment-suggestions', {
+      method: 'GET', params: expect.objectContaining({ ...params, risk: 'short_history' }),
+    });
+  });
+
   it('downloads CSV through the authenticated request client', async () => {
     requestMock.mockResolvedValue(new Blob(['仓库,商品']) as never);
     const createObjectURL = vi.fn(() => 'blob:replenishment');
@@ -53,6 +72,11 @@ describe('replenishment suggestions API service', () => {
     expect(createObjectURL).toHaveBeenCalledWith(expect.any(Blob));
     expect(click).toHaveBeenCalled();
     expect(revokeObjectURL).toHaveBeenCalledWith('blob:replenishment');
+    await downloadReplenishmentSuggestions({ warehouseId: 'warehouse-1', analysisDays: 90, risk: 'slow_moving' });
+    expect(requestMock).toHaveBeenLastCalledWith(
+      '/api/v1/procurement/replenishment-suggestions?warehouseId=warehouse-1&format=csv&analysisDays=90&risk=slow_moving',
+      { method: 'GET', responseType: 'blob' },
+    );
     click.mockRestore();
   });
 

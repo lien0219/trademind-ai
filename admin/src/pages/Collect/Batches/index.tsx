@@ -778,7 +778,9 @@ export default function CollectBatchesPage() {
                     <span>{tr("总链接")}{activeBatch.totalCount}</span>
                     <span>{tr("执行成功")}{activeBatch.successCount}</span>
                     {(activeBatch.partialResultCount ?? 0) > 0 ? (
-                      <span>{tr("字段待核对")}{activeBatch.partialResultCount}</span>
+                      <Link to={`/collect/tasks?batchId=${encodeURIComponent(activeBatch.id)}&quality=partial`}>
+                        {tr('字段待核对')} {activeBatch.partialResultCount}
+                      </Link>
                     ) : null}
                     <span>{tr("失败")}{activeBatch.failedCount}</span>
                     <span>{tr("取消")}{activeBatch.cancelledCount}</span>

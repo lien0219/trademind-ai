@@ -82,13 +82,13 @@ func (c *Catalog) ObserveCollectQuality(source string, batch bool, quality strin
 			field = "price"
 		case "currency":
 			field = "currency"
-		case "mainimage", "mainimages":
+		case "mainimage", "mainimages", "main_images":
 			field = "main_images"
-		case "descriptionimages", "detailimages":
+		case "descriptionimages", "detailimages", "description_images", "detail_images", "detailimagescount":
 			field = "description_images"
-		case "attributes":
+		case "attributes", "attributescount":
 			field = "attributes"
-		case "skus":
+		case "skus", "sku":
 			field = "skus"
 		case "stock":
 			field = "stock"

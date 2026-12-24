@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/admin.fixture';
 import { e2eUser } from '../mocks/auth';
 import { ok } from '../mocks/envelope';
-import { E2E_ORDER_PROFIT_ORDER_ID } from '../mocks/order-profits';
+import { E2E_ORDER_PROFIT_ORDER_ID, e2eOrderProfitDetail } from '../mocks/order-profits';
 import {
   expectDrawerWithinViewport,
   expectHeaderContentAligned,
@@ -52,6 +52,30 @@ test.describe('@smoke order profit estimates', () => {
       await admin.writeGuard.expectRequestCount('unexpected', 0);
     });
   }
+
+  test('filters missing cost evidence without calculating a profit from partial amounts', async ({ admin, page }) => {
+    await page.route(`**/api/v1/order-profits/${E2E_ORDER_PROFIT_ORDER_ID}`, async (route) => {
+      const detail = {
+        ...e2eOrderProfitDetail,
+        status: 'pending', estimatedProfitMinor: null, estimatedMarginBps: null,
+        components: {
+          ...e2eOrderProfitDetail.components,
+          freight: { status: 'missing', amountMinor: null, knownAmountMinor: 0, currency: 'CNY', source: '', reason: 'E2E 缺失运费' },
+        },
+        issues: [{ code: 'missing', component: 'freight', message: 'E2E 缺失运费' }],
+      };
+      await route.fulfill({ json: ok(detail) });
+    });
+    await admin.goto(`/finance/order-profits?drawer=order-profit&id=${E2E_ORDER_PROFIT_ORDER_ID}`);
+    const drawer = page.getByRole('dialog');
+    await expect(drawer).toContainText('E2E 蓝牙耳机');
+    await drawer.getByRole('checkbox', { name: '仅看费用缺口' }).check();
+    await expect(drawer).not.toContainText('E2E 蓝牙耳机');
+    await expect(drawer.getByRole('cell', { name: 'E2E 缺失运费' })).toBeVisible();
+    await drawer.getByRole('checkbox', { name: '仅看费用缺口' }).uncheck();
+    await expect(drawer).toContainText('E2E 蓝牙耳机');
+    await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
 
   test('keeps CSV unavailable to readonly viewers', async ({ admin, page }) => {
     await page.route('**/api/v1/auth/profile', async (route) => {

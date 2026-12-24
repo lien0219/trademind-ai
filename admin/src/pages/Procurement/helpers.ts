@@ -39,3 +39,16 @@ export function remainingQuantity(quantity: number, receivedQuantity: number) {
 export function canReceivePurchaseOrder(status: PurchaseOrderStatus | string) {
   return status === 'approved' || status === 'partially_received';
 }
+
+// Supplier totals are minor-unit strings: never round a large purchase amount through Number.
+export function formatSupplierAmount(minor: string, currency: string) {
+  if (typeof minor !== 'string' || !/^\d+$/.test(minor) || !/^[A-Z]{3}$/.test(currency)) return '—';
+  const digits = minor.padStart(3, '0');
+  return `${currency} ${digits.slice(0, -2)}.${digits.slice(-2)}`;
+}
+
+export function formatReturnRate(bps?: number) {
+  if (bps == null || !Number.isInteger(bps) || bps < 0 || bps > 10000) return '—';
+  const digits = String(bps).padStart(3, '0');
+  return `${digits.slice(0, -2)}.${digits.slice(-2)}%`;
+}

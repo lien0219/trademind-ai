@@ -104,11 +104,17 @@ func (h *Handler) ListBatchTasks(c *gin.Context) {
 		return
 	}
 	q := ListQuery{
-		Page:     atoiCollectQP(c, "page", 1),
-		PageSize: atoiCollectQP(c, "pageSize", 20),
-		Status:   c.Query("status"),
+		Quality:      c.Query("quality"),
+		MissingField: c.Query("missingField"),
+		Page:         atoiCollectQP(c, "page", 1),
+		PageSize:     atoiCollectQP(c, "pageSize", 20),
+		Status:       c.Query("status"),
 	}
 	res, err := h.Svc.ListBatchTasks(c, batchID, q)
+	if errors.Is(err, errQualityFilter) {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, errQualityFilter.Error())
+		return
+	}
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			response.Fail(c, 404, response.CodeNotFound, "not found")

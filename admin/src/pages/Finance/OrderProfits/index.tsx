@@ -11,6 +11,7 @@ import { history } from '@umijs/max';
 import {
   Alert,
   Button,
+  Checkbox,
   DatePicker,
   Descriptions,
   Input,
@@ -162,6 +163,7 @@ export default function OrderProfitsPage() {
   const [filterSourceError, setFilterSourceError] = useState('');
   const [listError, setListError] = useState('');
   const [detail, setDetail] = useState<OrderProfitDetail>();
+  const [onlyGaps, setOnlyGaps] = useState(false);
   const [detailLoading, setDetailLoading] = useState(false);
   const [detailError, setDetailError] = useState('');
   const [exporting, setExporting] = useState(false);
@@ -229,6 +231,7 @@ export default function OrderProfitsPage() {
 
   const loadDetail = useCallback(async (orderId: string) => {
     const isCurrent = detailReadGuard.begin();
+    setOnlyGaps(false);
     setDetail(undefined);
     setDetailLoading(true);
     setDetailError('');
@@ -372,9 +375,11 @@ export default function OrderProfitsPage() {
       width: 120,
       render: (_, row) => (
         <Tooltip title={row.issues.map((issue) => issue.message).join('；')}>
-          <Typography.Text type={row.issues.length ? 'warning' : 'secondary'}>
-            {row.issues.length ? trFormat("{value0} 项", { value0: String(row.issues.length) }) : tr('无')}
-          </Typography.Text>
+          {row.issues.length ? (
+            <Button type="link" size="small" onClick={() => drawer.openDrawer(row.orderId)}>
+              {trFormat("{value0} 项", { value0: String(row.issues.length) })}
+            </Button>
+          ) : <Typography.Text type="secondary">{tr('无')}</Typography.Text>}
         </Tooltip>
       ),
     },
@@ -622,13 +627,16 @@ export default function OrderProfitsPage() {
                   description={detail.issues.map((issue) => `${COMPONENT_LABELS[issue.component] || issue.component}：${issue.message}`).join('；')}
                 />
               ) : null}
+              {(componentRows.some((row) => row.status !== 'available') || detail.productCostLines?.some((line) => line.status !== 'available')) && (
+                <Checkbox checked={onlyGaps} onChange={(e) => setOnlyGaps(e.target.checked)}>{tr('仅看费用缺口')}</Checkbox>
+              )}
               <Table
                 rowKey="key"
                 size="small"
                 pagination={false}
                 scroll={{ x: 1000 }}
                 columns={componentColumns}
-                dataSource={componentRows}
+                dataSource={onlyGaps ? componentRows.filter((row) => row.status !== 'available') : componentRows}
               />
               <Typography.Title level={5}>{tr('商品成本明细')} </Typography.Title>
               <Table<ProductCostLine>
@@ -637,8 +645,8 @@ export default function OrderProfitsPage() {
                 pagination={false}
                 scroll={{ x: 1510 }}
                 columns={costColumns}
-                dataSource={detail.productCostLines || []}
-                locale={{ emptyText: tr('暂无订单商品明细') }}
+                dataSource={onlyGaps ? detail.productCostLines?.filter((row) => row.status !== 'available') : detail.productCostLines || []}
+                locale={{ emptyText: onlyGaps ? tr('无') : tr('暂无订单商品明细') }}
               />
               <Space wrap>
                 <Button icon={<LinkOutlined />} onClick={() => history.push(`/orders/${encodeURIComponent(detail.orderId)}`)}>

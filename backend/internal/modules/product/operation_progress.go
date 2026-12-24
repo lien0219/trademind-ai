@@ -67,6 +67,8 @@ func operationActionFor(productID uuid.UUID, step ProductOperationStep) operatio
 		return operationAction{"generate_description", "去生成描述", base + "?tab=basic&section=description"}
 	case OperationStepImages:
 		return operationAction{"process_images", "去处理图片", base + "?tab=images"}
+	case OperationStepSKUReview:
+		return operationAction{"review_skus", "核对规格", base + "?tab=skus&section=local-skus"}
 	case OperationStepPricing:
 		return operationAction{"set_price", "去设置价格", base + "?tab=skus&section=pricing"}
 	case OperationStepAttributes:
@@ -103,10 +105,16 @@ func (s *Service) GetOperationProgress(ctx context.Context, productID uuid.UUID)
 	}
 	var ready *OperationReadinessResult
 	if s.Readiness != nil {
-		ready, _ = s.Readiness(ctx, OperationReadinessRequest{
+		ready, err = s.Readiness(ctx, OperationReadinessRequest{
 			ProductID: productID,
 			Mode:      "draft",
 		})
+		if err != nil {
+			return nil, fmt.Errorf("product: readiness unavailable: %w", err)
+		}
+		if ready == nil {
+			return nil, fmt.Errorf("product: readiness unavailable")
+		}
 	}
 	return buildOperationProgress(operationFacts{
 		Product:        &p,
@@ -194,6 +202,9 @@ func buildOperationProgress(f operationFacts) *ProductOperationProgress {
 	warnings := make([]ProductOperationWarning, 0)
 	addBlocker := func(step ProductOperationStep, code, title, msg string) {
 		act := operationActionFor(p.ID, step)
+		if code == "sku.compatibility_placeholder" {
+			act = operationActionFor(p.ID, OperationStepSKUReview)
+		}
 		blockers = append(blockers, ProductOperationIssue{
 			Code: code, Title: title, Message: msg, Severity: "failed",
 			ActionLabel: act.Label, ActionKey: act.Key, ActionURL: act.URL,
@@ -259,10 +270,22 @@ func buildOperationProgress(f operationFacts) *ProductOperationProgress {
 		addWarning(OperationStepImages, "image.low_quality", "图片建议复核", "存在低质量或需人工复核的图片处理结果。")
 	}
 
-	if pricingOK(p) {
+	placeholder := false
+	for _, sku := range p.SKUs {
+		if IsCompatibilityPlaceholderSKU(sku) {
+			placeholder = true
+			break
+		}
+	}
+	priceOK := pricingOK(p)
+	if priceOK {
 		stepStatus[OperationStepPricing] = "done"
 	} else {
 		addBlocker(OperationStepPricing, "pricing.price_invalid", "销售价格待设置", "请为每个 SKU 填写有效销售价，并确认币种。")
+	}
+
+	if placeholder && f.Readiness == nil {
+		addBlocker(OperationStepPricing, "sku.compatibility_placeholder", "待核对规格", "请按来源页面核对并替换占位规格。")
 	}
 
 	if attributesOK(p) {
@@ -280,14 +303,12 @@ func buildOperationProgress(f operationFacts) *ProductOperationProgress {
 		}
 	}
 
-	publishReady := stepStatus[OperationStepCollectReview] == "done" &&
-		stepStatus[OperationStepTitle] == "done" &&
-		stepStatus[OperationStepDescription] == "done" &&
-		stepStatus[OperationStepImages] == "done" &&
-		stepStatus[OperationStepPricing] == "done"
-	if f.Readiness != nil {
-		publishReady = publishReady && f.Readiness.CanPublish
-	}
+	basicReady := (p.Status == StatusDraft || p.Status == StatusReady) && sourceOK && titleOK &&
+		validProductDescription(p) && mainOK && priceOK && !placeholder
+	// A list summary never runs the actual readiness check. Do not infer it
+	// from complete content, or from a failed/unavailable check.
+	publishReady := basicReady && f.Readiness != nil && f.Readiness.CanPublish && len(blockers) == 0 &&
+		stepStatus[OperationStepPublishCheck] == "done" && stepStatus[OperationStepCollectReview] == "done"
 	if publishReady {
 		stepStatus[OperationStepReady] = "done"
 	} else if stepStatus[OperationStepReady] == "" {
@@ -307,12 +328,23 @@ func buildOperationProgress(f operationFacts) *ProductOperationProgress {
 	if len(pending) > 0 {
 		current = pending[0]
 	}
+	for _, step := range pending {
+		if stepStatus[step] == "failed" {
+			current = step
+			break
+		}
+	}
 	act := operationActionFor(p.ID, current)
+	currentLabel := operationStepLabels[current]
+	if placeholder && current == OperationStepPricing {
+		act = operationActionFor(p.ID, OperationStepSKUReview)
+		currentLabel = "待核对规格"
+	}
 	return &ProductOperationProgress{
 		ProductID:         p.ID,
 		CompletionPercent: int(float64(len(completed))*100/float64(len(operationStepOrder)) + 0.5),
 		CurrentStep:       current,
-		CurrentStepLabel:  operationStepLabels[current],
+		CurrentStepLabel:  currentLabel,
 		NextActionLabel:   act.Label,
 		NextActionKey:     act.Key,
 		NextActionURL:     act.URL,
@@ -320,6 +352,7 @@ func buildOperationProgress(f operationFacts) *ProductOperationProgress {
 		PendingSteps:      pending,
 		Blockers:          dedupeOperationBlockers(blockers),
 		Warnings:          dedupeOperationWarnings(warnings),
+		BasicReady:        basicReady,
 		PublishReady:      publishReady,
 		UpdatedAt:         p.UpdatedAt,
 		StepStatus:        stepStatus,
@@ -339,6 +372,7 @@ func (p *ProductOperationProgress) Summary() *ProductOperationProgressSummary {
 		NextActionURL:     p.NextActionURL,
 		BlockerCount:      len(p.Blockers),
 		WarningCount:      len(p.Warnings),
+		BasicReady:        p.BasicReady,
 		PublishReady:      p.PublishReady,
 	}
 }
@@ -438,6 +472,9 @@ func appendReadinessIssues(productID uuid.UUID, r *OperationReadinessResult, blo
 	for _, c := range r.Checks {
 		step := readinessStep(c)
 		act := operationActionFor(productID, step)
+		if c.Code == "sku.compatibility_placeholder" {
+			act = operationActionFor(productID, OperationStepSKUReview)
+		}
 		title := strings.TrimSpace(c.Message)
 		if title == "" {
 			title = c.Code

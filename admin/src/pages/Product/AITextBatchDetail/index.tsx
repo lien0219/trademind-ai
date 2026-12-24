@@ -22,14 +22,18 @@ import {
 } from '@/services/aiProductText';
 import { formatDateTime } from '@/utils/formatTime';
 import { Link, history, useParams } from '@umijs/max';
+import { usePermission } from '@/hooks/usePermission';
+import { PERMISSIONS } from '@/utils/permission';
+import { createTenantReadGuard } from '@/utils/tenantAsync';
 import { useUrlQueryState } from '@/hooks/useUrlState';
 import { normalizeSource } from '@/utils/urlState';
 import {
   Alert,
   Button,
   Card,
+  Checkbox,
   Descriptions,
-  Segmented,
+  Select,
   Space,
   Table,
   Tag,
@@ -39,7 +43,12 @@ import {
 import { useCallback, useEffect, useMemo, useState } from 'react';
 
 export default function AITextBatchDetailPage() {
-  useLanguage();
+  const language = useLanguage();
+  const { readonly, can } = usePermission();
+  const canApply = !readonly && can(PERMISSIONS.AI_TEXT_APPLY);
+  const readGuard = useMemo(createTenantReadGuard, []);
+  const [warningsOnly, setWarningsOnly] = useState(false);
+  const [readFailed, setReadFailed] = useState(false);
   const { id } = useParams<{ id: string }>();
   const { state: urlState, setState: setUrlState } = useUrlQueryState<{
     itemId?: string;
@@ -58,54 +67,86 @@ export default function AITextBatchDetailPage() {
 
   const reload = useCallback(async () => {
     if (!id) return;
+    const current = readGuard.begin();
     setLoading(true);
     try {
-      const useFilter = focusItemId ? undefined : statusFilter === 'all' ? undefined : statusFilter;
+      const useFilter = focusItemId || statusFilter === 'all' ? undefined : statusFilter;
       const res = await fetchAiProductTextBatchDetail(id, useFilter);
+      if (!current()) return;
+      setReadFailed(false);
       setDetail(res);
+      setSelectedKeys((keys) => keys.filter((key) => res.items.some((item) =>
+        item.id === key && (item.status === 'pending_review' || item.status === 'success'),
+      )));
     } catch (e: unknown) {
+      if (!current()) return;
+      setReadFailed(true);
+      setDetail(null);
+      setSelectedKeys([]);
+      setReviewItem(null);
+      setReviewOpen(false);
       message.error((e as Error)?.message || tr("加载失败"));
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [id, statusFilter, focusItemId]);
+  }, [id, statusFilter, focusItemId, readGuard]);
+
+  useEffect(() => {
+    setDetail(null);
+    setSelectedKeys([]);
+    setReviewOpen(false);
+    setReviewItem(null);
+    setWarningsOnly(false);
+  }, [id]);
 
   useEffect(() => {
     void reload();
-    const timer = setInterval(() => {
-      if (detail?.status === 'running') void reload();
-    }, 5000);
-    return () => clearInterval(timer);
-  }, [reload, detail?.status]);
+    return () => readGuard.invalidate();
+  }, [reload, readGuard]);
 
   useEffect(() => {
-    if (!focusItemId || !detail?.items?.length) return;
+    if (detail?.status !== 'running' || loading || reviewOpen || acting) return;
+    const timer = setTimeout(() => void reload(), 5000);
+    return () => clearTimeout(timer);
+  }, [reload, detail?.status, loading, reviewOpen, acting]);
+
+  useEffect(() => {
+    if (!focusItemId || !detail?.items?.length || detail.id !== id) return;
     const target = detail.items.find((it) => it.id === focusItemId);
-    if (!target) return;
+    if (!target) {
+      setReviewOpen(false);
+      setReviewItem(null);
+      return;
+    }
     setReviewItem(target);
     setReviewOpen(true);
     if (target.status === 'failed' || target.status === 'conflict') {
       setStatusFilter('all');
     }
-  }, [focusItemId, detail?.items]);
+  }, [focusItemId, detail?.items, detail?.id, id]);
 
+  const visibleItems = useMemo(() => {
+    const items = detail?.items ?? [];
+    return warningsOnly ? items.filter((item) => item.qualityWarnings?.length) : items;
+  }, [detail?.items, warningsOnly]);
   const reviewableIds = useMemo(
     () =>
-      (detail?.items ?? [])
+      visibleItems
         .filter((it) => it.status === 'pending_review' || it.status === 'success')
         .map((it) => it.id),
-    [detail?.items],
+    [visibleItems],
   );
+  const selectedReviewable = selectedKeys.filter((key) => reviewableIds.includes(key));
 
   const onApplySelected = () => {
-    if (!id || !selectedKeys.length) {
+    if (!canApply || loading || acting || !id || !selectedReviewable.length) {
       message.warning(tr("请选择待复核结果"));
       return;
     }
     confirmApplyAiText(tr("选中文案"), async () => {
       setActing(true);
       try {
-        const res = await applyAiProductTextSelected(id, selectedKeys);
+        const res = await applyAiProductTextSelected(id, selectedReviewable);
         message.success(trFormat("成功 {value0}，冲突 {value1}，失败 {value2}", { value0: res.successCount, value1: res.conflictCount, value2: res.failedCount }));
         setSelectedKeys([]);
         await reload();
@@ -118,7 +159,8 @@ export default function AITextBatchDetailPage() {
   };
 
   useEffect(() => {
-    if (urlState.tab) setStatusFilter(urlState.tab);
+    setSelectedKeys([]);
+    setStatusFilter(urlState.tab || 'all');
   }, [urlState.tab]);
 
   const openReview = (row: AIProductTextItemRow) => {
@@ -141,7 +183,11 @@ export default function AITextBatchDetailPage() {
       subTitle={detail ? trFormat("批次 {value0}", { value0: String(detail.batchNo) }) : undefined}
       loading={loading && !detail}
     >
-      {detail && (
+      {readFailed && (
+        <Alert type="error" showIcon message={tr('加载失败')}
+          action={<Button size="small" loading={loading} onClick={() => void reload()}>{tr('重新加载')}</Button>} />
+      )}
+      {detail && detail.id === id && (
         <>
           <Card size="small" style={{ marginBottom: 16 }}>
             <Descriptions column={{ xs: 1, sm: 2, md: 4 }} size="small">
@@ -152,6 +198,12 @@ export default function AITextBatchDetailPage() {
               <Descriptions.Item label={tr("子项数")}>{detail.itemCount}</Descriptions.Item>
               <Descriptions.Item label={tr("待复核/成功")}>
                 {detail.successCount} {tr("/ 失败")} {detail.failedCount} {tr("/ 已应用")} {detail.appliedCount}
+              </Descriptions.Item>
+              <Descriptions.Item label={tr('当前结果用量')} span={2}>
+                {detail.linkedUsage?.reportedTasks ? trFormat('已记录 {count}/{total} 项 · 输入 {input} / 输出 {output} tokens', {
+                  count: detail.linkedUsage.reportedTasks, total: detail.itemCount,
+                  input: detail.linkedUsage.tokenInput.toLocaleString(language), output: detail.linkedUsage.tokenOutput.toLocaleString(language),
+                }) : tr('未提供用量')}
               </Descriptions.Item>
               <Descriptions.Item label={tr("创建时间")}>{formatDateTime(detail.createdAt)}</Descriptions.Item>
             </Descriptions>
@@ -169,7 +221,7 @@ export default function AITextBatchDetailPage() {
               </Button>
               <Button
                 loading={acting}
-                disabled={detail.failedCount === 0}
+                disabled={!canApply || loading || detail.failedCount === 0}
                 onClick={async () => {
                   if (!id) return;
                   setActing(true);
@@ -189,13 +241,13 @@ export default function AITextBatchDetailPage() {
               <Button
                 loading={acting}
                 type="primary"
-                disabled={!selectedKeys.length}
+                disabled={!canApply || loading || !selectedReviewable.length}
                 onClick={onApplySelected}
               >
                 {tr("批量应用已选结果")}
               </Button>
               <Button
-                disabled={!detail.appliedCount}
+                disabled={!canApply || loading || acting || !detail.appliedCount}
                 onClick={() => {
                   if (!id) return;
                   confirmUndoAiText(tr("本批次文案"), async () => {
@@ -226,30 +278,43 @@ export default function AITextBatchDetailPage() {
             />
           )}
 
-          <Segmented
-            options={AI_TEXT_REVIEW_FILTERS.map((f) => ({ label: f.label, value: f.value }))}
-            value={statusFilter}
-            onChange={(v) => {
-              const next = String(v);
-              setStatusFilter(next);
-              setUrlState({ tab: next === 'all' ? undefined : next, itemId: undefined }, { replace: true });
-            }}
-            style={{ marginBottom: 12 }}
-          />
+          <Space wrap style={{ marginBottom: 12 }}>
+            <Select
+              aria-label={tr('状态')}
+              style={{ width: 180 }}
+              disabled={loading || acting}
+              options={AI_TEXT_REVIEW_FILTERS.map((f) => ({ label: f.label, value: f.value }))}
+              value={statusFilter}
+              onChange={(next) => {
+                setSelectedKeys([]);
+                setStatusFilter(next);
+                setUrlState({ tab: next === 'all' ? undefined : next, itemId: undefined }, { replace: true });
+              }}
+            />
+            <Checkbox
+              checked={warningsOnly}
+              disabled={acting}
+              onChange={(e) => {
+                setSelectedKeys([]);
+                setWarningsOnly(e.target.checked);
+              }}
+            >{tr('仅看质量提醒')}</Checkbox>
+          </Space>
 
           <Table<AIProductTextItemRow>
             rowKey="id"
             size="small"
             scroll={{ x: 1100 }}
-            dataSource={detail.items}
+            dataSource={visibleItems}
+            loading={loading}
             onRow={(row) => ({
               style: row.id === focusItemId ? { background: 'var(--ant-color-warning-bg)' } : undefined,
             })}
             rowSelection={{
-              selectedRowKeys: selectedKeys,
+              selectedRowKeys: selectedReviewable,
               onChange: (keys) => setSelectedKeys(keys as string[]),
               getCheckboxProps: (row) => ({
-                disabled: !reviewableIds.includes(row.id),
+                disabled: !canApply || acting || !reviewableIds.includes(row.id),
               }),
             }}
             columns={[
@@ -289,7 +354,7 @@ export default function AITextBatchDetailPage() {
                 width: 140,
                 render: (w: AIProductTextItemRow['qualityWarnings']) =>
                   w?.length ? (
-                    <Typography.Text type="warning">{w[0].message}</Typography.Text>
+                    <Typography.Text type="warning">{tr(w[0].message)}</Typography.Text>
                   ) : (
                     '—'
                   ),
@@ -302,11 +367,9 @@ export default function AITextBatchDetailPage() {
                     <Button type="link" size="small" onClick={() => openReview(row)}>
                       {tr("查看对比")}
                     </Button>
-                    {(row.status === 'pending_review' || row.status === 'success') && (
-                      <Button type="link" size="small" onClick={() => openReview(row)}>
-                        {tr("应用")}
-                      </Button>
-                    )}
+                    <Link to={`/product/drafts/${encodeURIComponent(row.productId)}?tab=readiness&section=publish-check`}>
+                      {tr('发布检查')}
+                    </Link>
                   </Space>
                 ),
               },
@@ -326,10 +389,12 @@ export default function AITextBatchDetailPage() {
       <ReviewItemModal
         open={reviewOpen}
         item={reviewItem}
-        loading={acting}
+        loading={acting || loading}
+        readonly={!canApply}
+        allowApply={canApply}
         onClose={closeReview}
         onApply={async (text) => {
-          if (!reviewItem) return;
+          if (!reviewItem || !canApply || acting || loading) return;
           const label = reviewItem.operationLabel || tr("AI 文案");
           confirmApplyAiText(label, async () => {
             setActing(true);
@@ -349,7 +414,7 @@ export default function AITextBatchDetailPage() {
           });
         }}
         onRegenerate={async () => {
-          if (!reviewItem) return;
+          if (!reviewItem || !canApply || acting || loading) return;
           setActing(true);
           try {
             const updated = await regenerateAiProductTextItem(reviewItem.id);
@@ -357,21 +422,21 @@ export default function AITextBatchDetailPage() {
             message.success(tr("已重新生成"));
             await reload();
           } catch (e: unknown) {
-                message.error((e as Error)?.message || tr("重新生成失败"));
+            message.error((e as Error)?.message || tr("重新生成失败"));
           } finally {
             setActing(false);
           }
         }}
         onReject={async () => {
-          if (!reviewItem) return;
+          if (!reviewItem || !canApply || acting || loading) return;
           setActing(true);
           try {
             await rejectAiProductTextItem(reviewItem.id);
             message.success(tr("已放弃该建议"));
-            setReviewOpen(false);
+            closeReview();
             await reload();
           } catch (e: unknown) {
-              message.error((e as Error)?.message || tr("操作失败"));
+            message.error((e as Error)?.message || tr("操作失败"));
           } finally {
             setActing(false);
           }

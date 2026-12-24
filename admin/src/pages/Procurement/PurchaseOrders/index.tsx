@@ -1,12 +1,15 @@
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { PlusOutlined } from '@ant-design/icons';
-import { history } from '@umijs/max';
+import { history, Link } from '@umijs/max';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import { Alert, Button, Form, Input, InputNumber, Modal, Select, Space, Tag, message } from 'antd';
+import { Alert, Button, Col, Form, Input, InputNumber, Modal, Progress, Row, Select, Space, Tag, Typography, message } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PermissionGuard from '@/components/PermissionGuard';
-import { ErrorAlert, TmPageContainer, TmPageHeaderExtra, TmProTable } from '@/components/ui';
+import { ErrorAlert, MetricCard, TmPageContainer, TmPageHeaderExtra, TmProTable } from '@/components/ui';
+import { useUrlDrawerState, useUrlQueryState } from '@/hooks/useUrlState';
+import { parsePositiveInt, type UrlState } from '@/utils/urlState';
+import SupplierPerformanceDrawer from '../SupplierPerformanceDrawer';
 import { usePermission } from '@/hooks/usePermission';
 import { searchProductSkus, type ProductSkuSearchHit } from '@/services/products';
 import {
@@ -22,6 +25,8 @@ import {
   type SupplierSKU,
   type Warehouse,
   type PurchaseOrder,
+  type PurchaseFollowUp,
+  type PurchaseOrderFilters,
 } from '@/services/procurement';
 import { PERMISSIONS } from '@/utils/permission';
 import { createTenantReadGuard } from '@/utils/tenantAsync';
@@ -29,6 +34,8 @@ import { idempotentCommandKey, type IdempotentCommandKey } from '@/utils/idempot
 import { formatDateTime } from '@/utils/formatTime';
 import { formatMinorAmount, parseMajorAmountToMinor, PURCHASE_ORDER_STATUS } from '../helpers';
 import '../index.less';
+
+const queryKeys = ['orderNo', 'supplierId', 'warehouseId', 'status', 'minWaitingDays', 'pendingSkuId', 'page', 'pageSize'] as const;
 
 type PurchaseLineForm = {
   productSkuId: string;
@@ -52,8 +59,26 @@ function statusTag(status: string) {
 export default function PurchaseOrdersPage() {
   useLanguage();
   const { can, readonly } = usePermission();
+  const canView = can(PERMISSIONS.PROCUREMENT_VIEW);
   const canManage = !readonly && can(PERMISSIONS.PROCUREMENT_MANAGE);
+  const canReadSuppliers = can(PERMISSIONS.SUPPLIER_VIEW);
+  const canReadWarehouses = can(PERMISSIONS.WAREHOUSE_VIEW);
   const actionRef = useRef<ActionType>();
+  const { state: query, setState: setQuery, clearState: clearQuery } = useUrlQueryState<
+    Record<(typeof queryKeys)[number], string | undefined>
+  >(queryKeys);
+  const performance = useUrlDrawerState('supplier-performance');
+  const [orderNoInput, setOrderNoInput] = useState(query.orderNo ?? '');
+  const [summary, setSummary] = useState<PurchaseFollowUp>();
+  const page = parsePositiveInt(query.page, 1);
+  const pageSize = Math.min(100, parsePositiveInt(query.pageSize, 20));
+  const filters: PurchaseOrderFilters = {
+    status: query.status, orderNo: query.orderNo, supplierId: query.supplierId, warehouseId: query.warehouseId,
+    pendingSkuId: query.pendingSkuId,
+    minWaitingDays: query.minWaitingDays ? Number(query.minWaitingDays) : undefined,
+  };
+  const changeFilter = (next: UrlState) => setQuery({ ...next, page: undefined });
+  useEffect(() => setOrderNoInput(query.orderNo ?? ''), [query.orderNo]);
   const [form] = Form.useForm<PurchaseOrderFormValues>();
   const [masterLoading, setMasterLoading] = useState(true);
   const [masterError, setMasterError] = useState<string>();
@@ -81,7 +106,10 @@ export default function PurchaseOrdersPage() {
     setWarehouses([]);
     setSuppliers([]);
     try {
-      const [warehouseResult, supplierResult] = await Promise.all([listWarehouses(), listSuppliers()]);
+      const [warehouseResult, supplierResult] = await Promise.all([
+        canReadWarehouses ? listWarehouses() : { list: [] },
+        canReadSuppliers ? listSuppliers() : { list: [] },
+      ]);
       if (!isCurrent()) return;
       setWarehouses(warehouseResult.list || []);
       setSuppliers(supplierResult.list || []);
@@ -90,12 +118,12 @@ export default function PurchaseOrdersPage() {
     } finally {
       if (isCurrent()) setMasterLoading(false);
     }
-  }, [masterRead]);
+  }, [masterRead, canReadSuppliers, canReadWarehouses]);
 
   useEffect(() => {
-    void loadMasterData();
+    if (canView) void loadMasterData();
     return () => masterRead.invalidate();
-  }, [loadMasterData, masterRead]);
+  }, [canView, loadMasterData, masterRead]);
 
   const searchSKUs = useCallback(async (query = '') => {
     const isCurrent = skuRead.begin();
@@ -239,15 +267,63 @@ export default function PurchaseOrdersPage() {
       title: tr("采购单号"), dataIndex: 'purchaseOrderNo', width: 190, copyable: true,
       render: (_, row) => <Button type="link" size="small" onClick={() => history.push(`/procurement/purchase-orders/${row.id}`)}>{row.purchaseOrderNo}</Button>,
     },
-    { title: tr("供应商"), dataIndex: 'supplierId', minWidth: 160, ellipsis: true, render: (_, row) => supplierNames.get(row.supplierId) || row.supplierId },
+    {
+      title: tr('供应商'), dataIndex: 'supplierId', width: 176, ellipsis: true,
+      render: (_, row) => canReadSuppliers ? (
+        <Button size="small" type="link" className="tm-purchase-supplier" title={tr('供应商表现')}
+          onClick={() => performance.openDrawer(row.supplierId)}>
+          {supplierNames.get(row.supplierId) || row.supplierId}
+        </Button>
+      ) : row.supplierId,
+    },
     { title: tr("收货仓库"), dataIndex: 'warehouseId', minWidth: 150, ellipsis: true, render: (_, row) => warehouseNames.get(row.warehouseId) || row.warehouseId },
     { title: tr("状态"), dataIndex: 'status', width: 110, render: (_, row) => statusTag(row.status) },
+    {
+      title: query.pendingSkuId ? tr('整单已收 / 订购') : tr('已收 / 订购'), width: 160,
+      render: (_, { progress }) => progress && progress.ordered > 0 ? (
+        <div className="tm-purchase-progress">
+          <span>{progress.received} / {progress.ordered}</span>
+          <Progress size="small" showInfo={false} percent={Math.floor(progress.received * 100 / progress.ordered)} />
+        </div>
+      ) : '—',
+    },
+    {
+      title: query.pendingSkuId ? tr('该规格待收') : tr('待收数量'), width: 120, align: 'right',
+      render: (_, row) => {
+        if (query.pendingSkuId) return row.progress?.pendingSkuQuantity ?? '—';
+        return row.status === 'approved' || row.status === 'partially_received' ? row.progress?.outstanding ?? '—' : '—';
+      },
+    },
+    {
+      title: tr('审批后待收'), width: 130,
+      render: (_, row) => row.progress?.waitingDays == null ? '—' : (
+        <Typography.Text type={row.progress.waitingDays >= 7 ? 'warning' : undefined}>
+          {trFormat('{value0} 天', { value0: String(row.progress.waitingDays) })}
+        </Typography.Text>
+      ),
+    },
     { title: tr("采购金额"), dataIndex: 'totalAmountMinor', width: 150, align: 'right', render: (_, row) => formatMinorAmount(row.totalAmountMinor, row.currency) },
-    { title: tr("版本"), dataIndex: 'revision', width: 80, align: 'center' },
     { title: tr("创建时间"), dataIndex: 'createdAt', width: 180, render: (_, row) => formatDateTime(row.createdAt) },
-    { title: tr("操作"), valueType: 'option', width: 90, render: (_, row) => <Button type="link" size="small" onClick={() => history.push(`/procurement/purchase-orders/${row.id}`)}>{tr("查看")}</Button> },
+    {
+      title: tr('操作'), valueType: 'option', width: 128, fixed: 'right',
+      render: (_, row) => (
+        <Space wrap size={8}>
+          <Link to={`/procurement/purchase-orders/${encodeURIComponent(row.id)}`}>{tr('查看')}</Link>
+          {(row.progress?.received ?? 0) > 0 && (
+            <Link to={`/procurement/purchase-returns?purchaseOrderId=${encodeURIComponent(row.id)}`}>{tr('退货记录')}</Link>
+          )}
+        </Space>
+      ),
+    },
   ];
 
+  const followUpCards = [
+    query.pendingSkuId ? { key: 'pendingSkuQuantity' as const, label: tr('该规格待收'), status: undefined }
+      : { key: 'pendingApproval' as const, label: tr('待审批'), status: 'pending_approval' },
+    { key: 'approved', label: tr('待收货'), status: 'approved' },
+    { key: 'partial', label: tr('部分收货'), status: 'partially_received' },
+    { key: 'waitingSevenDays', label: trFormat('待收满 {count} 天', { count: '7' }), status: undefined },
+  ] as const;
   const missingMasterData = activeWarehouses.length === 0 || activeSuppliers.length === 0;
 
   return (
@@ -257,8 +333,7 @@ export default function PurchaseOrdersPage() {
         title={tr("采购单")}
         extra={<TmPageHeaderExtra><Button type="primary" icon={<PlusOutlined />} disabled={!canManage || missingMasterData || masterLoading} onClick={openCreate}>{tr("新建采购单")}</Button></TmPageHeaderExtra>}
       >
-        {!canManage ? <Alert type="info" showIcon message={tr("当前账号可以查看采购单；提交、审批和收货按钮将按职责权限分别显示。")} /> : null}
-        {missingMasterData && !masterLoading ? (
+        {canManage && canReadSuppliers && canReadWarehouses && missingMasterData && !masterLoading && !masterError ? (
           <Alert
             type="warning"
             showIcon
@@ -268,20 +343,92 @@ export default function PurchaseOrdersPage() {
         ) : null}
         {masterError ? <ErrorAlert title={tr(masterError)} actionHint={<Button onClick={() => void loadMasterData()}>{tr("重新加载基础资料")}</Button>} /> : null}
         {listError ? <ErrorAlert title={tr(listError)} actionHint={<Button onClick={() => actionRef.current?.reload()}>{tr("重新加载采购单")}</Button>} /> : null}
+        {query.pendingSkuId && (
+          <Alert type="info" className="tm-purchase-scope" showIcon message={trFormat('仅看该规格的待收采购单：{sku}', { sku: summary?.pendingSkuLabel || query.pendingSkuId })}
+            action={<Button size="small" onClick={() => changeFilter({ pendingSkuId: undefined })}>{tr('查看全部')}</Button>} />
+        )}
+        <Row gutter={[12, 12]}>
+          {followUpCards.map((card) => {
+            const days = card.key === 'waitingSevenDays' ? '7' : undefined;
+            const quantityOnly = card.key === 'pendingSkuQuantity';
+            const active = !quantityOnly && query.status === card.status && query.minWaitingDays === days;
+            return (
+              <Col key={card.key} xs={12} md={6}>
+                <MetricCard
+                  title={card.label}
+                  value={summary?.[card.key] ?? '—'}
+                  aria-pressed={quantityOnly ? undefined : active}
+                  className={active ? 'tm-purchase-followup-active' : undefined}
+                  intent={days ? 'warning' : 'default'}
+                  onClick={quantityOnly ? undefined : () => changeFilter({
+                    status: active ? undefined : card.status, minWaitingDays: active ? undefined : days,
+                  })}
+                />
+              </Col>
+            );
+          })}
+        </Row>
         <TmProTable<PurchaseOrder>
+          className="tm-procurement-table"
           actionRef={actionRef}
+          params={{ ...filters, current: page, pageSize }}
+          filterBar={
+            <Space wrap size={8} className="tm-purchase-filters">
+              <Input.Search
+                allowClear maxLength={64} aria-label={tr('采购单号')} placeholder={tr('采购单号')}
+                value={orderNoInput} onChange={(event) => setOrderNoInput(event.target.value)}
+                onSearch={(value) => changeFilter({ orderNo: value.trim() || undefined })}
+              />
+              <Select
+                allowClear showSearch optionFilterProp="label" aria-label={tr('采购供应商')} placeholder={tr('供应商')}
+                loading={masterLoading} value={query.supplierId}
+                options={suppliers.map((row) => ({ value: row.id, label: `${row.code} · ${row.name}` }))}
+                onChange={(supplierId) => changeFilter({ supplierId })} disabled={!canReadSuppliers}
+              />
+              <Select
+                allowClear showSearch optionFilterProp="label" aria-label={tr('收货仓库')} placeholder={tr('收货仓库')}
+                loading={masterLoading} value={query.warehouseId}
+                options={warehouses.map((row) => ({ value: row.id, label: `${row.code} · ${row.name}` }))}
+                onChange={(warehouseId) => changeFilter({ warehouseId, pendingSkuId: warehouseId ? query.pendingSkuId : undefined })} disabled={!canReadWarehouses}
+              />
+              <Select
+                allowClear aria-label={tr('采购单状态')} placeholder={tr('全部状态')} value={query.status}
+                options={Object.entries(PURCHASE_ORDER_STATUS)
+                  .filter(([value]) => !query.pendingSkuId || value === 'approved' || value === 'partially_received')
+                  .map(([value, meta]) => ({ value, label: tr(meta.source) }))}
+                onChange={(status) => {
+                  const open = !status || status === 'approved' || status === 'partially_received';
+                  changeFilter({ status, minWaitingDays: open ? query.minWaitingDays : undefined });
+                }}
+              />
+              <Select
+                allowClear aria-label={tr('审批后待收')} placeholder={tr('审批后待收')} value={query.minWaitingDays}
+                options={['7', '14', '30'].map((value) => ({ value, label: trFormat('待收满 {count} 天', { count: value }) }))}
+                onChange={(minWaitingDays) => changeFilter({ minWaitingDays, status: query.status === 'approved' || query.status === 'partially_received' ? query.status : undefined })}
+              />
+              <Button onClick={() => { setOrderNoInput(''); clearQuery(queryKeys); }}>{tr('重置筛选')}</Button>
+            </Space>
+          }
           rowKey="id"
           columns={columns}
           search={false}
           cardBordered
-          scroll={{ x: 1180 }}
-          pagination={{ defaultPageSize: 20, showSizeChanger: true }}
+          scroll={{ x: 1450 }}
+          pagination={{
+            current: page, pageSize, showSizeChanger: true,
+            onChange: (next, size) => setQuery({ page: next > 1 && size === pageSize ? next : undefined, pageSize: size === 20 ? undefined : size }),
+          }}
           request={async (params) => {
             const isCurrent = listRead.begin();
+            setSummary(undefined);
             setListError(undefined);
             try {
-              const result = await listPurchaseOrders({ page: params.current, pageSize: params.pageSize });
+              const result = await listPurchaseOrders({ ...filters, page: params.current ?? page, pageSize: params.pageSize ?? pageSize });
               if (!isCurrent()) return { data: [], total: 0, success: false };
+              if (!Array.isArray(result?.list) || !Number.isSafeInteger(result.total) || result.total < 0) {
+                throw new Error(tr('采购单列表暂不可用'));
+              }
+              setSummary(result.followUp);
               return { data: result.list || [], total: result.total, success: true };
             } catch (nextError) {
               if (isCurrent()) setListError(procurementErrorMessage(extractProcurementAPIError(nextError), '采购单列表加载失败，请稍后重试。'));
@@ -291,6 +438,10 @@ export default function PurchaseOrdersPage() {
           locale={{ emptyText: listError ? tr('采购单列表暂不可用') : tr('暂无采购单。') }}
         />
 
+        {performance.open && performance.id && canReadSuppliers && (
+          <SupplierPerformanceDrawer key={performance.id} supplierId={performance.id}
+            name={supplierNames.get(performance.id)} onClose={performance.closeDrawer} />
+        )}
         <Modal
           title={tr("新建采购单")}
           open={modalOpen}

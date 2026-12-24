@@ -17,12 +17,17 @@ func ApplyProductScope(c *gin.Context, db *gorm.DB, tx *gorm.DB) (*gorm.DB, erro
 	if err != nil {
 		return nil, err
 	}
-	if p.IsAdmin() {
-		return tx, nil
+	return RestrictProductStores(tx, p.AllowedStoreIDs()), nil
+}
+
+// RestrictProductStores applies a resolved shop scope to a tenant-scoped products query.
+// A nil slice is unrestricted; a present empty grant set must match nothing.
+func RestrictProductStores(tx *gorm.DB, ids []uuid.UUID) *gorm.DB {
+	if ids == nil {
+		return tx
 	}
-	ids := p.AllowedStoreIDs()
 	if len(ids) == 0 {
-		return tx.Where("1 = 0"), nil
+		return tx.Where("1 = 0")
 	}
 	return tx.Where(`products.id IN (
 		SELECT DISTINCT product_id FROM product_platform_publish_configs
@@ -30,7 +35,7 @@ func ApplyProductScope(c *gin.Context, db *gorm.DB, tx *gorm.DB) (*gorm.DB, erro
 		UNION
 		SELECT DISTINCT product_id FROM product_publications
 		WHERE shop_id IN ? AND deleted_at IS NULL
-	)`, ids, ids), nil
+	)`, ids, ids)
 }
 
 // EnsureProductVisible returns gorm.ErrRecordNotFound when product is out of scope.

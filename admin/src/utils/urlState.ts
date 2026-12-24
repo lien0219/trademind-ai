@@ -60,6 +60,13 @@ const ALLOWED_QUERY_KEYS = new Set([
   // legacy deep links (read + write when explicitly set)
   'jumpOrder',
   'orderId',
+  'orderNo',
+  'supplierId',
+  'minWaitingDays',
+  'pendingSkuId',
+  'analysisDays',
+  'risk',
+  'reconciliationStatus',
   'itemId',
   'jumpId',
   'skuId',
@@ -83,6 +90,9 @@ const ALLOWED_QUERY_KEYS = new Set([
   'afterSequence',
   'from',
   'sourcePlatform',
+  'quality',
+  'missingField',
+  'operationStep',
   'targetShopId',
 ]);
 

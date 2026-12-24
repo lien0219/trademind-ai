@@ -7,6 +7,7 @@ func Register(group *gin.RouterGroup, handler *Handler) {
 		return
 	}
 	group.GET("/purchase-orders", handler.List)
+	group.GET("/procurement/supplier-performance", handler.SupplierPerformance)
 	group.GET("/procurement/replenishment-suggestions", handler.ListReplenishmentSuggestions)
 	group.POST("/purchase-orders", handler.Create)
 	group.POST("/purchase-orders/from-replenishment", handler.CreateFromReplenishment)

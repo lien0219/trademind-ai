@@ -156,16 +156,39 @@ export const e2eProductSkuHit = {
   stock: 10,
 };
 
-export function procurementResponse(path: string) {
+export function procurementResponse(path: string, query?: URLSearchParams) {
   if (path === '/api/v1/warehouses') return ok({ list: [e2eWarehouse] });
   if (path === '/api/v1/suppliers') return ok({ list: [e2eSupplier] });
   if (path === `/api/v1/suppliers/${E2E_SUPPLIER_ID}/skus`) return ok({ list: [e2eSupplierSKU] });
   if (path === '/api/v1/product-skus/search') return ok({ list: [e2eProductSkuHit] });
   if (path === '/api/v1/purchase-orders') {
-    return ok({ list: [{ ...e2ePurchaseOrder, items: undefined }], page: 1, pageSize: 20, total: 1, totalPages: 1 });
+    return ok({
+      list: [{ ...e2ePurchaseOrder, items: undefined, progress: { ordered: 5, received: 0, outstanding: 5, waitingDays: 8 } }],
+      page: 1, pageSize: 20, total: 1, totalPages: 1,
+      followUp: { pendingApproval: 0, approved: 1, partial: 0, waitingSevenDays: 1 },
+    });
+  }
+  if (path === '/api/v1/procurement/supplier-performance') {
+    return ok({
+      supplierId: E2E_SUPPLIER_ID, sampleSize: 3, hasMore: false, excluded: [],
+      currencies: [
+        { currency: 'CNY', orderCount: 2, amountMinor: '24995', ordered: 10, received: 5, outstanding: 5, returned: 1, returnRateBps: 2000, fullyReceived: 1, averageReceiptHours: 48 },
+        { currency: 'USD', orderCount: 1, amountMinor: '3000', ordered: 2, received: 0, outstanding: 2, returned: 0, fullyReceived: 0 },
+      ],
+      priceChanges: [{ productSkuId: E2E_PRODUCT_SKU_ID, skuCode: 'BLUE-01', currency: 'CNY',
+        orderId: E2E_PURCHASE_ORDER_ID, orderNo: e2ePurchaseOrder.purchaseOrderNo, unitCostMinor: 2599,
+        previousOrderId: 'e2e-older-order', previousOrderNo: 'PO-E2E-0000', previousUnitCostMinor: 2400 }],
+    });
   }
   if (path === '/api/v1/procurement/replenishment-suggestions') {
+    const days = Number(query?.get('analysisDays'));
+    const analysis = days === 90 ? { days, risk: 'short_history' } : days ? {
+      days, risk: 'lead_shortfall', outbound: days * 2, salesReturns: 2, refundRestores: 1,
+      dailyOutbound: 2, averageOnHand: 12, turnover: Number((days / 6).toFixed(3)), coverageDays: 1,
+      projectedCoverageDays: 1.5, leadTimeDays: 7, leadDemand: 14, leadGap: 15, referenceQuantity: 16,
+    } : undefined;
     return ok({
+      analysisAsOf: days ? '2026-12-24T00:00:00Z' : undefined,
       warehouseId: E2E_WAREHOUSE_ID,
       warehouseCode: e2eWarehouse.code,
       warehouseName: e2eWarehouse.name,
@@ -175,6 +198,7 @@ export function procurementResponse(path: string) {
         warehouseName: e2eWarehouse.name,
         productId: 'e2e-product-blue',
         productTitle: 'E2E 补货耳机',
+        analysis,
         productSkuId: E2E_PRODUCT_SKU_ID,
         skuCode: 'BLUE-01',
         skuName: '蓝色',

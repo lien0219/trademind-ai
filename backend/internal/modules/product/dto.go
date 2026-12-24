@@ -5,6 +5,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/collectquality"
 )
 
 // CreateBody binds POST /products.
@@ -164,6 +165,10 @@ type ListQuery struct {
 	Source        string
 	Keyword       string
 	OperationStep string
+	Quality       string
+	MissingField  string
+	UpdatedFrom   *time.Time
+	UpdatedTo     *time.Time
 	// Dashboard deep-link filters (optional).
 	MissingAiTitle       bool
 	MissingAiDescription bool
@@ -173,6 +178,7 @@ type ListQuery struct {
 
 // ListItem is one row for draft list (includes optional cover).
 type ListItem struct {
+	CollectQuality    *collectquality.Summary          `json:"collectQuality,omitempty"`
 	ID                uuid.UUID                        `json:"id"`
 	TenantID          int64                            `json:"tenantId"`
 	CreatedBy         *uuid.UUID                       `json:"createdBy,omitempty"`
@@ -201,33 +207,34 @@ type ListResult struct {
 
 // DetailDTO is product detail with nested images and SKUs.
 type DetailDTO struct {
-	ID                uuid.UUID       `json:"id"`
-	TenantID          int64           `json:"tenantId"`
-	CreatedBy         *uuid.UUID      `json:"createdBy,omitempty"`
-	Source            string          `json:"source"`
-	SourceURL         string          `json:"sourceUrl"`
-	OriginalTitle     string          `json:"originalTitle"`
-	Title             string          `json:"title"`
-	AITitle           string          `json:"aiTitle"`
-	Description       string          `json:"description"`
-	AIDescription     string          `json:"aiDescription"`
-	Currency          string          `json:"currency"`
-	Status            string          `json:"status"`
-	RawData           json.RawMessage `json:"rawData,omitempty"`
-	Raw               json.RawMessage `json:"raw,omitempty"`
-	MainImages        []string        `json:"mainImages"`
-	DescriptionImages []string        `json:"descriptionImages"`
-	Attributes        json.RawMessage `json:"attributes,omitempty"`
-	SKUGroups         json.RawMessage `json:"skuGroups,omitempty"`
-	CostPrice         *float64        `json:"costPrice,omitempty"`
-	SalePrice         *float64        `json:"salePrice,omitempty"`
-	Stock             *int            `json:"stock,omitempty"`
-	CollectWarnings   []string        `json:"collectWarnings"`
-	PublishStatus     string          `json:"publishStatus"`
-	CreatedAt         time.Time       `json:"createdAt"`
-	UpdatedAt         time.Time       `json:"updatedAt"`
-	Images            []ProductImage  `json:"images"`
-	SKUs              []ProductSKU    `json:"skus"`
+	CollectQuality    *collectquality.Summary `json:"collectQuality,omitempty"`
+	ID                uuid.UUID               `json:"id"`
+	TenantID          int64                   `json:"tenantId"`
+	CreatedBy         *uuid.UUID              `json:"createdBy,omitempty"`
+	Source            string                  `json:"source"`
+	SourceURL         string                  `json:"sourceUrl"`
+	OriginalTitle     string                  `json:"originalTitle"`
+	Title             string                  `json:"title"`
+	AITitle           string                  `json:"aiTitle"`
+	Description       string                  `json:"description"`
+	AIDescription     string                  `json:"aiDescription"`
+	Currency          string                  `json:"currency"`
+	Status            string                  `json:"status"`
+	RawData           json.RawMessage         `json:"rawData,omitempty"`
+	Raw               json.RawMessage         `json:"raw,omitempty"`
+	MainImages        []string                `json:"mainImages"`
+	DescriptionImages []string                `json:"descriptionImages"`
+	Attributes        json.RawMessage         `json:"attributes,omitempty"`
+	SKUGroups         json.RawMessage         `json:"skuGroups,omitempty"`
+	CostPrice         *float64                `json:"costPrice,omitempty"`
+	SalePrice         *float64                `json:"salePrice,omitempty"`
+	Stock             *int                    `json:"stock,omitempty"`
+	CollectWarnings   []string                `json:"collectWarnings"`
+	PublishStatus     string                  `json:"publishStatus"`
+	CreatedAt         time.Time               `json:"createdAt"`
+	UpdatedAt         time.Time               `json:"updatedAt"`
+	Images            []ProductImage          `json:"images"`
+	SKUs              []ProductSKU            `json:"skus"`
 }
 
 // ImportDraftParams converts collector output into a product draft (no collect package import).
@@ -344,6 +351,7 @@ type ProductOperationProgressSummary struct {
 	NextActionURL     string               `json:"nextActionUrl,omitempty"`
 	BlockerCount      int                  `json:"blockerCount"`
 	WarningCount      int                  `json:"warningCount"`
+	BasicReady        bool                 `json:"basicReady"`
 	PublishReady      bool                 `json:"publishReady"`
 }
 
@@ -375,6 +383,7 @@ type ProductOperationProgress struct {
 	PendingSteps      []ProductOperationStep          `json:"pendingSteps"`
 	Blockers          []ProductOperationIssue         `json:"blockers"`
 	Warnings          []ProductOperationWarning       `json:"warnings"`
+	BasicReady        bool                            `json:"basicReady"`
 	PublishReady      bool                            `json:"publishReady"`
 	UpdatedAt         time.Time                       `json:"updatedAt"`
 	StepStatus        map[ProductOperationStep]string `json:"stepStatus,omitempty"`

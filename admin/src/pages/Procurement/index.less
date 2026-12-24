@@ -7,11 +7,45 @@
     width: min(380px, 100%);
   }
 
-  .tm-replenishment-filters {
-    align-items: center;
+  .tm-stock-analysis-filters {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 12px;
+    min-width: 0;
 
-    .ant-space-item {
+    > * {
+      flex: 1 1 190px;
       min-width: 0;
+    }
+
+    &__period {
+      display: grid;
+      flex: 2 1 392px;
+      grid-template-columns: repeat(auto-fit, minmax(min(100%, 190px), 1fr));
+      gap: 12px;
+
+      .ant-select { min-width: 0; }
+    }
+  }
+
+  .tm-replenishment-identity {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 2px;
+    overflow-wrap: anywhere;
+  }
+
+  .tm-replenishment-identity .tm-stock-analysis-link {
+    height: auto;
+    justify-self: start;
+    padding-inline: 0;
+    max-width: 100%;
+    text-align: start;
+
+    .ant-tag {
+      margin: 0;
+      white-space: normal;
+      overflow-wrap: anywhere;
     }
   }
 
@@ -177,6 +211,7 @@
     display: grid;
     gap: 4px;
     min-width: 0;
+    overflow-wrap: anywhere;
     padding-bottom: 24px;
   }
 
@@ -214,11 +249,6 @@
     }
 
     .tm-procurement-search {
-      width: 100%;
-    }
-
-    .tm-replenishment-filters {
-      align-items: stretch;
       width: 100%;
     }
 
@@ -320,4 +350,77 @@
       max-width: 220px;
     }
   }
+}
+
+.tm-procurement-page {
+  .tm-purchase-followup-active {
+    outline: 2px solid var(--ant-color-primary);
+    outline-offset: -2px;
+  }
+
+  .tm-purchase-scope {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .tm-purchase-supplier {
+    max-width: 100%;
+
+    > span {
+      overflow: hidden;
+      text-overflow: ellipsis;
+      white-space: nowrap;
+    }
+  }
+
+  .tm-purchase-progress {
+    display: grid;
+    gap: 4px;
+    min-width: 96px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  .tm-purchase-filters {
+    width: 100%;
+    min-width: 0;
+    max-width: 100%;
+
+    .ant-space-item { min-width: 0; }
+    .ant-input-search { width: 196px; }
+    .ant-select { width: 156px; }
+  }
+}
+
+.tm-supplier-performance {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+
+  &__excluded {
+    max-height: 168px;
+    overflow-y: auto;
+  }
+}
+
+@media (max-width: 575px) {
+  .tm-procurement-page .tm-purchase-filters {
+    .ant-space-item { flex: 1 1 calc(50% - 8px); }
+    .ant-space-item:first-child { flex-basis: 100%; }
+    .ant-input-search, .ant-select { width: 100%; }
+    .ant-space-item:last-child .ant-btn { width: 100%; }
+  }
+}
+
+.tm-stock-analysis {
+  .ant-descriptions-view table { table-layout: fixed; }
+  .ant-descriptions-title, .ant-tag { white-space: normal; }
+  .ant-space-item { min-width: 0; max-width: 100%; }
+
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 20px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
 }

@@ -20,6 +20,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/modules/tenantconfig"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/collectquality"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/opslabels"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/pagination"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
@@ -72,24 +73,6 @@ func pickCoverURL(origin, pub string) string {
 	return strings.TrimSpace(origin)
 }
 
-func preferredDraftTextExpr(primary, fallback string) string {
-	return fmt.Sprintf("COALESCE(NULLIF(TRIM(%s), ''), NULLIF(TRIM(%s), ''), '')", primary, fallback)
-}
-
-func progressImageExistsClause(alias string) string {
-	urlExpr := fmt.Sprintf("(TRIM(COALESCE(%[1]s.public_url,'')) <> '' OR TRIM(COALESCE(%[1]s.origin_url,'')) <> '' OR TRIM(COALESCE(%[1]s.object_key,'')) <> '' OR TRIM(COALESCE(%[1]s.storage_key,'')) <> '')", alias)
-	imageType := fmt.Sprintf("LOWER(TRIM(COALESCE(%s.image_type,'')))", alias)
-	return fmt.Sprintf(`EXISTS (
-		SELECT 1
-		FROM product_images %s
-		WHERE %s.product_id = products.id
-		  AND (
-			(%s = '%s' AND %s)
-			OR (%s <> '%s' AND %s <> '%s' AND %s)
-		  )
-	)`, alias, alias, imageType, ImageTypeMain, urlExpr, imageType, ImageTypeMain, imageType, ImageTypeSKU, urlExpr)
-}
-
 func productCursorScope(c *gin.Context, db *gorm.DB, q ListQuery, tenantID int64) string {
 	allowed := []string{}
 	if p, err := adminperm.LoadPrincipal(c, db); err == nil && p != nil {
@@ -98,7 +81,7 @@ func productCursorScope(c *gin.Context, db *gorm.DB, q ListQuery, tenantID int64
 		}
 		sort.Strings(allowed)
 	}
-	return pagination.Fingerprint(map[string]any{
+	scope := map[string]any{
 		"tenantId":             tenantID,
 		"allowedShopIds":       allowed,
 		"status":               q.Status,
@@ -110,7 +93,20 @@ func productCursorScope(c *gin.Context, db *gorm.DB, q ListQuery, tenantID int64
 		"readinessBlocked":     q.ReadinessBlocked,
 		"publishable":          q.Publishable,
 		"sort":                 "created_at_desc_id_desc",
-	})
+	}
+	if q.Quality != "" {
+		scope["quality"] = q.Quality
+	}
+	if q.MissingField != "" {
+		scope["missingField"] = q.MissingField
+	}
+	if q.UpdatedFrom != nil {
+		scope["updatedFrom"] = q.UpdatedFrom.UTC()
+	}
+	if q.UpdatedTo != nil {
+		scope["updatedTo"] = q.UpdatedTo.UTC()
+	}
+	return pagination.Fingerprint(scope)
 }
 
 // List returns paginated drafts with optional filters.
@@ -122,10 +118,6 @@ func (s *Service) List(c *gin.Context, q ListQuery) (*ListResult, error) {
 		q.PageSize = q.Limit
 	}
 	page, ps := clampPage(q.Page, q.PageSize)
-	titleExpr := preferredDraftTextExpr("title", "original_title")
-	descriptionExpr := preferredDraftTextExpr("description", "ai_description")
-	hasProgressImage := progressImageExistsClause("pi")
-
 	tx := s.DB.WithContext(c.Request.Context()).Model(&Product{})
 	if v := strings.TrimSpace(q.Status); v != "" {
 		tx = tx.Where("status = ?", v)
@@ -137,43 +129,20 @@ func (s *Service) List(c *gin.Context, q ListQuery) (*ListResult, error) {
 		pat := "%" + strings.ToLower(v) + "%"
 		tx = tx.Where("LOWER(title) LIKE ? OR LOWER(original_title) LIKE ?", pat, pat)
 	}
-	switch strings.TrimSpace(strings.ToLower(q.OperationStep)) {
-	case string(OperationStepCollectReview):
-		tx = tx.Where(`(
-			TRIM(COALESCE(source,'')) = ''
-			OR ` + titleExpr + ` = ''
-			OR NOT ` + hasProgressImage + `
-			OR NOT EXISTS (SELECT 1 FROM product_skus ps WHERE ps.product_id = products.id AND ((ps.price IS NOT NULL AND ps.price > 0) OR (ps.cost_price IS NOT NULL AND ps.cost_price > 0)))
-		)`)
-	case string(OperationStepTitle):
-		tx = tx.Where(titleExpr+" = '' OR LENGTH("+titleExpr+") < ?", 4)
-	case string(OperationStepDescription):
-		tx = tx.Where(descriptionExpr+" = '' OR LENGTH("+descriptionExpr+") < ?", 20)
-	case string(OperationStepImages):
-		tx = tx.Where("NOT " + hasProgressImage)
-	case string(OperationStepPricing):
-		tx = tx.Where(`(
-			TRIM(COALESCE(currency,'')) = ''
-			OR NOT EXISTS (SELECT 1 FROM product_skus ps WHERE ps.product_id = products.id)
-			OR EXISTS (SELECT 1 FROM product_skus ps2 WHERE ps2.product_id = products.id AND (ps2.price IS NULL OR ps2.price <= 0))
-		)`)
-	case string(OperationStepPublishCheck):
-		tx = tx.Where("status <> ?", StatusArchived).
-			Where(`(
-			` + titleExpr + ` = ''
-			OR TRIM(COALESCE(currency,'')) = ''
-			OR NOT ` + hasProgressImage + `
-			OR NOT EXISTS (SELECT 1 FROM product_skus ps0 WHERE ps0.product_id = products.id)
-			OR EXISTS (SELECT 1 FROM product_skus ps1 WHERE ps1.product_id = products.id AND (ps1.price IS NULL OR ps1.price <= 0))
-		)`)
-	case string(OperationStepReady):
-		tx = tx.Where("status IN ?", []string{StatusDraft, StatusReady}).
-			Where(titleExpr+" <> ''").
-			Where("LENGTH("+descriptionExpr+") >= ?", 20).
-			Where("TRIM(COALESCE(currency,'')) <> ''").
-			Where(hasProgressImage).
-			Where(`EXISTS (SELECT 1 FROM product_skus ps WHERE ps.product_id = products.id)`).
-			Where(`NOT EXISTS (SELECT 1 FROM product_skus ps2 WHERE ps2.product_id = products.id AND (ps2.price IS NULL OR ps2.price <= 0))`)
+	if q.UpdatedFrom != nil {
+		tx = tx.Where("products.updated_at >= ?", *q.UpdatedFrom)
+	}
+	if q.UpdatedTo != nil {
+		tx = tx.Where("products.updated_at <= ?", *q.UpdatedTo)
+	}
+	step := ProductOperationStep(strings.ToLower(strings.TrimSpace(q.OperationStep)))
+	tx = FilterDraftStep(tx, step)
+	if q.Quality != "" || q.MissingField != "" {
+		var err error
+		tx, err = collectquality.FilterDraftSources(tx.Where("LOWER(TRIM(products.source)) NOT IN ('', 'manual')"), q.Quality, q.MissingField)
+		if err != nil {
+			return nil, err
+		}
 	}
 	if q.MissingAiTitle {
 		tx = tx.Where("status <> ?", StatusArchived).
@@ -185,30 +154,11 @@ func (s *Service) List(c *gin.Context, q ListQuery) (*ListResult, error) {
 			Where("TRIM(COALESCE(ai_description,'')) = ''").
 			Where("( TRIM(COALESCE(description,'')) = '' OR LENGTH(TRIM(COALESCE(description,''))) < ? )", 60)
 	}
-	if q.ReadinessBlocked {
-		tx = tx.Where("status <> ?", StatusArchived).
-			Where(`(
-			` + titleExpr + ` = ''
-			OR TRIM(COALESCE(currency,'')) = ''
-			OR NOT ` + hasProgressImage + `
-			OR NOT EXISTS (SELECT 1 FROM product_skus ps0 WHERE ps0.product_id = products.id)
-			OR EXISTS (SELECT 1 FROM product_skus ps1 WHERE ps1.product_id = products.id AND (ps1.price IS NULL OR ps1.price <= 0))
-		)`)
+	if q.ReadinessBlocked && step != OperationStepPublishCheck {
+		tx = FilterDraftStep(tx, OperationStepPublishCheck)
 	}
-	if q.Publishable {
-		tx = tx.Where("status IN ?", []string{StatusDraft, StatusReady}).
-			Where(titleExpr+" <> ''").
-			Where("LENGTH("+descriptionExpr+") >= ?", 20).
-			Where("TRIM(COALESCE(currency,'')) <> ''").
-			Where(hasProgressImage).
-			Where(`EXISTS (
-			SELECT 1 FROM product_skus ps
-			WHERE ps.product_id = products.id
-		)`).
-			Where(`NOT EXISTS (
-			SELECT 1 FROM product_skus ps2
-			WHERE ps2.product_id = products.id AND (ps2.price IS NULL OR ps2.price <= 0)
-		)`)
+	if q.Publishable && step != OperationStepReady {
+		tx = FilterDraftStep(tx, OperationStepReady)
 	}
 
 	var tenantID int64
@@ -285,17 +235,18 @@ func (s *Service) List(c *gin.Context, q ListQuery) (*ListResult, error) {
 	items := make([]ListItem, 0, len(rows))
 	for _, r := range rows {
 		items = append(items, ListItem{
-			ID:        r.ID,
-			TenantID:  r.TenantID,
-			CreatedBy: r.CreatedBy,
-			Source:    r.Source,
-			SourceURL: r.SourceURL,
-			Title:     r.Title,
-			Status:    r.Status,
-			Currency:  r.Currency,
-			CreatedAt: r.CreatedAt,
-			UpdatedAt: r.UpdatedAt,
-			CoverURL:  covers[r.ID],
+			CollectQuality: draftSourceQuality(&r),
+			ID:             r.ID,
+			TenantID:       r.TenantID,
+			CreatedBy:      r.CreatedBy,
+			Source:         r.Source,
+			SourceURL:      r.SourceURL,
+			Title:          r.Title,
+			Status:         r.Status,
+			Currency:       r.Currency,
+			CreatedAt:      r.CreatedAt,
+			UpdatedAt:      r.UpdatedAt,
+			CoverURL:       covers[r.ID],
 		})
 	}
 	progressItems, err := s.attachOperationProgressSummaries(c.Request.Context(), rows, items)
@@ -425,6 +376,15 @@ func (s *Service) Get(c *gin.Context, id uuid.UUID) (*DetailDTO, error) {
 	return toDetailDTO(&p), nil
 }
 
+func draftSourceQuality(p *Product) *collectquality.Summary {
+	source := strings.TrimSpace(p.Source)
+	if source == "" || strings.EqualFold(source, "manual") {
+		return nil
+	}
+	result := collectquality.Derive(json.RawMessage(p.RawData))
+	return &result
+}
+
 func toDetailDTO(p *Product) *DetailDTO {
 	if p == nil {
 		return nil
@@ -437,6 +397,7 @@ func toDetailDTO(p *Product) *DetailDTO {
 	attrs, skuGroups := rawDraftDebugFields(raw)
 	costPrice, salePrice, stock := productAggregatePricesAndStock(p.SKUs)
 	return &DetailDTO{
+		CollectQuality:    draftSourceQuality(p),
 		ID:                p.ID,
 		TenantID:          p.TenantID,
 		CreatedBy:         p.CreatedBy,

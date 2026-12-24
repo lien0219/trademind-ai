@@ -13,7 +13,7 @@ export const DEFAULT_QUICK_LINKS: DashboardQuickLink[] = [
   { get title() { return tr('商品草稿'); }, link: '/product/drafts', get description() { return tr('查看和编辑商品草稿'); } },
   { get title() { return tr('批量 AI 优化'); }, link: '/ai/text-batches', get description() { return tr('批量生成并复核标题与描述'); } },
   { get title() { return tr('AI 图片任务'); }, link: '/ai/image-tasks', get description() { return tr('去水印、营销图等图片处理'); } },
-  { get title() { return tr('发布检查'); }, link: '/product/drafts?readiness=blocked', get description() { return tr('查看未通过发布检查的商品'); } },
+  { get title() { return tr('发布检查'); }, link: '/product/drafts?readiness=blocked', get description() { return tr('查看基础资料待完善的商品'); } },
   { get title() { return tr('商品刊登任务'); }, link: '/product/publish-tasks', get description() { return tr('管理刊登到平台的任务'); } },
   { get title() { return tr('库存预警'); }, link: '/inventory/alerts', get description() { return tr('低库存与缺货提醒'); } },
   { get title() { return tr('失败任务中心'); }, link: '/ops/task-center/failures', get description() { return tr('统一查看各类失败任务'); } },
@@ -32,7 +32,7 @@ export const DEFAULT_FUNNEL: DashboardFunnelStep[] = [
   { key: 'draft', get title() { return tr('商品草稿'); }, count: 0, link: '/product/drafts', get description() { return tr('草稿与就绪状态的商品'); } },
   { key: 'ai_text', get title() { return tr('AI 标题 / 描述'); }, count: 0, link: '/product/drafts', get description() { return tr('已完成 AI 标题与描述的商品'); } },
   { key: 'ai_image', get title() { return tr('AI 图片处理'); }, count: 0, link: '/ai/image-tasks', get description() { return tr('已有 AI 处理图片的商品'); } },
-  { key: 'readiness_pass', get title() { return tr('发布检查通过'); }, count: 0, link: '/product/drafts?publishable=1', get description() { return tr('基础信息完备、可创建刊登任务'); } },
+  { key: 'readiness_pass', get title() { return tr('基础资料完整'); }, count: 0, link: '/product/drafts?publishable=1', get description() { return tr('平台要求需另行检查'); } },
   { key: 'published', get title() { return tr('已刊登'); }, count: 0, link: '/product/drafts?status=published', get description() { return tr('已刊登到平台的商品'); } },
 ];
 
@@ -60,7 +60,7 @@ export const DEFAULT_TODOS: DashboardTodo[] = [
   {
     id: 'readiness_blocked',
     key: 'readiness_blocked',
-    get title() { return tr('发布检查未通过'); },
+    get title() { return tr('基础资料待完善'); },
     count: 0,
     severity: 'high',
     level: 'danger',

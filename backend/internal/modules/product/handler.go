@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
@@ -13,6 +14,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/collectquality"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/pagination"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/response"
@@ -138,14 +140,34 @@ func (h *Handler) List(c *gin.Context) {
 		Source:               c.Query("source"),
 		Keyword:              c.Query("keyword"),
 		OperationStep:        c.Query("operationStep"),
+		Quality:              strings.TrimSpace(c.Query("quality")),
+		MissingField:         strings.TrimSpace(c.Query("missingField")),
 		MissingAiTitle:       queryTruthy(c, "missingAiTitle"),
 		MissingAiDescription: queryTruthy(c, "missingAiDescription"),
 		ReadinessBlocked:     strings.TrimSpace(strings.ToLower(c.Query("readiness"))) == "blocked",
 		Publishable:          queryTruthy(c, "publishable"),
 	}
+	for name, target := range map[string]**time.Time{"updatedFrom": &q.UpdatedFrom, "updatedTo": &q.UpdatedTo} {
+		if value := strings.TrimSpace(c.Query(name)); value != "" {
+			parsed, err := time.Parse(time.RFC3339, value)
+			if err != nil {
+				response.Fail(c, 400, response.CodeBadRequest, "invalid "+name)
+				return
+			}
+			*target = &parsed
+		}
+	}
+	if q.UpdatedFrom != nil && q.UpdatedTo != nil && q.UpdatedTo.Before(*q.UpdatedFrom) {
+		response.Fail(c, 400, response.CodeBadRequest, "invalid updated range")
+		return
+	}
 	q.UseCursor = q.Cursor != "" || q.Limit > 0
 	res, err := h.Svc.List(c, q)
 	if err != nil {
+		if errors.Is(err, collectquality.ErrFilter) {
+			response.Fail(c, 400, response.CodeBadRequest, collectquality.ErrFilter.Error())
+			return
+		}
 		if code := pagination.ErrorCode(err); code != "" {
 			response.JSON(c, 400, response.CodeBadRequest, code, gin.H{"errorCode": code})
 			return

@@ -1,6 +1,7 @@
 package operationdashboard
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
@@ -66,6 +67,14 @@ func (e *parseTimeErr) Error() string {
 	return "invalid " + e.field + " time (RFC3339)"
 }
 
+func dashboardError(c *gin.Context, err error) {
+	if errors.Is(err, errDraftQualityUnavailable) {
+		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, "draft quality unavailable")
+		return
+	}
+	response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+}
+
 // ProductOperations GET /api/v1/dashboard/product-operations
 func (h *Handler) ProductOperations(c *gin.Context) {
 	if !h.requireProductView(c) {
@@ -73,12 +82,12 @@ func (h *Handler) ProductOperations(c *gin.Context) {
 	}
 	q, err := h.bindQuery(c)
 	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		dashboardError(c, err)
 		return
 	}
 	out, err := h.Svc.GetProductOperationDashboard(c.Request.Context(), q, q.Scope)
 	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		dashboardError(c, err)
 		return
 	}
 	response.OK(c, out)
@@ -91,12 +100,12 @@ func (h *Handler) Overview(c *gin.Context) {
 	}
 	q, err := h.bindQuery(c)
 	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		dashboardError(c, err)
 		return
 	}
 	out, err := h.Svc.GetOverview(c.Request.Context(), q, q.Scope)
 	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		dashboardError(c, err)
 		return
 	}
 	response.OK(c, out)
@@ -109,12 +118,12 @@ func (h *Handler) Todos(c *gin.Context) {
 	}
 	q, err := h.bindQuery(c)
 	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		dashboardError(c, err)
 		return
 	}
 	out, err := h.Svc.GetTodos(c.Request.Context(), q, q.Scope)
 	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		dashboardError(c, err)
 		return
 	}
 	response.OK(c, out)
@@ -127,12 +136,12 @@ func (h *Handler) Health(c *gin.Context) {
 	}
 	q, err := h.bindQuery(c)
 	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		dashboardError(c, err)
 		return
 	}
 	out, err := h.Svc.GetHealth(c.Request.Context(), q, q.Scope)
 	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		dashboardError(c, err)
 		return
 	}
 	response.OK(c, out)

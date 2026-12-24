@@ -218,3 +218,32 @@ test.describe('@publish-safety 发布写请求安全', () => {
     });
   }
 });
+
+
+test('@smoke @product-draft pricing uses the inspected rule and revision, never the unmounted form', async ({ admin, page }) => {
+  const previewRevision = 'a'.repeat(64);
+  admin.writeGuard.allow({
+    operation: 'preview-and-apply-price', method: 'POST', path: /^\/api\/v1\/products\/e2e-product-draft\/pricing\/apply$/,
+    response: (record: import('../utils/network-guard').WriteRecord) => (record.postDataJSON as { confirm: boolean }).confirm
+      ? ok({ skuCount: 1, productCount: 1, updated: 1, skipped: 0 })
+      : ok({ skuCount: 1, productCount: 1, previewRevision, preview: [{ productId: E2E_PRODUCT_ID, productSkuId: 'e2e-sku-1',
+        skuCode: 'E2E-SKU-1', currency: 'CNY', costBasis: 'sku_cost', basePrice: 24, shippingCost: 5,
+        landedCost: 29, commissionFee: 0, currentPrice: 30, calculatedPrice: 37.99, estimatedProfit: 8.99, profitMarginPercent: 23.66, delta: 7.99 }] }),
+  });
+  await admin.goto(`/product/drafts/${E2E_PRODUCT_ID}?tab=skus`);
+  await page.getByRole('button', { name: '应用定价规则' }).first().click();
+  const modal = page.getByRole('dialog', { name: '应用定价规则' });
+  await modal.getByLabel('固定运费成本').fill('5');
+  await modal.getByRole('button', { name: '预览试算' }).click();
+  await expect(modal.getByText('规格成本价', { exact: true })).toBeVisible();
+  const apply = modal.getByRole('button', { name: '确认应用' });
+  await expect(apply).toBeDisabled();
+  await admin.writeGuard.expectRequestCount('preview-and-apply-price', 1);
+  await modal.getByRole('checkbox').check();
+  await apply.click();
+  await admin.writeGuard.expectRequestCount('preview-and-apply-price', 2);
+  const [preview, confirmation] = admin.writeGuard.calls('preview-and-apply-price');
+  expect(preview.postDataJSON).toMatchObject({ confirm: false, rule: { shippingCost: 5 } });
+  expect(confirmation.postDataJSON).toEqual({ ...(preview.postDataJSON as object), confirm: true, previewRevision });
+  await admin.writeGuard.expectNoUnexpectedWrites();
+});

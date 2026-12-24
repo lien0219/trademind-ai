@@ -21,6 +21,7 @@ import {
   e2eSupplierSKU,
 } from '../mocks/procurement';
 import {
+  expectDrawerWithinViewport,
   expectHeaderContentAligned,
   expectModalWithinViewport,
   expectNoRootOverflow,
@@ -55,10 +56,30 @@ test.describe('@smoke procurement workspace', () => {
         await expect(page.getByText(route.text).first()).toBeVisible({ timeout: 30_000 });
         await expectNoRootOverflow(page);
         await expectHeaderContentAligned(page);
-        if (['/procurement/warehouses', '/procurement/suppliers', '/procurement/purchase-returns'].includes(route.path)) {
+        if (['/procurement/warehouses', '/procurement/suppliers', '/procurement/purchase-orders', '/procurement/purchase-returns'].includes(route.path)) {
           await expectTableFilterBarAlignedLeft(page);
         }
+        if (route.path === '/procurement/suppliers') {
+          await page.getByRole('button', { name: '供应商表现', exact: true }).click();
+          const drawer = page.getByRole('dialog', { name: '供应商表现' });
+          await expect(drawer).toContainText('CNY 249.95');
+          await expect(drawer).toContainText('USD 30.00');
+          await expect(drawer).toContainText('20.00%');
+          await expect(drawer.getByRole('link', { name: 'PO-E2E-0001' })).toHaveAttribute('href', `/procurement/purchase-orders/${E2E_PURCHASE_ORDER_ID}`);
+          await expect(drawer.getByRole('link', { name: '查看采购单' })).toHaveAttribute('href', `/procurement/purchase-orders?supplierId=${E2E_SUPPLIER_ID}`);
+          await expectDrawerWithinViewport(page);
+          await expectNoRootOverflow(page);
+        }
         if (route.checksDraftModal) {
+          await page.getByRole('button', { name: '交期内有缺口' }).click();
+          const analysis = page.getByRole('dialog', { name: '库存周转分析' });
+          await expect(analysis).toContainText('交期参考量');
+          await expect(analysis.getByText('16', { exact: true })).toBeVisible();
+          await expect(analysis.getByRole('link', { name: '库存中心' })).toHaveAttribute('href', `/inventory/overview?productSkuId=${E2E_PRODUCT_SKU_ID}&warehouseId=${E2E_WAREHOUSE_ID}`);
+          await expectDrawerWithinViewport(page);
+          await expectNoRootOverflow(page);
+          await page.keyboard.press('Escape');
+          await expect(analysis).toBeHidden();
           await page.getByRole('checkbox', { name: '选择 BLUE-01' }).check();
           await page.getByRole('button', { name: '创建采购草稿（1）' }).click();
           await expectModalWithinViewport(page);
@@ -200,6 +221,41 @@ test.describe('@smoke procurement workspace', () => {
     await admin.writeGuard.expectRequestCount('unexpected', 0);
   });
 
+  test('restores the stock window, clears stale selections and returns to basic suggestions', async ({ admin, page }) => {
+    await admin.goto(`/procurement/replenishment-suggestions?warehouseId=${E2E_WAREHOUSE_ID}&analysisDays=90&risk=short_history`);
+    await page.getByRole('button', { name: '历史不足' }).click();
+    const drawer = page.getByRole('dialog', { name: '库存周转分析' });
+    await expect(drawer).toContainText('缺少完整期初记录，可缩短分析周期。');
+    await expect(drawer.getByText('订单出库')).toHaveCount(0);
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await page.getByRole('checkbox', { name: '选择 BLUE-01' }).check();
+    await page.getByRole('combobox', { name: '分析周期' }).press('ArrowDown');
+    const nextRequest = page.waitForRequest((req) => req.method() === 'GET'
+      && new URL(req.url()).pathname === '/api/v1/procurement/replenishment-suggestions'
+      && !new URL(req.url()).searchParams.has('analysisDays'));
+    await page.locator('.ant-select-dropdown:visible').getByText('仅补货建议', { exact: true }).click();
+    const params = new URL((await nextRequest).url()).searchParams;
+    expect(params.get('warehouseId')).toBe(E2E_WAREHOUSE_ID);
+    expect(params.has('risk')).toBe(false);
+    await expect(page.getByText('E2E 补货耳机')).toBeVisible();
+    await expect(page.getByRole('button', { name: /创建采购草稿/ })).toBeDisabled();
+    await expect(page.getByRole('columnheader', { name: '可用库存覆盖' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '历史不足' })).toHaveCount(0);
+    await expectNoRootOverflow(page);
+    await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
+
+  test('does not broaden an invalid stock risk link into an unfiltered export', async ({ admin, page }) => {
+    await admin.goto(`/procurement/replenishment-suggestions?warehouseId=${E2E_WAREHOUSE_ID}&analysisDays=7&risk=slow_moving`);
+    await expect(page.getByText('分析周期或库存风险无效，请重置筛选。')).toBeVisible();
+    await expect(page.getByRole('button', { name: '导出筛选结果' })).toBeDisabled();
+    await expect(page.getByText('E2E 补货耳机')).toHaveCount(0);
+    await page.getByRole('button', { name: /重\s*置/ }).first().click();
+    await expect(page.getByRole('button', { name: '交期内有缺口' })).toBeVisible();
+    await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
+
   test('clears selected replenishment rows when changing the target warehouse', async ({ admin, page }) => {
     const secondaryWarehouse = { id: 'e2e-warehouse-secondary', code: 'SECOND', name: 'E2E 备用仓', status: 'active', isDefault: false };
     await page.route((url) => url.pathname === '/api/v1/warehouses', async (route) => {
@@ -256,6 +312,7 @@ test.describe('@smoke procurement workspace', () => {
     dialog = page.getByRole('dialog', { name: '从补货建议创建采购草稿' });
     await dialog.getByRole('combobox', { name: '采购供应商' }).click();
     await page.locator('.ant-select-dropdown:visible').getByText('E2E 核心供应商', { exact: true }).click();
+    await expect(dialog).toContainText('交期参考量 16');
     await expect(dialog.getByRole('spinbutton', { name: '采购数量 1' })).toHaveValue('8');
     await dialog.getByRole('button', { name: '确认创建采购草稿' }).click();
 
@@ -316,6 +373,8 @@ test.describe('@smoke procurement workspace', () => {
     });
 
     await admin.goto('/procurement/suppliers');
+    await expect(page.getByRole('button', { name: '编辑' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '供应商表现' })).toHaveCount(0);
     await page.getByRole('button', { name: '编辑' }).click();
     const dialog = page.getByRole('dialog', { name: /编辑供应商/ });
     await expect(dialog.getByLabel('联系电话')).toHaveValue('');
@@ -531,4 +590,91 @@ test.describe('@smoke procurement workspace', () => {
     await expect(page.getByText(/只读模式/)).toBeVisible();
     await admin.writeGuard.expectRequestCount('unexpected', 0);
   });
+});
+
+
+test('@smoke follows an approval-age filter with warehouse and supplier preserved', async ({ admin, page }) => {
+  await admin.goto(`/procurement/purchase-orders?supplierId=${E2E_SUPPLIER_ID}&warehouseId=${E2E_WAREHOUSE_ID}`);
+  await expect(page.getByText('PO-E2E-0001').first()).toBeVisible();
+  const requested = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return request.method() === 'GET' && url.pathname === '/api/v1/purchase-orders' &&
+      url.searchParams.get('supplierId') === E2E_SUPPLIER_ID && url.searchParams.get('warehouseId') === E2E_WAREHOUSE_ID &&
+      url.searchParams.get('minWaitingDays') === '7' && url.searchParams.get('page') === '1';
+  });
+  await page.getByRole('button', { name: /待收满 7 天/ }).click();
+  await requested;
+  await page.reload();
+  await expect(page).toHaveURL(/minWaitingDays=7/);
+  await expect(page.getByText('8 天', { exact: true })).toBeVisible();
+  await page.getByRole('button', { name: '重置筛选' }).click();
+  await expect(page).not.toHaveURL(/supplierId|warehouseId|minWaitingDays/);
+  await admin.writeGuard.expectNoUnexpectedWrites();
+});
+
+test('@smoke supplier performance excludes inconsistent orders and preserves the source link', async ({ admin, page }) => {
+  await page.route('**/api/v1/procurement/supplier-performance?*', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    await route.fulfill({ json: ok({ supplierId: E2E_SUPPLIER_ID, sampleSize: 1, hasMore: false,
+      excluded: [{ id: E2E_PURCHASE_ORDER_ID, purchaseOrderNo: 'PO-E2E-0001', reason: 'receipt_mismatch' }],
+      currencies: [], priceChanges: [] }) });
+  });
+  await admin.goto(`/procurement/suppliers?drawer=supplier-performance&id=${E2E_SUPPLIER_ID}`);
+  const drawer = page.getByRole('dialog', { name: '供应商表现' });
+  await expect(drawer).toContainText('收货记录不一致');
+  await expect(drawer).not.toContainText('0.00%');
+  await expect(drawer.getByRole('link', { name: 'PO-E2E-0001' })).toHaveAttribute('href', `/procurement/purchase-orders/${E2E_PURCHASE_ORDER_ID}`);
+  await admin.writeGuard.expectNoUnexpectedWrites();
+});
+
+
+test('@smoke replenishment links to open purchases for the exact warehouse and SKU', async ({ admin, page }) => {
+  await page.route('**/api/v1/procurement/replenishment-suggestions?*', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    await route.fulfill({ json: ok({ warehouseId: E2E_WAREHOUSE_ID, page: 1, pageSize: 20, total: 1, totalPages: 1,
+      list: [{ warehouseId: E2E_WAREHOUSE_ID, productSkuId: E2E_PRODUCT_SKU_ID, skuCode: 'BLUE-01', productTitle: 'E2E 待收商品',
+        availableStock: 2, inTransitTransfer: 1, pendingPurchase: 5, warningStock: 8, safetyStock: 2, deficit: 0,
+        suggestedQuantity: 0, minOrderQty: 1, currency: 'CNY', supplierOptions: [], status: 'not_needed' }] }) });
+  });
+  await page.route('**/api/v1/purchase-orders?*', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    await route.fulfill({ json: ok({ page: 1, pageSize: 20, total: 1, totalPages: 1,
+      followUp: { pendingApproval: 0, approved: 1, partial: 0, waitingSevenDays: 1, pendingSkuLabel: 'BLUE-01', pendingSkuQuantity: 5 },
+      list: [{ ...e2ePurchaseOrder, items: undefined, progress: { ordered: 12, received: 0, outstanding: 12, waitingDays: 8, pendingSkuQuantity: 5 } }] }) });
+  });
+  await admin.goto('/procurement/replenishment-suggestions');
+  await page.getByRole('combobox', { name: '目标仓库' }).click();
+  await page.getByText('MAIN · E2E 华东主仓', { exact: true }).click();
+  const requested = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return request.method() === 'GET' && url.pathname === '/api/v1/purchase-orders' &&
+      url.searchParams.get('warehouseId') === E2E_WAREHOUSE_ID && url.searchParams.get('pendingSkuId') === E2E_PRODUCT_SKU_ID;
+  });
+  await page.getByRole('link', { name: '查看 BLUE-01 待收采购' }).click();
+  await requested;
+  await expect(page.getByText('仅看该规格的待收采购单：BLUE-01')).toBeVisible();
+  const row = page.getByRole('row').filter({ hasText: 'PO-E2E-0001' });
+  await expect(row).toContainText('0 / 12');
+  await expect(row.getByRole('cell', { name: '5', exact: true })).toBeVisible();
+  await admin.writeGuard.expectNoUnexpectedWrites();
+});
+
+test('@smoke supplier performance recovers from an unavailable read without inventing zero statistics', async ({ admin, page }) => {
+  let unavailable = true;
+  await page.route('**/api/v1/procurement/supplier-performance?*', async (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    if (unavailable) {
+      await route.fulfill({ json: { code: 50000, message: 'unavailable', data: null } });
+      return;
+    }
+    await route.fulfill({ json: ok({ supplierId: E2E_SUPPLIER_ID, sampleSize: 0, hasMore: false, currencies: [], excluded: [], priceChanges: [] }) });
+  });
+  await admin.goto(`/procurement/suppliers?drawer=supplier-performance&id=${E2E_SUPPLIER_ID}`);
+  const drawer = page.getByRole('dialog', { name: '供应商表现' });
+  await expect(drawer).toContainText('供应商表现加载失败');
+  await expect(drawer).not.toContainText('暂无已审批采购单');
+  unavailable = false;
+  await drawer.getByRole('button', { name: /重\s*试/ }).click();
+  await expect(drawer).toContainText('暂无已审批采购单');
+  await admin.writeGuard.expectNoUnexpectedWrites();
 });

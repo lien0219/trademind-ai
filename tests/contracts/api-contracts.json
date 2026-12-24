@@ -1133,15 +1133,32 @@
       "method": "GET",
       "path": "/api/v1/purchase-orders",
       "auth": true,
-      "query": ["page", "pageSize"],
+      "query": ["page", "pageSize", "orderNo", "supplierId", "warehouseId", "status", "minWaitingDays", "pendingSkuId"],
       "responseData": "PurchaseOrderList",
+      "requiredResponseFields": ["list", "total", "followUp"],
       "requiredPermission": "procurement.view"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/procurement/supplier-performance",
+      "auth": true,
+      "query": ["supplierId"],
+      "responseData": "SupplierPerformance",
+      "requiredPermission": "procurement.view",
+      "additionalPermission": "supplier.view",
+      "requiredResponseFields": ["supplierId", "sampleSize", "hasMore", "currencies", "priceChanges", "excluded"]
     },
     {
       "method": "GET",
       "path": "/api/v1/procurement/replenishment-suggestions",
       "auth": true,
-      "query": ["warehouseId", "keyword", "status", "page", "pageSize", "format"],
+      "query": ["warehouseId", "keyword", "status", "analysisDays", "risk", "page", "pageSize", "format"],
+      "analysis": {
+        "additionalPermission": "inventory.view",
+        "days": [7, 30, 90],
+        "risk": ["short_history", "ledger_gap", "out_of_stock", "no_outbound", "slow_moving", "lead_shortfall", "inbound_dependent", "lead_unknown", "covered", "high_cover"],
+        "requiredFields": ["analysisAsOf", "list[].analysis.days", "list[].analysis.risk"]
+      },
       "responseData": "ReplenishmentSuggestionList",
       "requiredPermission": "procurement.view"
     },

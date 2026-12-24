@@ -1,3 +1,4 @@
+import { mapCollectFieldLabel } from '@/constants/collectErrors';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import type { CSSProperties, Key, ReactNode } from 'react';
@@ -743,7 +744,7 @@ function OperationProgressPanel({
   onReload: () => void;
   onAction: (url?: string) => void;
 }) {
-  if (error && !progress) {
+  if (error) {
     return (
       <SectionCard
         title={tr("商品运营进度")}
@@ -801,7 +802,7 @@ function OperationProgressPanel({
             {tr("刷新进度")}
           </Button>
           <Button type="primary" onClick={() => onAction(progress.nextActionUrl)}>
-            {progress.nextActionLabel || tr("继续处理")}
+            {tr(progress.nextActionLabel || "继续处理")}
           </Button>
         </OperationToolbar>
       }
@@ -822,7 +823,7 @@ function OperationProgressPanel({
           <div className="product-draft-progress__summary" aria-label={tr("商品运营状态概览")}>
             <div className="product-draft-progress__metric">
               <span>{tr("下一步")}</span>
-              <strong className="product-draft-progress__next-step">{progress.nextActionLabel || progress.currentStepLabel || tr("继续处理")}</strong>
+              <strong className="product-draft-progress__next-step">{tr(progress.nextActionLabel || progress.currentStepLabel || "继续处理")}</strong>
             </div>
             <div className="product-draft-progress__metric">
               <span>{tr("阻断问题")}</span>
@@ -1015,6 +1016,7 @@ export default function ProductDraftDetailPage() {
   const id = decodeURIComponent(window.location.pathname.split('/').filter(Boolean).pop() ?? '');
   const { readonly, can } = usePermission();
   const publishWriteDisabled = !can(PERMISSIONS.PUBLISH_CREATE_DRAFT);
+  const skuWriteDisabled = readonly || !can(PERMISSIONS.PRODUCT_WRITE);
   const skuBindDisabled = !can(PERMISSIONS.SKU_BIND);
   const [loading, setLoading] = useState(true);
   const [data, setData] = useState<ProductDetail | null>(null);
@@ -1261,6 +1263,7 @@ export default function ProductDraftDetailPage() {
       const progress = await fetchProductOperationProgress(id);
       setOperationProgress(progress);
     } catch (e: unknown) {
+      setOperationProgress(null);
       setOperationProgressError((e as Error)?.message || '商品运营进度暂时无法加载');
     } finally {
       setOperationProgressLoading(false);
@@ -1691,7 +1694,10 @@ export default function ProductDraftDetailPage() {
               setOperationProgressError('');
             }
           } catch (e: unknown) {
-            if (!cancelled) setOperationProgressError((e as Error)?.message || '商品运营进度暂时无法加载');
+            if (!cancelled) {
+              setOperationProgress(null);
+              setOperationProgressError((e as Error)?.message || '商品运营进度暂时无法加载');
+            }
           }
         }
       } catch (e) {
@@ -2390,7 +2396,19 @@ export default function ProductDraftDetailPage() {
         ellipsis: true,
         className: 'product-draft-skus__name-col',
         formItemProps: { rules: [{ required: true }] },
-        render: (_, record) => skuTextCell(record.skuName, tr("未填写")),
+        render: (_, record) => {
+          const source = record.rawData?.source;
+          const placeholder = record.rawData?.compatibilityPlaceholder === true ||
+            (typeof source === 'string' && source.trim().toLowerCase() === 'product-level-price');
+          return placeholder ? (
+            <Space direction="vertical" size={2}>
+              {skuTextCell(record.skuName, tr('未填写'))}
+              <Tooltip title={tr('删除该占位 SKU，并按来源页面核对后新增实际规格，再运行发布检查。')}>
+                <Tag color="error" tabIndex={0}>{tr('待核对规格')}</Tag>
+              </Tooltip>
+            </Space>
+          ) : skuTextCell(record.skuName, tr('未填写'));
+        },
       },
       {
         title: tr("成本价"),
@@ -2453,6 +2471,7 @@ export default function ProductDraftDetailPage() {
                 type="link"
                 size="small"
                 icon={<EditOutlined />}
+                disabled={skuWriteDisabled}
                 className="product-draft-skus__edit-action"
                 onClick={() => {
                   setSkuEditableKeys((keys) => Array.from(new Set([...keys, record.id])));
@@ -2462,6 +2481,7 @@ export default function ProductDraftDetailPage() {
               </Button>
             ) : null}
             <Popconfirm
+              disabled={skuWriteDisabled}
               title={tr("删除该商品规格？")}
               onConfirm={async () => {
                 if (!record?.id?.startsWith('new_')) {
@@ -2477,7 +2497,7 @@ export default function ProductDraftDetailPage() {
                 }
               }}
             >
-              <Button type="link" danger size="small" className="product-draft-skus__danger-action">
+              <Button disabled={skuWriteDisabled} type="link" danger size="small" className="product-draft-skus__danger-action">
                 {tr("删除")}
               </Button>
             </Popconfirm>
@@ -2485,7 +2505,7 @@ export default function ProductDraftDetailPage() {
         ),
       },
     ],
-    [id, reloadDetail, language],
+    [id, reloadDetail, language, skuWriteDisabled],
   );
 
   if (!id) {
@@ -2530,10 +2550,10 @@ export default function ProductDraftDetailPage() {
                   <span>{tr("草稿 ID")}</span>
                   <Typography.Text copyable={{ text: id }}>{id}</Typography.Text>
                 </div>
-                <div className={`product-draft-header__meta-item product-draft-header__meta-item--severity product-draft-header__meta-item--${progressBlockerCount > 0 ? 'danger' : progressWarningCount > 0 ? 'warning' : 'ready'}`}>
+                <div className={`product-draft-header__meta-item product-draft-header__meta-item--severity product-draft-header__meta-item--${operationProgressError || progressBlockerCount > 0 ? 'danger' : !operationProgress || progressWarningCount > 0 ? 'warning' : 'ready'}`}>
                   <span>{tr("发布检查")}</span>
                   <strong>
-                    {progressBlockerCount > 0
+                    {operationProgressError ? tr('加载失败') : !operationProgress ? '—' : progressBlockerCount > 0
                       ? trFormat("阻断 {value0}", { value0: String(progressBlockerCount) })
                       : progressWarningCount > 0
                         ? trFormat("建议检查 {value0}", { value0: String(progressWarningCount) })
@@ -2642,17 +2662,23 @@ export default function ProductDraftDetailPage() {
                   >
                     <div id="collect-review" />
                     <Space direction="vertical" className="product-draft-basic__stack" size="middle">
-                      {hasSourceCollectQualityPanel ? (
-                        <ProductCollectQualityAlert product={data} />
-                      ) : (
+                      {data.collectQuality?.status === 'partial' && (
                         <Alert
-                          type="info"
+                          type="warning"
                           showIcon
-                          message={tr("请人工核对采集结果")}
-                          description={tr("当前来源未提供专项质量检查，请重点核对来源链接、标题、描述、图片和规格。")}
+                          message={tr('原始采集结果待核对')}
+                          description={data.collectQuality.missingFields?.length ? trFormat('缺失字段：{fields}', {
+                            fields: new Intl.ListFormat(language, { style: 'narrow', type: 'conjunction' })
+                              .format([...new Set(data.collectQuality.missingFields.map(mapCollectFieldLabel))]),
+                          }) : undefined}
                         />
                       )}
-                      {showCustomIncompleteHint ? (
+                      {hasSourceCollectQualityPanel ? (
+                        <ProductCollectQualityAlert product={data} />
+                      ) : data.collectQuality?.status !== 'partial' && !showCustomIncompleteHint && !collectQualityWarnings.length ? (
+                        <Alert type="info" showIcon message={data.collectQuality?.status === 'complete' ? tr('字段完整') : tr('请人工核对采集结果')} />
+                      ) : null}
+                      {showCustomIncompleteHint && data.collectQuality?.status !== 'partial' ? (
                         <Alert
                           type="info"
                           showIcon
@@ -2672,13 +2698,6 @@ export default function ProductDraftDetailPage() {
                               ))}
                             </ul>
                           }
-                        />
-                      ) : !showCustomIncompleteHint && !hasSourceCollectQualityPanel ? (
-                        <Alert
-                          type="success"
-                          showIcon
-                          message={tr("未返回采集质量问题")}
-                          description={tr("当前商品详情没有携带采集质量提示。仍建议在保存前检查核心字段是否完整。")}
                         />
                       ) : null}
                     </Space>
@@ -3556,7 +3575,7 @@ export default function ProductDraftDetailPage() {
                       pagination={false}
                       value={skuRows}
                       onChange={(value) => setSkuRows([...value])}
-                      recordCreatorProps={{
+                      recordCreatorProps={skuWriteDisabled ? false : {
                         record: (): SKUEditable => ({
                           id: `new_${Date.now()}`,
                           productId: id,
@@ -3571,9 +3590,10 @@ export default function ProductDraftDetailPage() {
                       }}
                       editable={{
                         type: 'multiple',
-                        editableKeys: skuEditableKeys,
+                        editableKeys: skuWriteDisabled ? [] : skuEditableKeys,
                         onChange: setSkuEditableKeys,
                         onSave: async (_key, row) => {
+                          if (skuWriteDisabled) return false;
                           const attrsStr = row.attrsText?.trim() ?? '';
                           let attrs: string | Record<string, unknown> | undefined = attrsStr;
                           if (!attrsStr) attrs = '{}';

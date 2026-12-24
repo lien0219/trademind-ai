@@ -10,6 +10,8 @@ type Props = {
   open: boolean;
   item: AIProductTextItemRow | null;
   loading?: boolean;
+  readonly?: boolean;
+  allowApply?: boolean;
   onClose: () => void;
   onApply: (text: string) => Promise<void>;
   onRegenerate: () => Promise<void>;
@@ -20,6 +22,8 @@ export default function ReviewItemModal({
   open,
   item,
   loading,
+  readonly = false,
+  allowApply = true,
   onClose,
   onApply,
   onRegenerate,
@@ -36,7 +40,8 @@ export default function ReviewItemModal({
 
   if (!item) return null;
 
-  const canApply = item.status === 'pending_review' || item.status === 'success';
+  const canReview = !readonly && (item.status === 'pending_review' || item.status === 'success');
+  const canApply = canReview && allowApply;
 
   return (
     <Modal
@@ -47,10 +52,10 @@ export default function ReviewItemModal({
       footer={
         <Space wrap>
           <Button onClick={onClose}>{tr("关闭")}</Button>
-          <Button danger disabled={!canApply || loading} onClick={() => void onReject()}>
+          <Button danger disabled={!canReview || loading} onClick={() => void onReject()}>
             {tr("放弃该建议")}
           </Button>
-          <Button disabled={loading} onClick={() => void onRegenerate()}>
+          <Button disabled={readonly || loading} onClick={() => void onRegenerate()}>
             {tr("重新生成")}
           </Button>
           <Button
@@ -107,8 +112,8 @@ export default function ReviewItemModal({
           message={tr("质量提醒")}
           description={
             <ul style={{ margin: 0, paddingLeft: 20 }}>
-              {item.qualityWarnings.map((w) => (
-                <li key={w.code}>{w.message}</li>
+              {item.qualityWarnings.map((w, index) => (
+                <li key={`${w.code}-${index}`}>{tr(w.message)}</li>
               ))}
             </ul>
           }

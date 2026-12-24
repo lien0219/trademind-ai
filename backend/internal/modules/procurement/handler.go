@@ -44,9 +44,57 @@ func (h *Handler) List(c *gin.Context) {
 	if !ok {
 		return
 	}
-	result, err := h.Svc.List(c.Request.Context(), tenantID, queryPositiveInt(c, "page", 1), queryPositiveInt(c, "pageSize", 20))
+	q := PurchaseOrderQuery{
+		Page: queryPositiveInt(c, "page", 1), PageSize: queryPositiveInt(c, "pageSize", 20),
+		OrderNo: c.Query("orderNo"), Status: c.Query("status"),
+	}
+	for key, id := range map[string]*uuid.UUID{"supplierId": &q.SupplierID, "warehouseId": &q.WarehouseID, "pendingSkuId": &q.PendingSKUID} {
+		if value := strings.TrimSpace(c.Query(key)); value != "" {
+			parsed, err := uuid.Parse(value)
+			if err != nil || parsed == uuid.Nil {
+				handleProcurementError(c, ErrInvalidInput)
+				return
+			}
+			*id = parsed
+		}
+	}
+	if value := strings.TrimSpace(c.Query("minWaitingDays")); value != "" {
+		days, err := strconv.Atoi(value)
+		if err != nil || days < 1 {
+			handleProcurementError(c, ErrInvalidInput)
+			return
+		}
+		q.MinWaitingDays = days
+	}
+	result, err := h.Svc.ListPurchaseOrders(c.Request.Context(), tenantID, q)
 	if err != nil {
-		response.HandleError(c, err)
+		handleProcurementError(c, err)
+		return
+	}
+	response.OK(c, result)
+}
+
+func (h *Handler) SupplierPerformance(c *gin.Context) {
+	tenantID, principal, ok := h.authorize(c, adminperm.PermProcurementView)
+	if !ok {
+		return
+	}
+	if !principal.Can(adminperm.PermSupplierView) {
+		adminperm.DenyPermission(c)
+		return
+	}
+	id, err := uuid.Parse(strings.TrimSpace(c.Query("supplierId")))
+	if err != nil || id == uuid.Nil {
+		handleProcurementError(c, ErrInvalidInput)
+		return
+	}
+	result, err := h.Svc.SupplierPerformance(c.Request.Context(), tenantID, id)
+	if errors.Is(err, errSupplierAbsent) {
+		response.Fail(c, http.StatusNotFound, response.CodeNotFound, errSupplierAbsent.Error())
+		return
+	}
+	if err != nil {
+		handleProcurementError(c, err)
 		return
 	}
 	response.OK(c, result)
@@ -54,7 +102,7 @@ func (h *Handler) List(c *gin.Context) {
 
 // ListReplenishmentSuggestions serves the read-only warehouse replenishment workbench.
 func (h *Handler) ListReplenishmentSuggestions(c *gin.Context) {
-	tenantID, _, ok := h.authorize(c, adminperm.PermProcurementView)
+	tenantID, principal, ok := h.authorize(c, adminperm.PermProcurementView)
 	if !ok {
 		return
 	}
@@ -63,20 +111,35 @@ func (h *Handler) ListReplenishmentSuggestions(c *gin.Context) {
 		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, ErrReplenishmentWarehouseRequired.Error())
 		return
 	}
+	days := 0
+	if value, provided := c.GetQuery("analysisDays"); provided {
+		parsed, err := strconv.Atoi(strings.TrimSpace(value))
+		if err != nil || parsed <= 0 {
+			response.Fail(c, 400, response.CodeBadRequest, errInvalidAnalysis.Error())
+			return
+		}
+		days = parsed
+	}
+	if days > 0 && !principal.Can(adminperm.PermInventoryView) {
+		adminperm.DenyPermission(c)
+		return
+	}
 	format := strings.ToLower(strings.TrimSpace(c.Query("format")))
 	result, err := h.Svc.ListReplenishmentSuggestions(c.Request.Context(), tenantID, ReplenishmentQuery{
-		WarehouseID: warehouseID,
-		Keyword:     c.Query("keyword"),
-		Status:      c.Query("status"),
-		Page:        queryPositiveInt(c, "page", 1),
-		PageSize:    queryPositiveInt(c, "pageSize", 20),
-		Export:      format == "csv",
+		AnalysisDays: days,
+		Risk:         c.Query("risk"),
+		WarehouseID:  warehouseID,
+		Keyword:      c.Query("keyword"),
+		Status:       c.Query("status"),
+		Page:         queryPositiveInt(c, "page", 1),
+		PageSize:     queryPositiveInt(c, "pageSize", 20),
+		Export:       format == "csv",
 	})
 	if err != nil {
 		switch {
 		case errors.Is(err, ErrReplenishmentWarehouseRequired), errors.Is(err, ErrReplenishmentWarehouseInvalid):
 			response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
-		case errors.Is(err, ErrReplenishmentInvalidStatus):
+		case errors.Is(err, ErrReplenishmentInvalidStatus), errors.Is(err, errInvalidAnalysis):
 			response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
 		case errors.Is(err, ErrReplenishmentTooManyRows):
 			response.Fail(c, http.StatusRequestEntityTooLarge, response.CodeBadRequest, err.Error())
@@ -89,7 +152,7 @@ func (h *Handler) ListReplenishmentSuggestions(c *gin.Context) {
 		c.Header("Content-Type", "text/csv; charset=utf-8")
 		c.Header("Content-Disposition", `attachment; filename="replenishment-suggestions.csv"`)
 		c.Status(http.StatusOK)
-		if err := WriteReplenishmentCSV(c.Writer, result.List); err != nil {
+		if err := writeReplenishmentCSV(c.Writer, result.List, days > 0); err != nil {
 			return
 		}
 		return

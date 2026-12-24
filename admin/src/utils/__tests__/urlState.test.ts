@@ -24,6 +24,41 @@ describe('urlState helpers', () => {
     expect(appendSourceToUrl('/products/p1?source=taskcenter', 'manual')).toBe('/products/p1?source=taskcenter');
   });
 
+  it('keeps collection quality and draft step filters distinct from status', () => {
+    historyMock.location.pathname = '/collect/tasks';
+    historyMock.location.search = '?status=success';
+    writeQueryState({ quality: 'partial', missingField: 'price' }, { replace: true });
+    expect(historyMock.replace).toHaveBeenCalledWith('/collect/tasks?status=success&quality=partial&missingField=price');
+    historyMock.location.pathname = '/product/drafts';
+    historyMock.location.search = '?source=dashboard';
+    writeQueryState({ operationStep: 'sku_review', productSource: '1688' }, { replace: true });
+    expect(historyMock.replace).toHaveBeenCalledWith('/product/drafts?source=dashboard&operationStep=sku_review&productSource=1688');
+  });
+
+  it('persists the order and reconciliation status when opening an issue', () => {
+    historyMock.location.pathname = '/orders/fulfillment-reconciliation';
+    historyMock.location.search = '?warehouseId=main';
+    writeQueryState({ orderNo: 'SO-100', reconciliationStatus: 'mismatch' }, { replace: true });
+    expect(historyMock.replace).toHaveBeenCalledWith('/orders/fulfillment-reconciliation?warehouseId=main&orderNo=SO-100&reconciliationStatus=mismatch');
+  });
+
+  it('keeps the target warehouse while changing or disabling the stock window', () => {
+    historyMock.location.pathname = '/procurement/replenishment-suggestions';
+    historyMock.location.search = '?warehouseId=main';
+    writeQueryState({ analysisDays: 90, risk: 'slow_moving' }, { replace: true });
+    expect(historyMock.replace).toHaveBeenCalledWith('/procurement/replenishment-suggestions?warehouseId=main&analysisDays=90&risk=slow_moving');
+    historyMock.location.search = '?warehouseId=main&analysisDays=90&risk=slow_moving';
+    writeQueryState({ analysisDays: 'off', risk: undefined }, { replace: true });
+    expect(historyMock.replace).toHaveBeenCalledWith('/procurement/replenishment-suggestions?warehouseId=main&analysisDays=off');
+  });
+
+  it('persists the warehouse and SKU scope when following open purchase orders', () => {
+    historyMock.location.pathname = '/procurement/purchase-orders';
+    historyMock.location.search = '?warehouseId=source&pendingSkuId=sku-a';
+    writeQueryState({ supplierId: 'supplier-a', minWaitingDays: 7 }, { replace: true });
+    expect(historyMock.replace).toHaveBeenCalledWith('/procurement/purchase-orders?warehouseId=source&pendingSkuId=sku-a&supplierId=supplier-a&minWaitingDays=7');
+  });
+
   it('writes allowlisted inventory filters and drops unknown query keys', () => {
     historyMock.location.pathname = '/products';
     historyMock.location.search = '?page=1&keyword=old';

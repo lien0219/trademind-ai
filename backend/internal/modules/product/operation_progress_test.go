@@ -9,7 +9,9 @@ import (
 	"time"
 
 	"github.com/glebarez/sqlite"
+	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/modules/aitask"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/collectquality"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/security"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -364,4 +366,66 @@ func mustJSON(t *testing.T, v any) []byte {
 		t.Fatal(err)
 	}
 	return b
+}
+
+func TestDraftQualityFiltersMatchProgressAndNeverPromoteUncheckedDrafts(t *testing.T) {
+	db := newOperationProgressTestDB(t)
+	price := 12.5
+	p := Product{TenantID: 1, Source: "custom", Title: "Portable grinder", Currency: "USD", Status: StatusDraft, Description: strings.Repeat("磨", 20)}
+	require.NoError(t, db.Create(&p).Error)
+	img := ProductImage{ProductID: p.ID, ImageType: ImageTypeMain, PublicURL: "https://example.test/main.jpg"}
+	sku := ProductSKU{ProductID: p.ID, Price: &price, Attrs: datatypes.JSON(`{"color":"blue"}`)}
+	require.NoError(t, db.Create(&img).Error)
+	require.NoError(t, db.Create(&sku).Error)
+	check := func(want bool) {
+		t.Helper()
+		var draft Product
+		require.NoError(t, db.Preload("SKUs").Preload("Images").First(&draft, "id = ?", p.ID).Error)
+		progress := buildOperationProgress(operationFacts{Product: &draft})
+		require.Equal(t, want, progress.BasicReady)
+		require.False(t, progress.PublishReady, "list does not run the actual check")
+		for step, match := range map[ProductOperationStep]bool{OperationStepReady: want, OperationStepPublishCheck: !want} {
+			var count int64
+			require.NoError(t, FilterDraftStep(db.Model(&Product{}).Where("tenant_id = ?", 1), step).Count(&count).Error)
+			require.Equal(t, match, count == 1, "step %s", step)
+		}
+	}
+	check(true)
+	for _, raw := range []string{`{"compatibilityPlaceholder":true}`, `{"source":"product-level-price"}`} {
+		require.NoError(t, db.Model(&sku).Update("raw_data", datatypes.JSON(raw)).Error)
+		check(false)
+		var count int64
+		require.NoError(t, FilterDraftStep(db.Model(&Product{}), OperationStepSKUReview).Count(&count).Error)
+		require.Equal(t, int64(1), count)
+	}
+	require.NoError(t, db.Model(&sku).Update("raw_data", nil).Error)
+	require.NoError(t, db.Model(&p).Update("description", strings.Repeat("磨", 19)).Error)
+	check(false)
+	require.NoError(t, db.Model(&p).Updates(map[string]any{"description": strings.Repeat("磨", 20), "title": "未命名商品"}).Error)
+	check(false)
+	require.NoError(t, db.Model(&p).Update("title", "Portable grinder").Error)
+	check(true)
+	require.NoError(t, db.Model(&img).Update("public_url", "").Error)
+	check(false)
+	svc := &Service{DB: db, Readiness: func(context.Context, OperationReadinessRequest) (*OperationReadinessResult, error) {
+		return nil, fmt.Errorf("unavailable")
+	}}
+	progress, err := svc.GetOperationProgress(security.WithTenantContext(t.Context(), &security.TenantContext{TenantID: 1, AuthSource: security.AuthSourceWorker}), p.ID)
+	require.Error(t, err)
+	require.Nil(t, progress)
+}
+
+func TestDraftSourceQualityRemainsHistoricalAfterManualEdits(t *testing.T) {
+	db := newOperationProgressTestDB(t)
+	p := Product{Source: "taobao_tmall", TenantID: 2, Status: StatusDraft, RawData: datatypes.JSON(`{"raw":{"collectStatus":"partial_success","missingFields":["skus"]}}`)}
+	require.NoError(t, db.Create(&p).Error)
+	require.NoError(t, db.Model(&p).Update("title", "Corrected product").Error)
+	tx, err := collectquality.FilterDraftSources(db.Model(&Product{}).Where("tenant_id = ?", 2), "partial", "skus")
+	require.NoError(t, err)
+	var found Product
+	require.NoError(t, tx.First(&found).Error)
+	require.Equal(t, p.ID, found.ID)
+	require.Equal(t, "Corrected product", found.Title)
+	require.Equal(t, []string{"skus"}, toDetailDTO(&found).CollectQuality.MissingFields)
+	require.Nil(t, draftSourceQuality(&Product{Source: "manual"}))
 }

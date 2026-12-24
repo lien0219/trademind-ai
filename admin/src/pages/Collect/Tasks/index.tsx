@@ -1,3 +1,4 @@
+import { CollectQualityFilters, readCollectQualityFilter } from '@/components/CollectQualityFilters';
 import { useLanguage } from '@/i18n/useLanguage';
 import { tr, trFormat } from '@/i18n';
 import type { ActionType, ProColumns, ProFormInstance } from '@ant-design/pro-components';
@@ -73,6 +74,8 @@ const COLLECT_TASK_QUERY_KEYS = [
   'keyword',
   'status',
   'sourcePlatform',
+  'quality',
+  'missingField',
   'batchId',
   'drawer',
   'id',
@@ -94,6 +97,7 @@ export default function CollectTasksPage() {
     urlState.source,
   );
   const statusFromQuery = urlState.status;
+  const { quality, missingField } = readCollectQualityFilter(urlState);
   const eventTaskIdFromUrl = urlState.drawer === 'events' ? urlState.id : undefined;
 
   const actionRef = useRef<ActionType>();
@@ -345,7 +349,7 @@ export default function CollectTasksPage() {
       responsive: ['md'],
       render: (_, row) =>
         row.resultProductId ? (
-          <Link to={`/product/drafts/${row.resultProductId}?source=collect`}>{row.resultProductId}</Link>
+          <Link to={`/product/drafts/${encodeURIComponent(row.resultProductId)}?source=collect`}>{row.resultProductId}</Link>
         ) : (
           '—'
         ),
@@ -407,7 +411,7 @@ export default function CollectTasksPage() {
     {
       title: tr("操作"),
       valueType: 'option',
-      width: 120,
+      width: 176,
       search: false,
       render: (_, row) => {
         const actions = [
@@ -421,7 +425,14 @@ export default function CollectTasksPage() {
           >
             {tr("事件")}</a>,
         ];
-        if (row.status === 'failed') {
+        if (row.resultProductId && row.resultQuality?.status === 'partial') {
+          actions.push(
+            <Link key="review" to={`/product/drafts/${encodeURIComponent(row.resultProductId)}?source=collect&tab=basic&section=collect-review`}>
+              {tr('检查采集结果')}
+            </Link>,
+          );
+        }
+        if (row.status === 'failed' && canCollect) {
           actions.push(
             <a
               key="retry"
@@ -667,6 +678,17 @@ export default function CollectTasksPage() {
         rowKey="id"
         actionRef={actionRef}
         formRef={formRef}
+        params={{ quality, missingField, batchId: batchIdFromQuery }}
+        filterBar={
+          <CollectQualityFilters
+            quality={quality}
+            missingField={missingField}
+            onChange={(next) => {
+              setTablePage(1);
+              setUrlState({ ...next, page: undefined });
+            }}
+          />
+        }
         columns={columns}
         search={{ labelWidth: 'auto' }}
         onReset={() => {
@@ -703,7 +725,9 @@ export default function CollectTasksPage() {
               (params.source as string | undefined)?.trim() || collectPlatformFromQuery,
             keyword: prepareKeyword(params.keyword as string | undefined) || urlState.keyword,
             batchId: batchIdFromQuery,
-          };
+            quality,
+            missingField,
+          } as const;
           setUrlState(
             {
               page: Number(qp.page) > 1 ? qp.page : undefined,

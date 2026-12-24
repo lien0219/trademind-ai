@@ -944,6 +944,10 @@ func (s *Service) List(c *gin.Context, q ListQuery) (*ListResult, error) {
 		tx = tx.Where("LOWER(source_url) LIKE ?", pat)
 	}
 
+	tx, err = filterResultQuality(tx, q)
+	if err != nil {
+		return nil, err
+	}
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, err

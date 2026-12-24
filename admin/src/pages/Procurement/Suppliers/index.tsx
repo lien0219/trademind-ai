@@ -8,6 +8,8 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppDrawer from '@/components/AppDrawer';
 import PermissionGuard from '@/components/PermissionGuard';
 import { ErrorAlert, TmPageContainer, TmPageHeaderExtra, TmProTable } from '@/components/ui';
+import SupplierPerformanceDrawer from '../SupplierPerformanceDrawer';
+import { useUrlDrawerState } from '@/hooks/useUrlState';
 import { usePermission } from '@/hooks/usePermission';
 import { searchProductSkus, type ProductSkuSearchHit } from '@/services/products';
 import {
@@ -49,6 +51,8 @@ export default function SuppliersPage() {
 	const [searchParams] = useSearchParams();
   const { can, readonly } = usePermission();
   const canManage = !readonly && can(PERMISSIONS.SUPPLIER_MANAGE);
+  const performance = useUrlDrawerState('supplier-performance');
+  const canViewPerformance = can(PERMISSIONS.PROCUREMENT_VIEW);
   const canReadFullPII = can(PERMISSIONS.PII_READ_FULL);
   const [supplierForm] = Form.useForm<SupplierFormValues>();
   const [bindingForm] = Form.useForm<BindingFormValues>();
@@ -269,10 +273,13 @@ export default function SuppliersPage() {
     { title: tr("邮箱"), dataIndex: 'email', minWidth: 180, ellipsis: true, renderText: (value) => value || '—' },
     { title: tr("状态"), dataIndex: 'status', width: 90, render: (_, row) => row.status === 'active' ? <Tag color="success">{tr("启用")}</Tag> : <Tag>{tr("停用")}</Tag> },
     {
-      title: tr("操作"), valueType: 'option', width: 190,
+      title: tr("操作"), valueType: 'option', width: canViewPerformance ? 264 : 190,
       render: (_, row) => (
         <Space size={0} wrap>
           <Button type="link" size="small" icon={<LinkOutlined />} onClick={() => openBindings(row)}>{tr("采购信息")}</Button>
+          {canViewPerformance && (
+            <Button type="link" size="small" onClick={() => performance.openDrawer(row.id)}>{tr('供应商表现')}</Button>
+          )}
           {canManage ? <Button type="link" size="small" onClick={() => openEdit(row)}>{tr("编辑")}</Button> : null}
         </Space>
       ),
@@ -335,6 +342,14 @@ export default function SuppliersPage() {
           pagination={false} cardBordered scroll={{ x: 1120 }} locale={{ emptyText: error ? tr('供应商列表暂不可用') : tr('暂无供应商，请先新建供应商。') }}
         />
 
+        {canViewPerformance && performance.open && performance.id && (
+          <SupplierPerformanceDrawer
+            key={performance.id}
+            supplierId={performance.id}
+            name={rows.find((row) => row.id === performance.id)?.name}
+            onClose={performance.closeDrawer}
+          />
+        )}
         <Modal
           title={editing ? trFormat("编辑供应商 · {value0}", { value0: String(editing.code) }) : tr('新建供应商')}
           open={supplierModalOpen}

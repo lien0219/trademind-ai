@@ -38,7 +38,7 @@ func detachedGinContext(c *gin.Context) *gin.Context {
 		return c
 	}
 	cp := c.Copy()
-	cp.Request = cp.Request.WithContext(context.Background())
+	cp.Request = cp.Request.WithContext(context.WithoutCancel(c.Request.Context()))
 	return cp
 }
 
@@ -92,7 +92,7 @@ func (s *Service) aiConfigured() bool {
 
 func (s *Service) loadProducts(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]*product.Product, error) {
 	var rows []product.Product
-	if err := s.DB.WithContext(ctx).Where("id IN ?", ids).Find(&rows).Error; err != nil {
+	if err := s.visibleProducts(ctx).Where("products.id IN ?", ids).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	m := make(map[uuid.UUID]*product.Product, len(rows))
@@ -132,7 +132,7 @@ func (s *Service) checkOneProduct(p *product.Product, op string, aiOK bool) Chec
 			item.StatusLabel = checkStatusLabel("blocked")
 			item.Issues = append(item.Issues, "商品标题为空，建议先检查采集结果")
 		}
-		if strings.TrimSpace(p.AITitle) != "" && strings.TrimSpace(p.Title) != strings.TrimSpace(p.AITitle) {
+		if item.Status != "blocked" && strings.TrimSpace(p.AITitle) != "" && strings.TrimSpace(p.Title) != strings.TrimSpace(p.AITitle) {
 			item.Status = "warning"
 			item.StatusLabel = checkStatusLabel("warning")
 			item.Issues = append(item.Issues, "商品已有 AI 标题，生成后需要人工确认")
@@ -144,7 +144,7 @@ func (s *Service) checkOneProduct(p *product.Product, op string, aiOK bool) Chec
 			item.StatusLabel = checkStatusLabel("blocked")
 			item.Issues = append(item.Issues, "商品缺少描述基础信息，建议先完善采集结果")
 		}
-		if strings.TrimSpace(p.AIDescription) != "" {
+		if item.Status != "blocked" && strings.TrimSpace(p.AIDescription) != "" {
 			item.Status = "warning"
 			item.StatusLabel = checkStatusLabel("warning")
 			item.Issues = append(item.Issues, "商品描述已有人工修改，生成后需要人工确认")
@@ -331,7 +331,7 @@ func (s *Service) resolveExistingTextBatch(ctx context.Context, res *idempotency
 		}
 	}
 	var existing AIProductTextBatch
-	if err := s.DB.WithContext(ctx).Where("idempotency_key = ?", idemKey).First(&existing).Error; err == nil {
+	if err := s.visibleBatches(ctx).Where("idempotency_key = ?", idemKey).First(&existing).Error; err == nil {
 		return &existing, nil
 	}
 	return nil, fmt.Errorf("%s", errAITextBatchInProgress)
@@ -420,7 +420,8 @@ func (s *Service) CreateBatch(c *gin.Context, req CreateBatchRequest, adminID *u
 	if err != nil {
 		return nil, err
 	}
-	if _, err := s.loadProducts(ctx, ids); err != nil {
+	products, err := s.loadProducts(ctx, ids)
+	if err != nil {
 		return nil, err
 	}
 	idemKey := strings.TrimSpace(req.IdempotencyKey)
@@ -436,12 +437,22 @@ func (s *Service) CreateBatch(c *gin.Context, req CreateBatchRequest, adminID *u
 		return s.resolveExistingTextBatch(ctx, replayRes, idemKey)
 	}
 	var existing AIProductTextBatch
-	if err := s.DB.WithContext(ctx).Where("idempotency_key = ?", idemKey).First(&existing).Error; err == nil {
+	if err := s.visibleBatches(ctx).Where("idempotency_key = ?", idemKey).First(&existing).Error; err == nil {
 		return &existing, nil
 	} else if err != gorm.ErrRecordNotFound {
 		return nil, err
 	}
 
+	// Existing idempotent requests above keep their original result. Recheck
+	// every new cell against current data before starting any generation.
+	for _, id := range ids {
+		for _, op := range ops {
+			if s.checkOneProduct(products[id], op, true).Status == "blocked" {
+				s.failTextBatchCreate(ctx, idemJob, "AI_TEXT_BATCH_CHECK_BLOCKED", true)
+				return nil, fmt.Errorf("有不可生成项，请修正商品资料或重新选择商品。")
+			}
+		}
+	}
 	batchNo, err := s.nextBatchNo(ctx)
 	if err != nil {
 		s.failTextBatchCreate(ctx, idemJob, "AI_TEXT_BATCH_CREATE_FAILED", true)
@@ -451,6 +462,7 @@ func (s *Service) CreateBatch(c *gin.Context, req CreateBatchRequest, adminID *u
 	itemCount := len(ids) * len(ops)
 	now := time.Now().UTC()
 	batch := &AIProductTextBatch{
+		TenantID:       products[ids[0]].TenantID,
 		BatchNo:        batchNo,
 		BatchType:      BatchTypeAIText,
 		Status:         BatchRunning,
@@ -461,34 +473,36 @@ func (s *Service) CreateBatch(c *gin.Context, req CreateBatchRequest, adminID *u
 		CreatedBy:      adminID,
 		StartedAt:      &now,
 	}
-	if err := s.DB.WithContext(ctx).Create(batch).Error; err != nil {
+	// Persist the complete product × operation snapshot before starting generation.
+	// Never leave a running parent with missing children on an insert failure.
+	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(batch).Error; err != nil {
+			return err
+		}
+		items := make([]AIProductTextItem, 0, itemCount)
+		for _, id := range ids {
+			p := products[id]
+			for _, op := range ops {
+				snap := sourceSnapshotForProduct(p, op)
+				snapJSON, _ := json.Marshal(snap)
+				hash := sourceHashForProduct(p, op)
+				pu := p.UpdatedAt.UTC()
+				items = append(items, AIProductTextItem{
+					BatchID:            batch.ID,
+					ProductID:          id,
+					OperationType:      op,
+					Status:             ItemPending,
+					SourceSnapshot:     datatypes.JSON(snapJSON),
+					SourceSnapshotHash: hash,
+					ProductUpdatedAt:   &pu,
+				})
+			}
+		}
+		return tx.CreateInBatches(&items, 50).Error
+	})
+	if err != nil {
 		s.failTextBatchCreate(ctx, idemJob, "AI_TEXT_BATCH_CREATE_FAILED", true)
 		s.ObserveAIText("internal", "batch_create", "batch", "failure", "database", 0)
-		return nil, err
-	}
-
-	products, _ := s.loadProducts(ctx, ids)
-	items := make([]AIProductTextItem, 0, itemCount)
-	for _, id := range ids {
-		p := products[id]
-		for _, op := range ops {
-			snap := sourceSnapshotForProduct(p, op)
-			snapJSON, _ := json.Marshal(snap)
-			hash := sourceHashForProduct(p, op)
-			pu := p.UpdatedAt.UTC()
-			items = append(items, AIProductTextItem{
-				BatchID:            batch.ID,
-				ProductID:          id,
-				OperationType:      op,
-				Status:             ItemPending,
-				SourceSnapshot:     datatypes.JSON(snapJSON),
-				SourceSnapshotHash: hash,
-				ProductUpdatedAt:   &pu,
-			})
-		}
-	}
-	if err := s.DB.WithContext(ctx).CreateInBatches(&items, 50).Error; err != nil {
-		s.failTextBatchCreate(ctx, idemJob, "AI_TEXT_BATCH_CREATE_FAILED", true)
 		return nil, err
 	}
 
@@ -604,18 +618,24 @@ func (s *Service) runOneItem(c *gin.Context, batchID, productID uuid.UUID, op st
 	} else {
 		s.ObserveAIText("configured", op, "request", "success", "", time.Since(start))
 		var p product.Product
-		_ = s.DB.WithContext(ctx).Select("title").First(&p, "id = ?", productID).Error
-		warnings := checkTitleQuality(generatedText, opts, opts.ForbiddenWords)
-		if op == OpDescription {
-			warnings = checkDescriptionQuality(generatedText, p.Title, opts.ForbiddenWords)
-		}
-		warnJSON, _ := json.Marshal(warnings)
-		updates["status"] = ItemPendingReview
-		updates["generated_text"] = generatedText
-		updates["quality_warnings"] = datatypes.JSON(warnJSON)
-		if taskID != "" {
-			if tid, err := uuid.Parse(taskID); err == nil {
-				updates["ai_task_id"] = tid
+		if err := s.visibleProducts(ctx).Select("title").First(&p, "products.id = ?", productID).Error; err != nil {
+			updates["status"] = ItemFailed
+			updates["error_code"] = "product_unavailable"
+			updates["error_message"] = "商品不存在或不可用"
+		} else {
+			warnings := checkTitleQuality(generatedText, opts, opts.ForbiddenWords)
+			if op == OpDescription {
+				warnings = checkDescriptionQuality(generatedText, p.Title, opts.ForbiddenWords)
+			}
+			warnings = append(warnings, missingKeywordWarnings(generatedText, opts.Keywords)...)
+			warnJSON, _ := json.Marshal(warnings)
+			updates["status"] = ItemPendingReview
+			updates["generated_text"] = generatedText
+			updates["quality_warnings"] = datatypes.JSON(warnJSON)
+			if taskID != "" {
+				if tid, err := uuid.Parse(taskID); err == nil {
+					updates["ai_task_id"] = tid
+				}
 			}
 		}
 	}
@@ -677,7 +697,7 @@ func (s *Service) finalizeBatch(ctx context.Context, batchID uuid.UUID) {
 
 func (s *Service) GetBatchByID(ctx context.Context, id uuid.UUID) (*AIProductTextBatch, error) {
 	var b AIProductTextBatch
-	if err := s.DB.WithContext(ctx).First(&b, "id = ?", id).Error; err != nil {
+	if err := s.visibleBatches(ctx).First(&b, "id = ?", id).Error; err != nil {
 		return nil, err
 	}
 	return &b, nil
@@ -694,7 +714,7 @@ func (s *Service) ListBatches(ctx context.Context, page, pageSize int) ([]BatchL
 		pageSize = 100
 	}
 	var total int64
-	tx := s.DB.WithContext(ctx).Model(&AIProductTextBatch{})
+	tx := s.visibleBatches(ctx)
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, 0, err
 	}
@@ -791,6 +811,29 @@ func (s *Service) buildItemDTO(ctx context.Context, item *AIProductTextItem, p *
 	return dto
 }
 
+// linkedUsage is independent of review filters. Do not turn zero-default task
+// costs into billed amounts or count a replaced result as a second invocation.
+func (s *Service) linkedUsage(ctx context.Context, batchID uuid.UUID) (*LinkedUsage, error) {
+	var usage LinkedUsage
+	err := s.DB.WithContext(ctx).Model(&aitask.AITask{}).
+		Select("COUNT(*) AS reported_tasks, COALESCE(SUM(token_input),0) AS token_input, COALESCE(SUM(token_output),0) AS token_output").
+		Where("ai_tasks.product_id IN (?)", s.visibleProducts(ctx).Select("products.id")).
+		Where("ai_tasks.status = ? AND token_input > 0 AND token_output > 0", aitask.StatusSuccess).
+		Where(`EXISTS (SELECT 1 FROM ai_product_text_items i
+          WHERE i.batch_id = ? AND i.deleted_at IS NULL AND i.ai_task_id = ai_tasks.id AND i.product_id = ai_tasks.product_id
+          AND i.status NOT IN (?, ?, ?, ?)
+          AND ((i.operation_type = ? AND ai_tasks.task_type = 'title_optimize') OR
+               (i.operation_type = ? AND ai_tasks.task_type = 'product_description_generate')))`, batchID, ItemPending, ItemRunning, ItemFailed, ItemCancelled, OpTitle, OpDescription).
+		Scan(&usage).Error
+	if err != nil {
+		return nil, err
+	}
+	if usage.ReportedTasks == 0 {
+		return nil, nil
+	}
+	return &usage, nil
+}
+
 // GetBatchDetail returns batch with all items for review workspace.
 func (s *Service) GetBatchDetail(ctx context.Context, id uuid.UUID, statusFilter string) (*BatchDetailDTO, error) {
 	b, err := s.GetBatchByID(ctx, id)
@@ -812,9 +855,16 @@ func (s *Service) GetBatchDetail(ctx context.Context, id uuid.UUID, statusFilter
 	products := map[uuid.UUID]*product.Product{}
 	if len(pids) > 0 {
 		var rows []product.Product
-		_ = s.DB.WithContext(ctx).Where("id IN ?", pids).Find(&rows).Error
+		if err := s.visibleProducts(ctx).Where("products.id IN ?", pids).Find(&rows).Error; err != nil {
+			return nil, err
+		}
 		for i := range rows {
 			products[rows[i].ID] = &rows[i]
+		}
+		for _, pid := range pids {
+			if products[pid] == nil {
+				return nil, gorm.ErrRecordNotFound
+			}
 		}
 	}
 	dtoItems := make([]ItemDetailDTO, 0, len(items))
@@ -824,7 +874,12 @@ func (s *Service) GetBatchDetail(ctx context.Context, id uuid.UUID, statusFilter
 	var in, out map[string]any
 	_ = json.Unmarshal(b.Input, &in)
 	_ = json.Unmarshal(b.Output, &out)
+	usage, err := s.linkedUsage(ctx, b.ID)
+	if err != nil {
+		return nil, err
+	}
 	detail := &BatchDetailDTO{
+		LinkedUsage:   usage,
 		BatchListItem: s.toBatchListItem(b),
 		Items:         dtoItems,
 		Input:         in,
@@ -849,19 +904,9 @@ func (s *Service) RetryFailed(c *gin.Context, batchID uuid.UUID, adminID *uuid.U
 	if len(retryItems) == 0 {
 		return b, nil
 	}
-	var in map[string]any
-	_ = json.Unmarshal(b.Input, &in)
-	opts := TextGenerationOptions{}
-	if o, ok := in["options"].(map[string]any); ok {
-		opts.Language = fmt.Sprint(o["language"])
-		opts.Platform = fmt.Sprint(o["platform"])
-		opts.Tone = fmt.Sprint(o["tone"])
-		opts.MaxLength = intFromAny(o["maxLength"])
-		if fw, ok := o["forbiddenWords"].([]any); ok {
-			for _, w := range fw {
-				opts.ForbiddenWords = append(opts.ForbiddenWords, fmt.Sprint(w))
-			}
-		}
+	opts, err := storedGenerationOptions(b.Input)
+	if err != nil {
+		return nil, err
 	}
 	titleBody := product.OptimizeTitleBody{Language: opts.Language, Platform: opts.Platform, MaxLength: opts.MaxLength, Tone: opts.Tone}
 	descBody := product.GenerateDescriptionBody{Language: opts.Language, Platform: opts.Platform, Tone: opts.Tone}
@@ -900,21 +945,22 @@ func (s *Service) RetryFailed(c *gin.Context, batchID uuid.UUID, adminID *uuid.U
 	return b, nil
 }
 
-func intFromAny(v any) int {
-	switch x := v.(type) {
-	case float64:
-		return int(x)
-	case int:
-		return x
-	case int64:
-		return int(x)
-	default:
-		return 0
+// Both recovery paths must use the original quality constraints, including forbidden words.
+func storedGenerationOptions(raw []byte) (TextGenerationOptions, error) {
+	var input struct {
+		Options *TextGenerationOptions `json:"options"`
 	}
+	if err := json.Unmarshal(raw, &input); err != nil || input.Options == nil {
+		return TextGenerationOptions{}, fmt.Errorf("批次生成要求缺失或格式错误，请重新创建批次")
+	}
+	return *input.Options, nil
 }
 
 // CancelPending cancels pending items without affecting success items.
 func (s *Service) CancelPending(ctx context.Context, batchID uuid.UUID) (int, error) {
+	if _, err := s.GetBatchByID(ctx, batchID); err != nil {
+		return 0, err
+	}
 	res := s.DB.WithContext(ctx).Model(&AIProductTextItem{}).
 		Where("batch_id = ? AND status = ?", batchID, ItemPending).
 		Update("status", ItemCancelled)
@@ -928,7 +974,7 @@ func (s *Service) CancelPending(ctx context.Context, batchID uuid.UUID) (int, er
 // UpdateEditedText saves user-edited text before apply.
 func (s *Service) UpdateEditedText(ctx context.Context, itemID uuid.UUID, text string) error {
 	var item AIProductTextItem
-	if err := s.DB.WithContext(ctx).First(&item, "id = ?", itemID).Error; err != nil {
+	if err := s.visibleItems(ctx).First(&item, "id = ?", itemID).Error; err != nil {
 		return err
 	}
 	if item.Status != ItemPendingReview && item.Status != ItemSuccess {
@@ -940,7 +986,7 @@ func (s *Service) UpdateEditedText(ctx context.Context, itemID uuid.UUID, text s
 // RejectItem marks item as rejected.
 func (s *Service) RejectItem(ctx context.Context, itemID uuid.UUID) error {
 	var item AIProductTextItem
-	if err := s.DB.WithContext(ctx).First(&item, "id = ?", itemID).Error; err != nil {
+	if err := s.visibleItems(ctx).First(&item, "id = ?", itemID).Error; err != nil {
 		return err
 	}
 	if item.Status != ItemPendingReview && item.Status != ItemSuccess {
@@ -953,29 +999,28 @@ func (s *Service) RejectItem(ctx context.Context, itemID uuid.UUID) error {
 func (s *Service) RegenerateItem(c *gin.Context, itemID uuid.UUID, adminID *uuid.UUID) (*ItemDetailDTO, error) {
 	ctx := c.Request.Context()
 	var item AIProductTextItem
-	if err := s.DB.WithContext(ctx).First(&item, "id = ?", itemID).Error; err != nil {
+	if err := s.visibleItems(ctx).First(&item, "id = ?", itemID).Error; err != nil {
 		return nil, err
 	}
 	b, err := s.GetBatchByID(ctx, item.BatchID)
 	if err != nil {
 		return nil, err
 	}
-	var in map[string]any
-	_ = json.Unmarshal(b.Input, &in)
-	opts := TextGenerationOptions{}
-	if o, ok := in["options"].(map[string]any); ok {
-		opts.Language = fmt.Sprint(o["language"])
-		opts.Platform = fmt.Sprint(o["platform"])
-		opts.Tone = fmt.Sprint(o["tone"])
-		opts.MaxLength = intFromAny(o["maxLength"])
+	opts, err := storedGenerationOptions(b.Input)
+	if err != nil {
+		return nil, err
 	}
 	titleBody := product.OptimizeTitleBody{Language: opts.Language, Platform: opts.Platform, MaxLength: opts.MaxLength, Tone: opts.Tone}
 	descBody := product.GenerateDescriptionBody{Language: opts.Language, Platform: opts.Platform, Tone: opts.Tone}
 	s.runOneItem(c, item.BatchID, item.ProductID, item.OperationType, titleBody, descBody, opts, adminID)
 	var refreshed AIProductTextItem
-	_ = s.DB.WithContext(ctx).First(&refreshed, "id = ?", itemID).Error
+	if err := s.visibleItems(ctx).First(&refreshed, "id = ?", itemID).Error; err != nil {
+		return nil, err
+	}
 	var p product.Product
-	_ = s.DB.WithContext(ctx).First(&p, "id = ?", refreshed.ProductID).Error
+	if err := s.visibleProducts(ctx).First(&p, "id = ?", refreshed.ProductID).Error; err != nil {
+		return nil, err
+	}
 	dto := s.buildItemDTO(ctx, &refreshed, &p)
 	return &dto, nil
 }
@@ -1199,7 +1244,7 @@ func applyIdempotencyOwner(c *gin.Context, prefix string) string {
 // ApplyItem applies one reviewed item with conflict protection.
 func (s *Service) ApplyItem(c *gin.Context, itemID uuid.UUID, body ApplyItemBody, adminID *uuid.UUID) (*ApplyItemResult, error) {
 	var item AIProductTextItem
-	if err := s.DB.WithContext(c.Request.Context()).First(&item, "id = ?", itemID).Error; err != nil {
+	if err := s.visibleItems(c.Request.Context()).First(&item, "id = ?", itemID).Error; err != nil {
 		return nil, err
 	}
 	r := s.applyOneItem(c, &item, body.Text, adminID)
@@ -1210,6 +1255,9 @@ func (s *Service) ApplyItem(c *gin.Context, itemID uuid.UUID, body ApplyItemBody
 // ApplySelected applies multiple reviewed items; partial success allowed.
 func (s *Service) ApplySelected(c *gin.Context, batchID uuid.UUID, body ApplySelectedBody, adminID *uuid.UUID) (*ApplyResultSummary, error) {
 	ctx := c.Request.Context()
+	if _, err := s.GetBatchByID(ctx, batchID); err != nil {
+		return nil, err
+	}
 	if len(body.ItemIDs) == 0 {
 		return nil, fmt.Errorf("请选择要应用的结果")
 	}
@@ -1258,6 +1306,9 @@ func (s *Service) refreshAppliedCount(ctx context.Context, batchID uuid.UUID) {
 // UndoApplied undoes applied items from this batch only.
 func (s *Service) UndoApplied(c *gin.Context, batchID uuid.UUID, adminID *uuid.UUID) (*UndoAppliedSummary, error) {
 	ctx := c.Request.Context()
+	if _, err := s.GetBatchByID(ctx, batchID); err != nil {
+		return nil, err
+	}
 	var items []AIProductTextItem
 	if err := s.DB.WithContext(ctx).
 		Where("batch_id = ? AND status = ? AND application_id IS NOT NULL", batchID, ItemApplied).
@@ -1410,7 +1461,7 @@ func (s *Service) ListFailedItemsForTaskCenter(ctx context.Context, limit int) (
 		limit = 20
 	}
 	var items []AIProductTextItem
-	if err := s.DB.WithContext(ctx).Where("status = ?", ItemFailed).
+	if err := s.visibleItems(ctx).Where("status = ?", ItemFailed).
 		Order("updated_at DESC").Limit(limit).Find(&items).Error; err != nil {
 		return nil, err
 	}

@@ -1,3 +1,7 @@
+import { usePermission } from '@/hooks/usePermission';
+import { PERMISSIONS } from '@/utils/permission';
+import { createTenantReadGuard } from '@/utils/tenantAsync';
+import { CollectQualityFilters, readCollectQualityFilter } from '@/components/CollectQualityFilters';
 import { useLanguage } from '@/i18n/useLanguage';
 import { tr, trFormat } from '@/i18n';
 import {
@@ -50,6 +54,7 @@ import {
   PUBLISH_BATCH_LIMIT_MESSAGE,
   PUBLISH_BATCH_MAX_PRODUCTS,
 } from '@/constants/publishLimits';
+import { localizePublishCheckItem } from '@/constants/productOperationLabels';
 import { PRODUCT_STATUS } from '@/constants/status';
 import { PRODUCT_SOURCE_LABEL, productSourceLabel } from '@/constants/userFriendly';
 import { createProductImagesBatch, createProductTextBatch } from '@/services/aiBatches';
@@ -60,7 +65,7 @@ import PricingApplyModal from '@/components/PricingApplyModal';
 import { useUrlQueryState } from '@/hooks/useUrlState';
 import { useKeywordSearchField } from '@/hooks/useKeywordSearchField';
 import KeywordSafetyHint from '@/components/common/KeywordSafetyHint';
-import { normalizeSource, parsePositiveInt } from '@/utils/urlState';
+import { normalizeSource, parsePositiveInt, resolveProductSourceFromQuery } from '@/utils/urlState';
 import './index.less';
 
 const DRAFT_QUERY_KEYS = [
@@ -77,6 +82,12 @@ const DRAFT_QUERY_KEYS = [
   'missingAiDescription',
   'readiness',
   'publishable',
+  'operationStep',
+  'quality',
+  'missingField',
+  'productSource',
+  'updatedFrom',
+  'updatedTo',
 ] as const;
 
 function readDraftLegacyFilters(search: string) {
@@ -107,8 +118,9 @@ const operationStepOptions = () => [
   { label: tr("待生成描述"), value: 'description' },
   { label: tr("待处理图片"), value: 'images' },
   { label: tr("待设置价格"), value: 'pricing' },
-  { label: tr("发布检查未通过"), value: 'publish_check' },
-  { label: tr("可以生成刊登草稿"), value: 'ready' },
+  { label: tr('待核对规格'), value: 'sku_review' },
+  { label: tr('基础资料待完善'), value: 'publish_check' },
+  { label: tr('基础资料完整'), value: 'ready' },
 ];
 
 function operationStepColor(step?: string) {
@@ -120,10 +132,14 @@ function operationStepColor(step?: string) {
 
 export default function ProductDraftsPage() {
   const language = useLanguage();
+  const { readonly, can } = usePermission();
   const location = useLocation();
   const { state: urlState, setState: setUrlState, clearState: clearUrlState } =
     useUrlQueryState<Record<(typeof DRAFT_QUERY_KEYS)[number], string | undefined>>(DRAFT_QUERY_KEYS);
   const urlFilters = useMemo(() => readDraftLegacyFilters(location.search), [location.search]);
+  const { quality, missingField } = readCollectQualityFilter(urlState);
+  const productSource = resolveProductSourceFromQuery(urlState.productSource, urlState.source);
+  const operationStep = urlState.operationStep || (urlFilters.publishable ? 'ready' : urlFilters.readinessBlocked ? 'publish_check' : undefined);
   const [tablePage, setTablePage] = useState(1);
   const [tablePageSize, setTablePageSize] = useState(20);
 
@@ -148,6 +164,9 @@ export default function ProductDraftsPage() {
   const [batchLoading, setBatchLoading] = useState(false);
   const [batchPlat, setBatchPlat] = useState<string>('tiktok');
   const [batchShopId, setBatchShopId] = useState<string>('');
+  const batchGuard = useMemo(createTenantReadGuard, []);
+  useEffect(() => () => batchGuard.invalidate(), [batchGuard]);
+  const [issuesOnly, setIssuesOnly] = useState(false);
   const [batchResult, setBatchResult] = useState<ProductReadinessResult[]>([]);
   const [shopsList, setShopsList] = useState<ShopListRow[]>([]);
   const [listFilters, setListFilters] = useState<{ keyword?: string; status?: string; source?: string; operationStep?: string }>({});
@@ -197,6 +216,9 @@ export default function ProductDraftsPage() {
     setBulkOpen(true);
   };
 
+  // These filters have no equivalent in the legacy pricing and AI batch APIs.
+  const requiresExplicitSelection = Boolean(quality || missingField || operationStep || urlState.updatedFrom ||
+    urlState.updatedTo || urlFilters.missingAiTitle || urlFilters.missingAiDescription || urlFilters.readinessBlocked || urlFilters.publishable);
   const moreActionItems: MenuProps['items'] = [
     {
       key: 'pricing',
@@ -216,6 +238,10 @@ export default function ProductDraftsPage() {
 
   const onMoreActionClick: MenuProps['onClick'] = ({ key }) => {
     if (key === 'pricing') {
+      if (requiresExplicitSelection && selectedRowKeys.length === 0) {
+        message.warning(tr('当前筛选需先勾选商品再批量定价'));
+        return;
+      }
       setPricingBatchOpen(true);
       return;
     }
@@ -228,10 +254,11 @@ export default function ProductDraftsPage() {
     listFilters.keyword ||
       listFilters.status ||
       listFilters.source ||
-      listFilters.operationStep ||
+      listFilters.operationStep || quality || missingField ||
+      urlState.updatedFrom || urlState.updatedTo ||
       urlState.keyword ||
       urlState.status ||
-      urlState.source ||
+      productSource ||
       urlFilters.missingAiTitle ||
       urlFilters.missingAiDescription ||
       urlFilters.readinessBlocked ||
@@ -280,11 +307,13 @@ export default function ProductDraftsPage() {
     formRef.current?.setFieldsValue?.({
       keyword: urlState.keyword || urlFilters.keyword,
       status: urlState.status || urlFilters.status,
+      source: productSource,
     });
     actionRef.current?.reload();
   }, [
     location.search,
     urlFilters.keyword,
+    productSource,
     urlFilters.status,
     urlState.keyword,
     urlState.page,
@@ -385,13 +414,7 @@ export default function ProductDraftsPage() {
       title: tr("运营进度"),
       dataIndex: 'operationStep',
       width: 220,
-      valueType: 'select',
-      fieldProps: {
-        options: operationStepOptions(),
-      },
-      search: {
-        transform: (v) => ({ operationStep: v }),
-      },
+      search: false,
       render: (_, row) => {
         const p = row.operationProgress;
         if (!p) return <Typography.Text type="secondary">—</Typography.Text>;
@@ -400,7 +423,14 @@ export default function ProductDraftsPage() {
             <Progress percent={p.completionPercent ?? 0} size="small" showInfo={false} />
             <Space size={6} wrap>
               <Typography.Text>{p.completionPercent ?? 0}%</Typography.Text>
-              <Tag color={operationStepColor(p.currentStep)}>{p.currentStepLabel || tr('继续完善')}</Tag>
+              <Tag color={p.basicReady ? 'green' : operationStepColor(p.currentStep)}>
+                {p.basicReady ? tr('基础资料完整') : tr(p.currentStepLabel || '继续完善')}
+              </Tag>
+              {row.collectQuality?.status === 'partial' && (
+                <Typography.Link href={`/product/drafts/${encodeURIComponent(row.id)}?tab=basic&section=collect-review`}>
+                  {tr('原始采集结果待核对')}
+                </Typography.Link>
+              )}
             </Space>
             {(p.blockerCount || p.warningCount) ? (
               <Typography.Text type="secondary" className="product-drafts-progress__issues">
@@ -430,7 +460,7 @@ export default function ProductDraftsPage() {
           href={row.operationProgress?.nextActionUrl || `/product/drafts/${row.id}`}
           onClick={(event) => event.stopPropagation()}
         >
-          {row.operationProgress?.nextActionLabel || tr('继续完善')}
+          {tr(row.operationProgress?.nextActionLabel || '继续完善')}
         </Typography.Link>,
       ],
     },
@@ -455,34 +485,46 @@ export default function ProductDraftsPage() {
     if (!ensureBatchSelection()) {
       return;
     }
+    const current = batchGuard.begin();
     setBatchOpen(true);
+    setShopsList([]);
+    setBatchShopId('');
+    setIssuesOnly(false);
     setBatchResult([]);
     try {
       const shops = await queryShops({ page: 1, pageSize: 500, authStatus: 'authorized' });
+      if (!current()) return;
       setShopsList(Array.isArray(shops.list) ? shops.list : []);
     } catch {
+      if (!current()) return;
       setShopsList([]);
     }
   };
 
   const runBatchReadiness = async () => {
-    if (!batchShopId) {
+    if (batchLoading || !ensureBatchSelection()) return;
+    if (!batchShopId || !shopsForBatchPlat.some((shop) => shop.id === batchShopId)) {
       message.error(tr("请选择店铺"));
       return;
     }
+    const current = batchGuard.begin();
     setBatchLoading(true);
+    setBatchResult([]);
+    setIssuesOnly(false);
     try {
       const { list } = await batchCheckProductReadiness({
         productIds: selectedRowKeys,
         platform: batchPlat,
         shopId: batchShopId,
       });
+      if (!current()) return;
       setBatchResult(Array.isArray(list) ? list : []);
       message.success(tr("检查完成"));
     } catch (e: unknown) {
+      if (!current()) return;
       message.error((e as Error)?.message || tr("检查失败"));
     } finally {
-      setBatchLoading(false);
+      if (current()) setBatchLoading(false);
     }
   };
 
@@ -492,6 +534,10 @@ export default function ProductDraftsPage() {
       const productIds = [...selectedRowKeys];
       if (productIds.length === 0 && !bulkConfirmFiltered) {
         message.error(tr("未勾选商品时，请勾选「按当前筛选」确认项"));
+        return;
+      }
+      if (!productIds.length && requiresExplicitSelection) {
+        message.warning(tr('请先勾选商品'));
         return;
       }
       const narrow = !!(listFilters.keyword || listFilters.status || listFilters.source);
@@ -572,6 +618,11 @@ export default function ProductDraftsPage() {
       </OperationToolbar>
       <DouyinE2EPrecheckBanner blockedByCredentials compact />
       <KeywordSafetyHint visible={showSensitiveHint} />
+      {(urlState.updatedFrom || urlState.updatedTo) && (
+        <Tag closable onClose={() => setUrlState({ updatedFrom: undefined, updatedTo: undefined, page: undefined })}>
+          {tr('更新时间')}：{formatDateTime(urlState.updatedFrom)} – {formatDateTime(urlState.updatedTo)}
+        </Tag>
+      )}
       {selectedCount > 0 ? (
         <OperationToolbar
           className="product-drafts-page__selection-toolbar"
@@ -587,6 +638,7 @@ export default function ProductDraftsPage() {
           </div>
           <Button
             icon={<RobotOutlined />}
+            disabled={readonly || !can(PERMISSIONS.AI_TEXT_APPLY)}
             type="primary"
             onClick={() => {
               if (!ensureBatchSelection()) return;
@@ -634,10 +686,14 @@ export default function ProductDraftsPage() {
           current: tablePage,
           pageSize: tablePageSize,
           keyword: urlState.keyword || urlFilters.keyword,
-          status: urlState.status || urlFilters.status,
           platform: urlState.platform || urlFilters.platform,
           shopId: urlState.shopId || urlFilters.shopId,
-          source: urlState.source || urlFilters.navSource,
+          operationStep,
+          productSource,
+          quality,
+          missingField,
+          updatedFrom: urlState.updatedFrom,
+          updatedTo: urlState.updatedTo,
         }}
         onReset={() => {
           setTablePage(1);
@@ -678,20 +734,46 @@ export default function ProductDraftsPage() {
         }}
         options={{ reload: true, density: true, setting: true }}
         headerTitle={tr("商品草稿列表")}
+        filterBar={
+          <Space wrap size={8}>
+            <Select
+              allowClear
+              aria-label={tr('运营进度')}
+              placeholder={tr('运营进度')}
+              style={{ width: 192 }}
+              value={operationStep}
+              options={operationStepOptions()}
+              onChange={(value) => {
+                setTablePage(1);
+                setUrlState({
+                  page: undefined, operationStep: value || undefined, publishable: undefined, readiness: undefined,
+                  publishStatus: urlFilters.publishable || urlFilters.readinessBlocked ? undefined : urlState.publishStatus,
+                });
+              }}
+            />
+            <CollectQualityFilters
+              quality={quality}
+              missingField={missingField}
+              onChange={(next) => {
+                setTablePage(1);
+                setUrlState({ ...next, page: undefined });
+              }}
+            />
+          </Space>
+        }
         request={async (params) => {
           setListFilters({
             keyword: params.keyword as string | undefined,
             status: params.status as string | undefined,
-            source: params.source as string | undefined,
-            operationStep: params.operationStep as string | undefined,
+            source: (params.source as string | undefined) ?? productSource,
+            operationStep,
           });
           const qp = {
             page: params.current ?? tablePage,
             pageSize: params.pageSize ?? tablePageSize,
             keyword: prepareKeyword(params.keyword),
-            status: urlFilters.status || (params.status as string | undefined)?.trim(),
-            source: (params.source as string | undefined)?.trim(),
-            operationStep: (params.operationStep as string | undefined)?.trim(),
+            status: (params.status as string | undefined)?.trim() ?? urlFilters.status,
+            source: (params.source as string | undefined)?.trim() ?? productSource,
           };
           const nextAiStatus = urlFilters.missingAiTitle
             ? 'missing_title'
@@ -715,7 +797,8 @@ export default function ProductDraftsPage() {
               shopId: urlState.shopId || urlFilters.shopId,
               publishStatus: nextPublishStatus,
               aiStatus: nextAiStatus,
-              source: qp.source || urlFilters.navSource || undefined,
+              productSource: qp.source || undefined,
+              source: urlFilters.navSource,
               missingAiTitle: urlFilters.missingAiTitle ? '1' : undefined,
               missingAiDescription: urlFilters.missingAiDescription ? '1' : undefined,
               readiness: urlFilters.readinessBlocked ? 'blocked' : undefined,
@@ -730,7 +813,11 @@ export default function ProductDraftsPage() {
               status: qp.status,
               source: qp.source,
               keyword: qp.keyword,
-              operationStep: qp.operationStep,
+              operationStep: urlState.operationStep,
+              quality,
+              missingField,
+              updatedFrom: urlState.updatedFrom,
+              updatedTo: urlState.updatedTo,
               missingAiTitle: urlFilters.missingAiTitle || undefined,
               missingAiDescription: urlFilters.missingAiDescription || undefined,
               readinessBlocked: urlFilters.readinessBlocked || undefined,
@@ -785,7 +872,11 @@ export default function ProductDraftsPage() {
         width="min(720px, calc(100vw - 32px))"
         className="product-drafts-drawer"
         open={batchOpen}
-        onClose={() => setBatchOpen(false)}
+        onClose={() => {
+          batchGuard.invalidate();
+          setBatchLoading(false);
+          setBatchOpen(false);
+        }}
         destroyOnHidden
         extra={
           <Button type="primary" loading={batchLoading} onClick={() => void runBatchReadiness()}>
@@ -797,8 +888,10 @@ export default function ProductDraftsPage() {
           <Form layout="vertical">
             <Form.Item label={tr("平台")}>
               <Select
+                disabled={batchLoading}
                 value={batchPlat}
                 onChange={(v) => {
+                  setBatchResult([]);
                   setBatchPlat(String(v));
                   setBatchShopId('');
                 }}
@@ -809,7 +902,8 @@ export default function ProductDraftsPage() {
               <Select
                 placeholder={tr("选择已授权店铺")}
                 value={batchShopId || undefined}
-                onChange={(v) => setBatchShopId(v ? String(v) : '')}
+                disabled={batchLoading}
+                onChange={(v) => { setBatchResult([]); setBatchShopId(v ? String(v) : ''); }}
                 options={shopsForBatchPlat.map((s) => ({
                   label: `${s.shopName} (${s.platform})`,
                   value: s.id,
@@ -822,18 +916,27 @@ export default function ProductDraftsPage() {
           <Typography.Paragraph type="secondary" className="product-drafts-drawer__hint">
             {trFormat('已选 {count} 个商品；单次最多 100 个。检查不修改商品数据，不调用平台 API。', { count: selectedRowKeys.length })}
           </Typography.Paragraph>
+          {batchResult.length > 0 && (
+            <Checkbox checked={issuesOnly} onChange={(e) => setIssuesOnly(e.target.checked)}>
+              {tr('仅看异常')}
+            </Checkbox>
+          )}
           <Table<ProductReadinessResult>
             size="small"
             rowKey="productId"
-            dataSource={batchResult}
+            loading={batchLoading}
+            scroll={{ x: 620 }}
+            dataSource={issuesOnly ? batchResult.filter((row) => !row.canPublish || row.warningCount > 0) : batchResult}
             pagination={false}
             columns={[
               {
-                title: tr("商品 ID"),
+                title: tr('商品'),
                 dataIndex: 'productId',
                 ellipsis: true,
                 render: (v: string) => (
-                  <Typography.Link href={`/product/drafts/${v}?tab=readiness`}>{v}</Typography.Link>
+                  <Typography.Link href={`/product/drafts/${encodeURIComponent(v)}?tab=readiness&section=publish-check`}>
+                    {selectedRows.find((row) => row.id === v)?.title || v}
+                  </Typography.Link>
                 ),
               },
               {
@@ -843,6 +946,25 @@ export default function ProductDraftsPage() {
                   if (!r.canPublish) return <Tag color="red">{tr("阻止")}</Tag>;
                   if (r.warningCount > 0) return <Tag color="orange">{tr("警告")}</Tag>;
                   return <Tag color="green">{tr("就绪")}</Tag>;
+                },
+              },
+              {
+                title: tr('待处理'),
+                width: 200,
+                render: (_, row) => {
+                  const issue = row.checks?.find((item) => item.level === 'error') ?? row.checks?.[0];
+                  if (!issue) return '—';
+                  const target = issue.group === 'sku' ? 'skus&section=local-skus'
+                    : issue.group === 'pricing' ? 'skus&section=pricing'
+                    : issue.group === 'image' ? 'images&section=image-list'
+                    : issue.group === 'collect' ? 'basic&section=collect-review'
+                    : 'readiness&section=publish-check';
+                  const copy = localizePublishCheckItem(issue);
+                  return (
+                    <Typography.Link href={`/product/drafts/${encodeURIComponent(row.productId)}?tab=${target}`}>
+                      {tr(copy.title || copy.message)}
+                    </Typography.Link>
+                  );
                 },
               },
               { title: tr("分"), dataIndex: 'score', width: 64 },
@@ -956,7 +1078,7 @@ export default function ProductDraftsPage() {
       ) : null}
 
       <PricingApplyModal
-        open={pricingBatchOpen}
+        open={pricingBatchOpen && (!requiresExplicitSelection || selectedRowKeys.length > 0)}
         onClose={() => setPricingBatchOpen(false)}
         mode="batch"
         productIds={selectedRowKeys.length > 0 ? selectedRowKeys : undefined}

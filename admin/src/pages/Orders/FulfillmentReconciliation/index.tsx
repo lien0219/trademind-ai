@@ -2,7 +2,7 @@ import { useLanguage } from '@/i18n/useLanguage';
 import { tr, trFormat } from '@/i18n';
 import { EyeOutlined, ReloadOutlined } from '@ant-design/icons';
 import type { ActionType, ProColumns } from '@ant-design/pro-components';
-import { history } from '@umijs/max';
+import { history, Link } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -19,6 +19,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import AppDrawer from '@/components/AppDrawer';
 import PermissionGuard from '@/components/PermissionGuard';
 import { ErrorAlert, TmPageContainer, TmProTable } from '@/components/ui';
+import { createTenantReadGuard } from '@/utils/tenantAsync';
 import { usePermission } from '@/hooks/usePermission';
 import { useUrlDrawerState, useUrlQueryState } from '@/hooks/useUrlState';
 import {
@@ -97,7 +98,12 @@ export default function FulfillmentReconciliationPage() {
   const fulfillmentStatusOptions = Object.entries(ORDER_FULFILLMENT_STATUS).map(
     ([value, meta]) => ({ value, label: meta.text }),
   );
-  const { readonly } = usePermission();
+  const { readonly, can } = usePermission();
+  const canReadInventory = can(PERMISSIONS.INVENTORY_VIEW);
+  const detailGuard = useMemo(createTenantReadGuard, []);
+  const listGuard = useMemo(createTenantReadGuard, []);
+  const warehouseGuard = useMemo(createTenantReadGuard, []);
+  useEffect(() => () => listGuard.invalidate(), [listGuard]);
   const actionRef = useRef<ActionType>();
   const initializedRef = useRef(false);
   const { state: urlState, setState: setUrlState } = useUrlQueryState<
@@ -124,21 +130,20 @@ export default function FulfillmentReconciliationPage() {
   }, [urlState.orderNo]);
 
   useEffect(() => {
-    let active = true;
+    if (!canReadInventory) return;
+    const current = warehouseGuard.begin();
     void listInventoryWarehouses()
       .then((result) => {
-        if (active) {
+        if (current()) {
           setWarehouses(result.list || []);
           setWarehouseError('');
         }
       })
       .catch((error) => {
-        if (active) setWarehouseError((error as Error)?.message || '仓库筛选加载失败');
+        if (current()) setWarehouseError((error as Error)?.message || '仓库筛选加载失败');
       });
-    return () => {
-      active = false;
-    };
-  }, []);
+    return () => warehouseGuard.invalidate();
+  }, [warehouseGuard, canReadInventory]);
 
   useEffect(() => {
     if (!initializedRef.current) {
@@ -155,17 +160,23 @@ export default function FulfillmentReconciliationPage() {
   ]);
 
   const loadDetail = useCallback(async (id: string) => {
+    const current = detailGuard.begin();
+    setDetail(undefined);
     setDetailLoading(true);
     setDetailError('');
     try {
-      setDetail(await getOrderFulfillmentReconciliation(id));
+      const row = await getOrderFulfillmentReconciliation(id);
+      if (!current()) return;
+      if (row?.orderId !== id) throw new Error(tr('履约对账详情加载失败'));
+      setDetail(row);
     } catch (error) {
+      if (!current()) return;
       setDetail(undefined);
       setDetailError((error as Error)?.message || '履约对账详情加载失败');
     } finally {
-      setDetailLoading(false);
+      if (current()) setDetailLoading(false);
     }
-  }, []);
+  }, [detailGuard]);
 
   useEffect(() => {
     if (drawer.id) {
@@ -174,7 +185,8 @@ export default function FulfillmentReconciliationPage() {
       setDetail(undefined);
       setDetailError('');
     }
-  }, [drawer.id, loadDetail]);
+    return () => detailGuard.invalidate();
+  }, [drawer.id, loadDetail, detailGuard]);
 
   const updateFilter = useCallback(
     (key: 'orderNo' | 'warehouseId' | 'status' | 'fulfillmentStatus' | 'reconciliationStatus', value?: string) => {
@@ -241,8 +253,13 @@ export default function FulfillmentReconciliationPage() {
     {
       title: tr("对账状态"),
       dataIndex: 'reconciliationStatus',
-      width: 112,
-      render: (_, row) => statusTag(row.reconciliationStatus, ORDER_FULFILLMENT_RECONCILIATION_STATUS),
+      width: 172,
+      render: (_, row) => (
+        <Space direction="vertical" size={2}>
+          {statusTag(row.reconciliationStatus, ORDER_FULFILLMENT_RECONCILIATION_STATUS)}
+          {row.issues?.length ? <Typography.Text type="secondary">{issueLabel(row.issues[0])}</Typography.Text> : null}
+        </Space>
+      ),
     },
     {
       title: tr("最后库存动作"),
@@ -327,6 +344,7 @@ export default function FulfillmentReconciliationPage() {
                 onSearch={(value) => updateFilter('orderNo', value.trim())}
               />
               <Select
+                disabled={!canReadInventory}
                 allowClear
                 showSearch
                 optionFilterProp="label"
@@ -377,6 +395,7 @@ export default function FulfillmentReconciliationPage() {
               }, { replace: true }),
           }}
           request={async (params) => {
+            const current = listGuard.begin();
             try {
               const result = await queryFulfillmentReconciliation({
                 page: params.current || page,
@@ -387,6 +406,7 @@ export default function FulfillmentReconciliationPage() {
                 fulfillmentStatus: urlState.fulfillmentStatus,
                 reconciliationStatus: urlState.reconciliationStatus as FulfillmentReconciliation['reconciliationStatus'] | undefined,
               });
+              if (!current()) return { data: [], success: false, total: 0 };
               setListError('');
               return {
                 data: result.list || [],
@@ -394,13 +414,13 @@ export default function FulfillmentReconciliationPage() {
                 total: result.pagination?.total || 0,
               };
             } catch (error) {
-              setListError((error as Error)?.message || '履约对账加载失败');
+              if (current()) setListError((error as Error)?.message || '履约对账加载失败');
               return { data: [], success: false, total: 0 };
             }
           }}
         />
         <AppDrawer
-          title={detail?.orderNo ? `${tr('订单')} ${detail.orderNo} · ${tr('履约对账')}` : tr('履约对账详情')}
+          title={detail?.orderNo && detail.orderId === drawer.id ? `${tr('订单')} ${detail.orderNo} · ${tr('履约对账')}` : tr('履约对账详情')}
           open={drawer.open}
           onClose={drawer.closeDrawer}
           loading={detailLoading}
@@ -416,8 +436,12 @@ export default function FulfillmentReconciliationPage() {
             ) : null
           }
         >
-          {detailError ? <ErrorAlert title={tr(detailError)} /> : null}
-          {detail ? (
+          {detailError && drawer.id ? (
+            <ErrorAlert title={tr(detailError)} actionHint={
+              <Button icon={<ReloadOutlined />} onClick={() => drawer.id && void loadDetail(drawer.id)}>{tr('重新加载')}</Button>
+            } />
+          ) : null}
+          {detail && detail.orderId === drawer.id ? (
             <Space direction="vertical" size="middle" style={{ width: '100%' }}>
               <Descriptions bordered size="small" column={{ xs: 1, sm: 2 }}>
                 <Descriptions.Item label={tr("对账状态")}>
@@ -439,7 +463,30 @@ export default function FulfillmentReconciliationPage() {
                   type={detail.reconciliationStatus === 'blocked' ? 'warning' : 'error'}
                   showIcon
                   message={tr("需要人工核对")}
-                  description={detail.issues.map(issueLabel).join('；')}
+                  description={
+                    <Space direction="vertical" size={8}>
+                      <span>{[...new Set(detail.issues)].map(issueLabel).join('；')}</span>
+                      <Space wrap>
+                        {detail.issues.includes('sku_not_bound') && (
+                          <Link to={`/orders/exceptions?orderId=${encodeURIComponent(detail.orderId)}`}>{tr('订单异常工作台')}</Link>
+                        )}
+                        {detail.issues.includes('warehouse_missing') && detail.paymentStatus === 'paid' &&
+                          ['paid', 'processing'].includes(detail.status) && detail.fulfillmentStatus === 'unfulfilled' &&
+                          !detail.issues.includes('sku_not_bound') && detail.effectCount === 0 && detail.shipmentCount === 0 && (
+                          <Link to={`/orders/warehouse-allocations?drawer=warehouse-allocation&id=${encodeURIComponent(detail.orderId)}`}>{tr('履约分仓')}</Link>
+                        )}
+                        {canReadInventory && (detail.issues.includes('inventory_history_not_migrated') || detail.issues.includes('inventory_balance_missing')) && (
+                          <Link to="/inventory/warehouse-ledger">{tr('仓库库存账')}</Link>
+                        )}
+                        {canReadInventory && (
+                          <Link to={`/inventory/logs?orderId=${encodeURIComponent(detail.orderId)}`}>{tr('库存流水')}</Link>
+                        )}
+                        {canReadInventory && detail.effectCount > 0 && (
+                          <Link to={`/inventory/effects?orderId=${encodeURIComponent(detail.orderId)}`}>{tr('订单扣减')}</Link>
+                        )}
+                      </Space>
+                    </Space>
+                  }
                 />
               ) : null}
               <Space wrap>

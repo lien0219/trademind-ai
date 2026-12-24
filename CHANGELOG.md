@@ -4,6 +4,27 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+### Inventory turnover and replenishment
+
+- Filter warehouse suggestions and CSV exports by stock risk over 7, 30 or 90 days. Review order deductions, returns, time-weighted stock and lead-time coverage without changing draft quantities.
+- Distinguish missing or inconsistent ledger records from verified zero outbound units. Inventory history requires `inventory.view` in addition to `procurement.view`; basic queries and exports remain available without it.
+
+### Purchase follow-up and supplier performance
+
+- Follow pending replenishment quantities back to purchase orders for the same warehouse and SKU. Filter purchases by supplier, warehouse, status, number and time since approval.
+- Review supplier results by currency across the latest 100 approved, non-cancelled orders. Check receipt times, completed returns and changes in SKU unit prices against the source documents.
+
+### AI text plans, local pricing and fulfillment follow-up
+
+- Preserve the reviewed generation options across preflight, creation and manual recovery. Show reported token usage for current results, not estimated charges.
+- Show the cost basis of each pricing preview. Recheck versioned confirmations against current product and SKU data before updating local prices.
+- Keep order and reconciliation filters when navigating fulfillment exceptions and link to related order and stock records.
+
+### Product review and operational follow-up
+
+- Separate original collection quality from editable draft completeness and platform checks. Filter by missing fields or placeholder variants and keep dashboard source and date filters during drill-down.
+- Review batch check issues and AI text warnings without carrying hidden selections into an apply action. Inspect stock by warehouse, follow SKU movement history, and isolate missing cost evidence without changing financial records.
+
 ### Collector runtime and recovery
 
 - Share source concurrency and dispatch spacing between single and batch Collector tasks across workers. Preserve bounded reservations on unconfirmed requests and avoid automatically replaying those attempts after a restart.

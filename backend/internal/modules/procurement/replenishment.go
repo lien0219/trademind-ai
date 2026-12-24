@@ -12,6 +12,7 @@ import (
 	"math"
 	"strconv"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
@@ -35,6 +36,8 @@ var (
 )
 
 type ReplenishmentQuery struct {
+	AnalysisDays  int
+	Risk          string
 	WarehouseID   uuid.UUID
 	ProductSKUIDs []uuid.UUID
 	Keyword       string
@@ -45,6 +48,7 @@ type ReplenishmentQuery struct {
 }
 
 type ReplenishmentSuggestion struct {
+	Analysis               *StockAnalysis                `json:"analysis,omitempty"`
 	WarehouseID            uuid.UUID                     `json:"warehouseId"`
 	WarehouseCode          string                        `json:"warehouseCode"`
 	WarehouseName          string                        `json:"warehouseName"`
@@ -88,6 +92,7 @@ type ReplenishmentSupplierOption struct {
 }
 
 type ReplenishmentResult struct {
+	AnalysisAsOf  *time.Time                `json:"analysisAsOf,omitempty"`
 	WarehouseID   uuid.UUID                 `json:"warehouseId"`
 	WarehouseCode string                    `json:"warehouseCode"`
 	WarehouseName string                    `json:"warehouseName"`
@@ -145,7 +150,7 @@ type replenishmentSuggestionSnapshot struct {
 	Suppliers              []replenishmentSupplier
 }
 
-func (s *Service) ListReplenishmentSuggestions(ctx context.Context, tenantID int64, q ReplenishmentQuery) (*ReplenishmentResult, error) {
+func (s *Service) listSuggestions(ctx context.Context, tenantID int64, q ReplenishmentQuery) (*ReplenishmentResult, error) {
 	if s == nil || s.DB == nil || tenantID < 0 {
 		return nil, fmt.Errorf("replenishment: database unavailable")
 	}
@@ -181,6 +186,11 @@ func (s *Service) ListReplenishmentSuggestions(ctx context.Context, tenantID int
 		return nil, ErrReplenishmentWarehouseInvalid
 	}
 
+	var asOf *time.Time
+	if q.AnalysisDays > 0 {
+		now := time.Now().UTC()
+		asOf = &now
+	}
 	globalBalances := s.DB.WithContext(ctx).Table("warehouse_stock_balances AS all_balances").
 		Select(`all_balances.product_sku_id,
 			COALESCE(SUM(all_balances.on_hand), 0) AS inventory_on_hand_total,
@@ -212,7 +222,7 @@ func (s *Service) ListReplenishmentSuggestions(ctx context.Context, tenantID int
 		return nil, fmt.Errorf("list replenishment SKUs: %w", err)
 	}
 	if len(rows) == 0 {
-		return &ReplenishmentResult{WarehouseID: wh.ID, WarehouseCode: wh.Code, WarehouseName: wh.Name, List: []ReplenishmentSuggestion{}, Page: q.Page, PageSize: q.PageSize, TotalPages: 0}, nil
+		return &ReplenishmentResult{AnalysisAsOf: asOf, WarehouseID: wh.ID, WarehouseCode: wh.Code, WarehouseName: wh.Name, List: []ReplenishmentSuggestion{}, Page: q.Page, PageSize: q.PageSize, TotalPages: 0}, nil
 	}
 	skuIDs := make([]uuid.UUID, 0, len(rows))
 	for _, row := range rows {
@@ -278,20 +288,36 @@ func (s *Service) ListReplenishmentSuggestions(ctx context.Context, tenantID int
 			all = append(all, item)
 		}
 	}
+	// Only the displayed page needs history by default. A risk predicate must
+	// be evaluated before COUNT, pagination and CSV truncation checks.
+	if q.Risk != "" {
+		if err := s.analyzeSuggestions(ctx, tenantID, q, all, *asOf); err != nil {
+			return nil, err
+		}
+		matches := all[:0]
+		for _, item := range all {
+			if item.Analysis.Risk == q.Risk {
+				matches = append(matches, item)
+			}
+		}
+		all = matches
+	}
 	if q.Export && len(all) > maxReplenishmentRows {
 		return nil, ErrReplenishmentTooManyRows
 	}
 	total := len(all)
-	offset := (q.Page - 1) * q.PageSize
-	if offset > total {
-		offset = total
+	offset := total
+	if q.Page-1 <= total/q.PageSize {
+		offset = (q.Page - 1) * q.PageSize
 	}
-	end := offset + q.PageSize
-	if end > total {
-		end = total
-	}
+	end := min(total, offset+q.PageSize)
 	list := all[offset:end]
-	return &ReplenishmentResult{WarehouseID: wh.ID, WarehouseCode: wh.Code, WarehouseName: wh.Name, List: list, Page: q.Page, PageSize: q.PageSize, Total: total, TotalPages: replenishmentPagesOf(total, q.PageSize)}, nil
+	if q.Risk == "" && asOf != nil {
+		if err := s.analyzeSuggestions(ctx, tenantID, q, list, *asOf); err != nil {
+			return nil, err
+		}
+	}
+	return &ReplenishmentResult{AnalysisAsOf: asOf, WarehouseID: wh.ID, WarehouseCode: wh.Code, WarehouseName: wh.Name, List: list, Page: q.Page, PageSize: q.PageSize, Total: total, TotalPages: replenishmentPagesOf(total, q.PageSize)}, nil
 }
 
 func (s *Service) pendingTransferQuantities(ctx context.Context, tenantID int64, warehouseID uuid.UUID, skuIDs []uuid.UUID) (map[uuid.UUID]int, error) {
@@ -302,7 +328,7 @@ func (s *Service) pendingTransferQuantities(ctx context.Context, tenantID int64,
 	var rows []row
 	err := s.DB.WithContext(ctx).Table("warehouse_transfer_items AS item").
 		Select("item.product_sku_id, COALESCE(SUM(item.quantity - item.received_quantity), 0) AS quantity").
-		Joins("JOIN warehouse_transfers AS transfer ON transfer.id = item.transfer_id AND transfer.tenant_id = ?", tenantID).
+		Joins("JOIN warehouse_transfers AS transfer ON transfer.id = item.transfer_id AND transfer.tenant_id = ? AND transfer.deleted_at IS NULL", tenantID).
 		Where("item.tenant_id = ? AND transfer.target_warehouse_id = ? AND transfer.status = ? AND item.product_sku_id IN ? AND item.received_quantity < item.quantity", tenantID, warehouseID, inventory.TransferInTransit, skuIDs).
 		Group("item.product_sku_id").Scan(&rows).Error
 	if err != nil {
@@ -315,16 +341,21 @@ func (s *Service) pendingTransferQuantities(ctx context.Context, tenantID int64,
 	return out, nil
 }
 
+// The replenishment number and its drill-down must use exactly the same open lines.
+func pendingPurchaseItems(db *gorm.DB, tenantID int64, warehouseID uuid.UUID, skuIDs []uuid.UUID) *gorm.DB {
+	return db.Table("purchase_order_items AS item").
+		Joins("JOIN purchase_orders AS po ON po.id = item.purchase_order_id AND po.tenant_id = item.tenant_id AND po.deleted_at IS NULL").
+		Where("item.tenant_id = ? AND po.warehouse_id = ? AND po.status IN ? AND item.product_sku_id IN ? AND item.received_quantity < item.quantity", tenantID, warehouseID, openPurchaseStatuses(), skuIDs)
+}
+
 func (s *Service) pendingPurchaseQuantities(ctx context.Context, tenantID int64, warehouseID uuid.UUID, skuIDs []uuid.UUID) (map[uuid.UUID]int, error) {
 	type row struct {
 		ProductSKUID uuid.UUID `gorm:"column:product_sku_id"`
 		Quantity     int       `gorm:"column:quantity"`
 	}
 	var rows []row
-	err := s.DB.WithContext(ctx).Table("purchase_order_items AS item").
+	err := pendingPurchaseItems(s.DB.WithContext(ctx), tenantID, warehouseID, skuIDs).
 		Select("item.product_sku_id, COALESCE(SUM(item.quantity - item.received_quantity), 0) AS quantity").
-		Joins("JOIN purchase_orders AS po ON po.id = item.purchase_order_id AND po.tenant_id = ?", tenantID).
-		Where("item.tenant_id = ? AND po.warehouse_id = ? AND po.status IN ? AND item.product_sku_id IN ? AND item.received_quantity < item.quantity", tenantID, warehouseID, []string{StatusApproved, StatusPartiallyReceived}, skuIDs).
 		Group("item.product_sku_id").Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("load pending purchase quantities: %w", err)
@@ -340,8 +371,8 @@ func (s *Service) replenishmentSuppliers(ctx context.Context, tenantID int64, sk
 	var rows []replenishmentSupplier
 	err := s.DB.WithContext(ctx).Table("supplier_skus AS ss").
 		Select("ss.supplier_id, ss.id AS supplier_sku_id, ss.product_sku_id, suppliers.name AS supplier_name, ss.unit_cost_minor, ss.currency, ss.min_order_qty, ss.lead_time_days").
-		Joins("JOIN suppliers ON suppliers.id = ss.supplier_id AND suppliers.tenant_id = ? AND suppliers.status = ?", tenantID, supplier.StatusActive).
-		Where("ss.tenant_id = ? AND ss.product_sku_id IN ?", tenantID, skuIDs).
+		Joins("JOIN suppliers ON suppliers.id = ss.supplier_id AND suppliers.tenant_id = ? AND suppliers.status = ? AND suppliers.deleted_at IS NULL", tenantID, supplier.StatusActive).
+		Where("ss.tenant_id = ? AND ss.deleted_at IS NULL AND ss.product_sku_id IN ?", tenantID, skuIDs).
 		Order("ss.product_sku_id ASC, suppliers.name ASC, ss.id ASC").Scan(&rows).Error
 	if err != nil {
 		return nil, fmt.Errorf("load supplier bindings: %w", err)
@@ -378,12 +409,27 @@ func replenishmentSuggestionHash(row ReplenishmentSuggestion, suppliers []replen
 }
 
 func WriteReplenishmentCSV(w io.Writer, rows []ReplenishmentSuggestion) error {
+	return writeReplenishmentCSV(w, rows, len(rows) > 0 && rows[0].Analysis != nil)
+}
+
+func writeReplenishmentCSV(w io.Writer, rows []ReplenishmentSuggestion, withAnalysis bool) error {
 	c := csv.NewWriter(w)
-	if err := c.Write([]string{"仓库", "商品", "规格编码", "可用库存", "在途调拨", "待收采购", "预警库存", "安全库存", "缺口", "建议采购量", "MOQ", "采购价(最小单位)", "币种", "交期(天)", "供应商", "状态", "阻断原因"}); err != nil {
+	header := []string{"仓库", "商品", "规格编码", "可用库存", "在途调拨", "待收采购", "预警库存", "安全库存", "缺口", "建议采购量", "MOQ", "采购价(最小单位)", "币种", "交期(天)", "供应商", "状态", "阻断原因"}
+	if withAnalysis {
+		header = append(header, analysisCSVHeaders...)
+	}
+	if err := c.Write(header); err != nil {
 		return err
 	}
 	for _, row := range rows {
-		if err := c.Write([]string{row.WarehouseCode, row.ProductTitle, row.SKUCode, strconv.Itoa(row.AvailableStock), strconv.Itoa(row.InTransitTransfer), strconv.Itoa(row.PendingPurchase), strconv.Itoa(row.WarningStock), strconv.Itoa(row.SafetyStock), strconv.Itoa(row.Deficit), strconv.Itoa(row.SuggestedQuantity), strconv.Itoa(row.MinOrderQty), strconv.FormatInt(row.UnitCostMinor, 10), row.Currency, strconv.Itoa(row.LeadTimeDays), row.SupplierName, row.Status, row.BlockReason}); err != nil {
+		fields := []string{row.WarehouseCode, row.ProductTitle, row.SKUCode, strconv.Itoa(row.AvailableStock), strconv.Itoa(row.InTransitTransfer),
+			strconv.Itoa(row.PendingPurchase), strconv.Itoa(row.WarningStock), strconv.Itoa(row.SafetyStock), strconv.Itoa(row.Deficit),
+			strconv.Itoa(row.SuggestedQuantity), strconv.Itoa(row.MinOrderQty), strconv.FormatInt(row.UnitCostMinor, 10), row.Currency,
+			strconv.Itoa(row.LeadTimeDays), row.SupplierName, row.Status, row.BlockReason}
+		if withAnalysis {
+			fields = append(fields, analysisCSV(row.Analysis)...)
+		}
+		if err := c.Write(fields); err != nil {
 			return err
 		}
 	}

@@ -35,6 +35,7 @@ import {
   Typography,
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
+import { createTenantReadGuard } from '@/utils/tenantAsync';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PAGE_COPY } from '@/constants/copywriting';
@@ -518,11 +519,11 @@ function buildKpiCards(summary: DashboardSummary): {
       emptyHint: tr('暂无待复核项'),
     },
     {
-      title: tr("发布检查问题"),
+      title: tr("基础资料异常"),
       value: summary.readinessBlocked ?? summary.readinessBlockedProducts ?? 0,
       link: '/product/drafts?readiness=blocked',
       intent: 'warning',
-      emptyHint: tr('发布检查均通过'),
+      emptyHint: tr('暂无基础资料缺失'),
     },
     {
       title: tr("刊登任务异常"),
@@ -808,31 +809,47 @@ export default function ProductOperationsDashboardPage() {
     };
   }, [filters]);
 
+  const boardGuard = useMemo(createTenantReadGuard, []);
   const loadBoard = useCallback(async () => {
+    const current = boardGuard.begin();
     setLoading(true);
     setError(null);
     try {
       const res = await queryProductOperationDashboard(queryParams);
-      setBoard(res ?? null);
+      if (!current()) return;
+      if (!res?.summary) throw new Error(tr('看板数据加载失败，请稍后重试'));
+      setBoard(res);
     } catch (e) {
+      if (!current()) return;
       setBoard(null);
       setError(e instanceof Error ? e : new Error(String(e ?? 'load_failed')));
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [queryParams]);
+  }, [queryParams, boardGuard]);
 
   useEffect(() => {
+    setBoard(null);
     void loadBoard();
-  }, [loadBoard]);
+    return () => boardGuard.invalidate();
+  }, [loadBoard, boardGuard]);
 
+  const scopeDraftLink = useCallback(<T extends { link: string },>(item: T): T => {
+    const [path, search] = item.link.split('?');
+    if (path !== '/product/drafts') return item;
+    const params = new URLSearchParams(search);
+    if (queryParams.source) params.set('productSource', queryParams.source);
+    if (queryParams.start) params.set('updatedFrom', queryParams.start);
+    if (queryParams.end) params.set('updatedTo', queryParams.end);
+    return { ...item, link: params.size ? `${path}?${params}` : path };
+  }, [queryParams]);
   const summary = board?.summary ?? EMPTY_SUMMARY;
-  const todos = useMemo(() => mergeTodos(board?.todos), [board?.todos, language]);
-  const funnelSteps = useMemo(() => mergeFunnel(board?.funnel), [board?.funnel, language]);
+  const todos = useMemo(() => mergeTodos(board?.todos).map(scopeDraftLink), [board?.todos, language, scopeDraftLink]);
+  const funnelSteps = useMemo(() => mergeFunnel(board?.funnel).map(scopeDraftLink), [board?.funnel, language, scopeDraftLink]);
   const exceptions = useMemo(() => mergeExceptions(board?.exceptions), [board?.exceptions, language]);
   const quickLinks = DEFAULT_QUICK_LINKS;
   const recentFlat = useMemo(() => mergeRecentItems(board?.recent), [board?.recent, language]);
-  const kpiCards = useMemo(() => buildKpiCards(summary), [summary, language]);
+  const kpiCards = useMemo(() => buildKpiCards(summary).map(scopeDraftLink), [summary, language, scopeDraftLink]);
 
   const doRefresh = useCallback(() => {
     void loadBoard();
@@ -940,7 +957,7 @@ export default function ProductOperationsDashboardPage() {
             </Button>
           }
         />
-      ) : loading && !board ? (
+      ) : !board ? (
         <DashboardSkeleton />
       ) : (
         <>
@@ -955,7 +972,7 @@ export default function ProductOperationsDashboardPage() {
               <Col>
                 <OperationToolbar>
                   {welcomeActions.map((a) => (
-                    <Button key={a.link} icon={a.icon} onClick={() => history.push(appendSourceToUrl(a.link))}>
+                    <Button key={a.link} icon={a.icon} onClick={() => history.push(appendSourceToUrl(scopeDraftLink(a).link))}>
                       {a.label}
                     </Button>
                   ))}

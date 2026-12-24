@@ -1,4 +1,5 @@
 import { request } from '@umijs/max';
+import { captureTenantContext, isTenantContextCurrent, isTenantSwitching } from '@/utils/tenantContext';
 import { ApiRequestError, getJSON, getWithParams, postJSON, putJSON } from './request';
 
 export type Warehouse = {
@@ -60,7 +61,16 @@ export type PurchaseOrderItem = {
   skuName?: string;
 };
 
+export type PurchaseOrderProgress = {
+  ordered: number;
+  received: number;
+  outstanding: number;
+  waitingDays?: number;
+  pendingSkuQuantity?: number;
+};
+
 export type PurchaseOrder = {
+  progress?: PurchaseOrderProgress;
   id: string;
   purchaseOrderNo: string;
   supplierId: string;
@@ -148,7 +158,63 @@ export type ReturnableReceiptItem = {
   remainingQuantity: number;
 };
 
+export type PurchaseOrderFilters = {
+  page?: number;
+  pageSize?: number;
+  orderNo?: string;
+  supplierId?: string;
+  warehouseId?: string;
+  status?: string;
+  minWaitingDays?: number;
+  pendingSkuId?: string;
+};
+
+export type PurchaseFollowUp = {
+  pendingSkuQuantity?: number;
+  pendingSkuLabel?: string;
+  pendingApproval: number;
+  approved: number;
+  partial: number;
+  waitingSevenDays: number;
+};
+
+export type SupplierCurrencyStats = {
+  currency: string;
+  orderCount: number;
+  amountMinor: string;
+  ordered: number;
+  received: number;
+  outstanding: number;
+  returned: number;
+  returnRateBps?: number;
+  fullyReceived: number;
+  averageReceiptHours?: number;
+};
+
+export type SupplierPriceChange = {
+  productSkuId: string;
+  skuCode?: string;
+  skuName?: string;
+  currency: string;
+  orderId: string;
+  orderNo: string;
+  unitCostMinor: number;
+  previousOrderId: string;
+  previousOrderNo: string;
+  previousUnitCostMinor: number;
+};
+
+export type SupplierPerformance = {
+  supplierId: string;
+  sampleSize: number;
+  hasMore: boolean;
+  currencies: SupplierCurrencyStats[];
+  priceChanges: SupplierPriceChange[];
+  excluded: { id: string; purchaseOrderNo: string; reason: string }[];
+};
+
 export type PurchaseOrderList = {
+  followUp?: PurchaseFollowUp;
   list: PurchaseOrder[];
   page: number;
   pageSize: number;
@@ -189,7 +255,29 @@ export type ReplenishmentSupplierOption = {
   leadTimeDays: number;
 };
 
+export type AnalysisDays = 7 | 30 | 90;
+export type StockRisk = 'short_history' | 'ledger_gap' | 'out_of_stock' | 'no_outbound' | 'slow_moving'
+  | 'lead_shortfall' | 'inbound_dependent' | 'lead_unknown' | 'covered' | 'high_cover';
+
+export type StockAnalysis = {
+  days: AnalysisDays;
+  risk: StockRisk;
+  outbound?: number;
+  dailyOutbound?: number;
+  salesReturns?: number;
+  refundRestores?: number;
+  averageOnHand?: number;
+  turnover?: number;
+  coverageDays?: number;
+  projectedCoverageDays?: number;
+  leadTimeDays?: number;
+  leadDemand?: number;
+  leadGap?: number;
+  referenceQuantity?: number;
+};
+
 export type ReplenishmentSuggestion = {
+  analysis?: StockAnalysis;
   warehouseId: string;
   warehouseCode: string;
   warehouseName: string;
@@ -223,6 +311,7 @@ export type ReplenishmentSuggestion = {
 };
 
 export type ReplenishmentSuggestionList = {
+  analysisAsOf?: string;
   warehouseId: string;
   warehouseCode: string;
   warehouseName: string;
@@ -257,39 +346,52 @@ export async function listWarehouses() {
   return getJSON<{ list: Warehouse[] }>('/api/v1/warehouses');
 }
 
-export async function queryReplenishmentSuggestions(params: {
+export type ReplenishmentFilters = {
   warehouseId: string;
   keyword?: string;
   status?: string;
-  page?: number;
-  pageSize?: number;
-}) {
+  analysisDays?: AnalysisDays;
+  risk?: StockRisk;
+};
+
+export async function queryReplenishmentSuggestions(params: ReplenishmentFilters & { page?: number; pageSize?: number }) {
   return getWithParams<ReplenishmentSuggestionList>('/api/v1/procurement/replenishment-suggestions', {
     warehouseId: params.warehouseId,
     keyword: params.keyword?.trim() || undefined,
     status: params.status || undefined,
+    ...(params.analysisDays ? { analysisDays: params.analysisDays } : {}),
+    ...(params.risk ? { risk: params.risk } : {}),
     page: params.page,
     pageSize: params.pageSize,
   });
 }
 
-export async function downloadReplenishmentSuggestions(params: { warehouseId: string; keyword?: string; status?: string }) {
+export async function downloadReplenishmentSuggestions(params: ReplenishmentFilters) {
+  const tenant = captureTenantContext();
+  if (isTenantSwitching()) return false;
   const query = new URLSearchParams({ warehouseId: params.warehouseId, format: 'csv' });
   if (params.keyword?.trim()) query.set('keyword', params.keyword.trim());
   if (params.status) query.set('status', params.status);
+  if (params.analysisDays) query.set('analysisDays', String(params.analysisDays));
+  if (params.risk) query.set('risk', params.risk);
   const blob = await request<Blob>(`/api/v1/procurement/replenishment-suggestions?${query.toString()}`, {
     method: 'GET',
     responseType: 'blob',
   });
+  if (!isTenantContextCurrent(tenant) || isTenantSwitching()) return false;
   const anchor = document.createElement('a');
   const objectURL = URL.createObjectURL(blob);
   anchor.href = objectURL;
   anchor.download = 'replenishment-suggestions.csv';
   anchor.rel = 'noopener';
-  document.body.appendChild(anchor);
-  anchor.click();
-  anchor.remove();
-  URL.revokeObjectURL(objectURL);
+  try {
+    document.body.appendChild(anchor);
+    anchor.click();
+    return true;
+  } finally {
+    anchor.remove();
+    URL.revokeObjectURL(objectURL);
+  }
 }
 
 export async function createWarehouse(body: { code: string; name: string; isDefault: boolean }) {
@@ -339,7 +441,11 @@ export async function bindSupplierSKU(supplierId: string, body: {
   return postJSON<SupplierSKU>(`/api/v1/suppliers/${enc(supplierId)}/skus`, body);
 }
 
-export async function listPurchaseOrders(params: { page?: number; pageSize?: number }) {
+export async function getSupplierPerformance(supplierId: string) {
+  return getWithParams<SupplierPerformance>('/api/v1/procurement/supplier-performance', { supplierId });
+}
+
+export async function listPurchaseOrders(params: PurchaseOrderFilters) {
   return getWithParams<PurchaseOrderList>('/api/v1/purchase-orders', params);
 }
 
