@@ -1,29 +1,117 @@
+.tm-profit-snapshot-id {
+  overflow-wrap: anywhere;
+}
+
 .tm-order-profit-page {
-  .tm-order-profit-toolbar {
+  .tm-profit-analysis-controls {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 12px;
+    width: 100%;
+    min-width: 0;
     max-width: 100%;
+
+    .ant-space-item {
+      min-width: 0;
+      max-width: 100%;
+    }
+
+    .ant-radio-group {
+      display: flex;
+      flex-wrap: wrap;
+      max-width: 100%;
+      row-gap: 4px;
+    }
   }
 
-  .tm-order-profit-filter {
-    width: 156px;
+  .tm-profit-sku-filter {
     max-width: 100%;
+    white-space: normal;
+    overflow-wrap: anywhere;
   }
 
-  .tm-order-profit-filter--search {
-    width: 210px;
-  }
-
-  .tm-order-profit-filter--range {
-    width: 250px;
+  .tm-profit-group-name {
+    overflow-wrap: anywhere;
   }
 }
 
-@media (max-width: 575px) {
-  .tm-order-profit-page {
-    .tm-order-profit-toolbar,
-    .tm-order-profit-filter,
-    .tm-order-profit-filter--search,
-    .tm-order-profit-filter--range {
-      width: 100%;
+.tm-order-profit-page {
+  .tm-profit-overview {
+    min-width: 0;
+    max-width: 100%;
+    font-variant-numeric: tabular-nums;
+
+    .tm-metric-card__value {
+      white-space: normal;
+      overflow-wrap: anywhere;
+      font-size: clamp(18px, 1.5vw, 25px);
     }
   }
+
+  .tm-profit-gap-counts {
+    margin-bottom: 16px;
+  }
+
+  .tm-profit-costs {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 160px), 1fr));
+    gap: 16px;
+    margin: 20px 0;
+    overflow-wrap: anywhere;
+
+    > div {
+      display: grid;
+      gap: 4px;
+    }
+  }
+
+  .tm-profit-bar {
+    position: relative;
+    isolation: isolate;
+
+    > span {
+      position: absolute;
+      inset: 0 0 0 auto;
+      z-index: -1;
+      border-radius: 4px;
+      background: var(--ant-color-success-bg);
+    }
+
+    > .loss { background: var(--ant-color-error-bg); }
+  }
+}
+
+@media (max-width: 767px) {
+  .tm-profit-analysis-controls .tm-order-profit-toolbar {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+
+    > .ant-space-item:first-child,
+    > .ant-space-item:has(.ant-picker-range) {
+      grid-column: 1 / -1;
+    }
+  }
+}
+
+.tm-price-scenario {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+
+  .ant-space-item { max-width: 100%; }
+  .ant-collapse-header-text { min-width: 0; }
+
+  &__item { display: grid; gap: 8px; }
+  &__values {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px 12px;
+  }
+}
+
+@container (max-width: 440px) {
+  .tm-price-scenario__values { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }

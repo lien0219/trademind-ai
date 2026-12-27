@@ -429,7 +429,6 @@ export default function WarehouseAllocationsPage() {
                 allowClear
                 value={keywordInput}
                 placeholder={tr("订单号、客户或平台订单号")}
-                style={{ width: "min(260px, 100%)" }}
                 onChange={(event) => setKeywordInput(event.target.value)}
                 onSearch={(value) => {
                   setKeyword(value.trim());
@@ -438,7 +437,6 @@ export default function WarehouseAllocationsPage() {
               <Select<AssignmentFilter>
                 aria-label={tr("仓库分配状态")}
                 value={assignment}
-                style={{ width: 140 }}
                 options={[
                   { value: "unallocated", label: tr("未绑定仓库") },
                   { value: "allocated", label: tr("已绑定仓库") },

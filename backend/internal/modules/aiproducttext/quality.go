@@ -98,3 +98,14 @@ func checkDescriptionQuality(desc, productTitle string, forbidden []string) []Qu
 	}
 	return out
 }
+
+// Keywords are review hints, never a request to invent product facts or auto-edit text.
+func missingKeywordWarnings(text string, terms []string) []QualityWarning {
+	normalized := strings.ToLower(text)
+	for _, term := range terms {
+		if word := strings.ToLower(strings.TrimSpace(term)); word != "" && !strings.Contains(normalized, word) {
+			return []QualityWarning{{Code: "keywords_missing", Message: "部分关键词未出现，请对照商品资料核实。"}}
+		}
+	}
+	return nil
+}

@@ -12,6 +12,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/aiprompt"
 	"github.com/trademind-ai/trademind/backend/internal/modules/aitask"
 	"github.com/trademind-ai/trademind/backend/internal/modules/auth"
+	"github.com/trademind-ai/trademind/backend/internal/modules/cashflow"
 	"github.com/trademind-ai/trademind/backend/internal/modules/collect"
 	"github.com/trademind-ai/trademind/backend/internal/modules/collectbrowserprofile"
 	"github.com/trademind-ai/trademind/backend/internal/modules/collectrule"
@@ -23,6 +24,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventorysync"
 	"github.com/trademind-ai/trademind/backend/internal/modules/logistics"
+	"github.com/trademind-ai/trademind/backend/internal/modules/mcp"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationtask"
 	"github.com/trademind-ai/trademind/backend/internal/modules/order"
@@ -253,6 +255,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&tenantconfig.Setting{},
 		&profitability.FXRate{},
 		&profitability.FXReportSnapshot{},
+		&cashflow.Snapshot{},
 		&tenantconfig.Revision{},
 		&tenantconfig.UserPreference{},
 		&tenantconfig.ShopInventoryOverride{},
@@ -261,6 +264,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&admin.UserStorePermission{},
 		&settings.Setting{},
 		&operationlog.OperationLog{},
+		&mcp.Policy{}, &mcp.Client{}, &mcp.Review{}, &mcp.Event{},
 		&files.FileRecord{},
 		&imagetask.ImageTask{},
 		&imagetask.ImageTaskItem{},
@@ -318,6 +322,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&procurement.GoodsReceiptItem{},
 		&procurement.PurchaseReturn{},
 		&procurement.PurchaseReturnItem{},
+		&procurement.PayableEntry{},
 		&procurement.PurchaseReturnAction{},
 		&salesreturn.SalesReturn{},
 		&salesreturn.SalesReturnItem{},
@@ -328,6 +333,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&salesreturn.RefundExecution{},
 		&salesreturn.RefundExecutionEvent{},
 		&settlement.Import{},
+		&settlement.ReceiptEntry{},
 		&settlement.Transaction{},
 		&warehousefee.RateCard{},
 		&warehousefee.RateCardRevision{},
@@ -374,6 +380,9 @@ func AutoMigrate(db *gorm.DB) error {
 		&performance.QuotaPolicy{},
 	); err != nil {
 		return err
+	}
+	if err := protectCashSnapshots(db); err != nil {
+		return fmt.Errorf("protect cash forecast snapshots: %w", err)
 	}
 	if err := backfillTenantMemberships(db); err != nil {
 		return fmt.Errorf("backfill tenant memberships: %w", err)
@@ -445,4 +454,23 @@ func AutoMigrate(db *gorm.DB) error {
 		return err
 	}
 	return migrateCustomerAutoReplyReliability(db)
+}
+
+// Enforce append-only history for direct SQL writes as well as GORM hooks.
+// This guard is limited to the new local forecast table, not existing ledgers.
+func protectCashSnapshots(db *gorm.DB) error {
+	if db.Dialector.Name() != "postgres" {
+		return nil
+	}
+	return db.Exec(`DO $migration$
+ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_trigger WHERE tgrelid='cash_forecast_snapshots'::regclass AND tgname='cash_snapshot_append_only') THEN
+    CREATE OR REPLACE FUNCTION reject_cash_snapshot_change() RETURNS trigger LANGUAGE plpgsql AS $body$
+    BEGIN RAISE EXCEPTION 'cash forecast snapshots are append-only'; END;
+    $body$;
+    CREATE TRIGGER cash_snapshot_append_only BEFORE UPDATE OR DELETE ON cash_forecast_snapshots
+      FOR EACH ROW EXECUTE FUNCTION reject_cash_snapshot_change();
+  END IF;
+ END;
+ $migration$`).Error
 }

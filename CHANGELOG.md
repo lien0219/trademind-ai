@@ -4,6 +4,82 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+## v0.3.8
+
+### Container publishing
+
+- Publish only verified versions to GHCR. Ordinary commits no longer move `*-main`; SHA aliases are attached only after all three version tags have been verified.
+
+### TradeMind MCP
+
+- Added versioned tool results and exact money metadata, tenant quotas, approval previews and task reconciliation, OAuth refresh rotation, client templates, operational analytics and emergency stop. See `docs/mcp.md` before upgrading.
+
+- Added an opt-in tenant MCP server, local stdio bridge, scoped client grants, PKCE consent, invocation history, read-only operations workflows and human-reviewed drafts and task requests. No automatic publication, inventory mutation or payments.
+
+### Admin navigation and controls
+
+- Grouped settings by task while keeping configuration status one click away. Existing URLs, search results and access restrictions are preserved.
+- Standardized field sizes and responsive filters. Page actions, save controls and table action columns now default to right alignment.
+
+### Operating cash flow
+
+- Added actual dates to receipt and payment evidence without backfilling older entries. Finance can now trace period movements and review due balances, aging and collection or payment cycles by currency. Daily and weekly reports separate cash from profit.
+- Added manual enterprise forecasts with an append-only local history and source-level variance review. Upgrade both ledgers and the new `cash_forecast_snapshots` table before using the new Admin. No external transfers or background jobs.
+
+### Sales receivables and expected cash flows
+
+- Added a store-scoped, append-only receipt ledger with explicit opening balances, refund treatment, due dates, installment reversals and review after source changes. The migration creates `settlement_receipt_entries` without confirming historical amounts.
+- Added per-currency cash projections and seven-day shortfall links for administrators with access to both ledgers. Projections exclude overdue and unverified amounts and do not initiate payments or represent bank balances.
+
+### Payables workspace
+
+- Finance now groups outstanding balances by currency and provides due-date planning, aging, and drill-downs for effective payment entries. Opening amounts and reversed payments are excluded from spending. Mixed or inaccessible product assignments remain unallocated.
+- Operations now links to overdue, due-today, upcoming, overpaid, unconfirmed and blocked orders. Both surfaces reuse existing read permissions; no new payment command or migration was added for this view.
+
+### Purchase payables and supplier statements
+
+- Added an append-only, tenant-scoped ledger for explicitly confirmed opening balances, externally made payments and reversals. Supplier statements separate outstanding, overdue and overpaid amounts by currency and exclude unconfirmed or inconsistent orders. The feature does not initiate payments.
+- The additive `purchase_payable_entries` migration does not backfill historical orders. Both new permissions default to administrators only.
+
+### Operations dashboard
+
+- Added on-demand daily and weekly reports with currency-specific comparisons and links to unverified orders. A separate prioritized queue links to outstanding operational and purchasing tasks. The default product dashboard no longer labels failed collections as today's total.
+
+### Operating decisions
+
+- Review SKU performance and stock risk on the current warehouse page. Compare adjacent periods on demand and open the matching SKU in profit analysis; incomplete or mixed-currency evidence does not trigger purchasing.
+- Open currency-specific profit gaps and follow orders into freight, warehouse and refund records. Reviewers can return to their filters without restoring fee-allocation consent.
+- Compare read-only SKU break-even and target prices, and simulate warehouse replenishment with or without inbound stock. Neither simulation changes prices, inventory or purchase drafts.
+
+### Operating profit analysis
+
+- Added currency-specific daily dashboards, exception review, explicit line-level fee simulations, product rankings and local nearest-neighbor diagnostics. Warehouse health groups inventory risks and separates unpriced units from current supplier estimates. Larger report summaries use consistent batched reads.
+
+- Added a read-only, store-scoped profit analysis view with currency-separated store, platform, product and SKU totals. Users can trace fee sources, filter loss-making products and adjust the low gross margin threshold. Missing costs and ambiguous attribution remain pending.
+
+### Inventory turnover and replenishment
+
+- Filter warehouse suggestions and CSV exports by stock risk over 7, 30 or 90 days. Review order deductions, returns, time-weighted stock and lead-time coverage without changing draft quantities.
+- Distinguish missing or inconsistent ledger records from verified zero outbound units. Inventory history requires `inventory.view` in addition to `procurement.view`; basic queries and exports remain available without it.
+
+### Purchase follow-up and supplier performance
+
+- Follow pending replenishment quantities back to purchase orders for the same warehouse and SKU. Filter purchases by supplier, warehouse, status, number and time since approval.
+- Review supplier results by currency across the latest 100 approved, non-cancelled orders. Check receipt times, completed returns and changes in SKU unit prices against the source documents.
+
+### AI text plans, local pricing and fulfillment follow-up
+
+- Preserve the reviewed generation options across preflight, creation and manual recovery. Show reported token usage for current results, not estimated charges.
+- Show the cost basis of each pricing preview. Recheck versioned confirmations against current product and SKU data before updating local prices.
+- Keep order and reconciliation filters when navigating fulfillment exceptions and link to related order and stock records.
+
+### Product review and operational follow-up
+
+- Separate original collection quality from editable draft completeness and platform checks. Filter by missing fields or placeholder variants and keep dashboard source and date filters during drill-down.
+- Review batch check issues and AI text warnings without carrying hidden selections into an apply action. Inspect stock by warehouse, follow SKU movement history, and isolate missing cost evidence without changing financial records.
+
+## Earlier changes through v0.3.7
+
 ### Collector runtime and recovery
 
 - Share source concurrency and dispatch spacing between single and batch Collector tasks across workers. Preserve bounded reservations on unconfirmed requests and avoid automatically replaying those attempts after a restart.

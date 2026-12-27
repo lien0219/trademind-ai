@@ -28,6 +28,7 @@ export default function TmProTable<
   U extends Record<string, unknown> = Record<string, unknown>,
 >({
   actionRef: userActionRef,
+  columns,
   filterBar,
   headerTitle,
   options,
@@ -40,6 +41,16 @@ export default function TmProTable<
   const innerRef = useRef<ActionType>();
   const actionRef = userActionRef ?? innerRef;
   const [loading, setLoading] = useState(false);
+
+  // Align only action columns. Explicit alignment and data columns belong to the caller.
+  const tableColumns = useMemo(() => columns?.map((column) => {
+    if (column.valueType !== 'option' || column.align) return column;
+    return {
+      ...column,
+      align: 'right' as const,
+      className: ['tm-table-actions', column.className].filter(Boolean).join(' '),
+    };
+  }), [columns]);
 
   const mergedOptions = useMemo(() => {
     if (options === false) {
@@ -100,6 +111,7 @@ export default function TmProTable<
       ]
         .filter(Boolean)
         .join(' ')}
+      columns={tableColumns}
       actionRef={actionRef}
       headerTitle={
         filterBar ? (

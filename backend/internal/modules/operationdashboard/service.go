@@ -2,6 +2,7 @@ package operationdashboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -26,6 +27,8 @@ const (
 	recentLimit = 10
 	descShort   = 60
 )
+
+var errDraftQualityUnavailable = errors.New("draft quality unavailable")
 
 func dashboardTenantID(q Query) int64 {
 	if q.Scope.TenantID != nil {
@@ -83,19 +86,26 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 	prodTx := s.productTimeScope(ctx, q)
 	sum := &out.Summary
 
-	_ = prodTx.Session(&gorm.Session{}).Where("status = ?", product.StatusDraft).Count(&sum.DraftProducts).Error
-	_ = prodTx.Session(&gorm.Session{}).Where("status = ?", product.StatusReady).Count(&sum.ReadyProducts).Error
-	_ = prodTx.Session(&gorm.Session{}).Where("status = ?", product.StatusPublished).Count(&sum.PublishedProducts).Error
-	_ = prodTx.Session(&gorm.Session{}).Where("status = ?", product.StatusArchived).Count(&sum.ArchivedProducts).Error
-	_ = prodTx.Session(&gorm.Session{}).Count(&sum.TotalProducts).Error
-
-	blockedTx := s.readinessBlockedTx(ctx, q)
-	_ = blockedTx.Session(&gorm.Session{}).Count(&sum.ReadinessBlocked).Error
-
-	missingTitleTx := s.missingAiTitleTx(ctx, q)
-	_ = missingTitleTx.Session(&gorm.Session{}).Count(&sum.MissingAiTitleCount).Error
-	missingDescTx := s.missingAiDescriptionTx(ctx, q)
-	_ = missingDescTx.Session(&gorm.Session{}).Count(&sum.MissingAiDescriptionCount).Error
+	for _, metric := range []struct {
+		query *gorm.DB
+		count *int64
+	}{
+		{prodTx.Session(&gorm.Session{}).Where("status = ?", product.StatusDraft), &sum.DraftProducts},
+		{prodTx.Session(&gorm.Session{}).Where("status = ?", product.StatusReady), &sum.ReadyProducts},
+		{prodTx.Session(&gorm.Session{}).Where("status = ?", product.StatusPublished), &sum.PublishedProducts},
+		{prodTx.Session(&gorm.Session{}).Where("status = ?", product.StatusArchived), &sum.ArchivedProducts},
+		{prodTx.Session(&gorm.Session{}), &sum.TotalProducts},
+		{s.readinessBlockedTx(ctx, q), &sum.ReadinessBlocked},
+		{s.readinessWarningTx(ctx, q), &sum.ReadinessWarningProducts},
+		{s.readinessReadyTx(ctx, q), &sum.ReadinessReadyProducts},
+		{s.publishableProductsTx(ctx, q), &sum.Publishable},
+		{s.missingAiTitleTx(ctx, q), &sum.MissingAiTitleCount},
+		{s.missingAiDescriptionTx(ctx, q), &sum.MissingAiDescriptionCount},
+	} {
+		if err := metric.query.Count(metric.count).Error; err != nil {
+			return nil, fmt.Errorf("%w: %w", errDraftQualityUnavailable, err)
+		}
+	}
 
 	titleOrDesc := s.productTimeScope(ctx, q)
 	descMissing := s.aiDescMissingExpr(ctx)
@@ -105,12 +115,9 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 			OR
 			(`+descMissing+` AND (TRIM(COALESCE(products.description,'')) = '' OR LENGTH(TRIM(COALESCE(products.description,''))) < ?))
 		)`, descShort)
-	_ = titleOrDesc.Count(&sum.AiPendingProducts).Error
-
-	warnTx := s.readinessWarningTx(ctx, q)
-	_ = warnTx.Session(&gorm.Session{}).Count(&sum.ReadinessWarningProducts).Error
-	readyTx := s.readinessReadyTx(ctx, q)
-	_ = readyTx.Session(&gorm.Session{}).Count(&sum.ReadinessReadyProducts).Error
+	if err := titleOrDesc.Count(&sum.AiPendingProducts).Error; err != nil {
+		return nil, fmt.Errorf("%w: %w", errDraftQualityUnavailable, err)
+	}
 
 	pubTask := s.publishTaskScope(ctx, q)
 	_ = pubTask.Session(&gorm.Session{}).Where("status = ?", productpublish.TaskPending).Count(&sum.PublishPendingTasks).Error
@@ -247,12 +254,6 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 		}
 	}
 
-	// Publishable / blocked counts for todos
-	publishableTx := s.publishableProductsTx(ctx, q)
-	var publishableCount int64
-	_ = publishableTx.Session(&gorm.Session{}).Count(&publishableCount).Error
-	sum.Publishable = publishableCount
-
 	// Image tasks (local DB only)
 	imgPendingTx := s.DB.WithContext(ctx).Model(&imagetask.ImageTask{}).
 		Where("tenant_id = ?", tenantID).
@@ -314,7 +315,7 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 		Where(s.aiDescDoneExpr(ctx))
 	_ = aiTextDoneTx.Count(&sum.AiTextCompleted).Error
 
-	sum.ReadinessPassed = publishableCount
+	sum.ReadinessPassed = sum.Publishable // Legacy response key: local draft completeness only.
 
 	// Collect failures
 	collectFailTx := s.collectTaskScope(ctx, q).Where("status = ?", collect.StatusFailed)
@@ -350,7 +351,7 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 	sum.InventoryAlerts = sum.LowStockSKUs + sum.OutOfStockSKUs
 	sum.OrderExceptions = sum.OrderExceptionTotal
 
-	out.Todos = buildTodoCards(sum, publishableCount)
+	out.Todos = buildTodoCards(sum, sum.Publishable)
 	out.Funnel = buildFunnel(sum)
 	out.Exceptions = s.buildExceptions(ctx, q, sum, shopPtr)
 	out.Recent = s.buildRecent(ctx, q, shopPtr)
@@ -493,15 +494,7 @@ func (s *Service) suggestionPendingScope(ctx context.Context, q Query) *gorm.DB 
 }
 
 func (s *Service) readinessBlockedTx(ctx context.Context, q Query) *gorm.DB {
-	tx := s.productTimeScope(ctx, q)
-	return tx.Where("products.status <> ?", product.StatusArchived).
-		Where(`(
-			(TRIM(COALESCE(products.title,'')) = '' AND TRIM(COALESCE(products.original_title,'')) = '')
-			OR TRIM(COALESCE(products.currency,'')) = ''
-			OR NOT `+sqlMainImageExists+`
-			OR NOT `+sqlSKUExists+`
-			OR `+sqlInvalidPriceSKU+`
-		)`, product.ImageTypeMain)
+	return product.FilterDraftStep(s.productTimeScope(ctx, q), product.OperationStepPublishCheck)
 }
 
 func (s *Service) readinessWarningTx(ctx context.Context, q Query) *gorm.DB {
@@ -541,13 +534,7 @@ func (s *Service) missingAiDescriptionTx(ctx context.Context, q Query) *gorm.DB 
 }
 
 func (s *Service) publishableProductsTx(ctx context.Context, q Query) *gorm.DB {
-	return s.productTimeScope(ctx, q).
-		Where("products.status IN ?", []string{product.StatusDraft, product.StatusReady}).
-		Where("( TRIM(COALESCE(products.title,'')) <> '' OR TRIM(COALESCE(products.original_title,'')) <> '' )").
-		Where("TRIM(COALESCE(products.currency,'')) <> ''").
-		Where(sqlMainImageExists, product.ImageTypeMain).
-		Where(sqlSKUExists).
-		Where("NOT " + sqlInvalidPriceSKU)
+	return product.FilterDraftStep(s.productTimeScope(ctx, q), product.OperationStepReady)
 }
 
 func buildTodoCards(sum *Summary, publishable int64) []TodoCard {
@@ -556,7 +543,7 @@ func buildTodoCards(sum *Summary, publishable int64) []TodoCard {
 			"这些商品还没有 AI 标题", "/product/drafts?missingAiTitle=1"),
 		todoCard("missing_ai_description", "待补 AI 描述", sum.MissingAiDescriptionCount, failureclassifier.SeverityMedium,
 			"这些商品还没有 AI 描述", "/product/drafts?missingAiDescription=1"),
-		todoCard("readiness_blocked", "发布检查未通过", sum.ReadinessBlocked, failureclassifier.SeverityHigh,
+		todoCard("readiness_blocked", "基础资料待完善", sum.ReadinessBlocked, failureclassifier.SeverityHigh,
 			"缺标题、主图、规格或价格等，需先补齐", "/product/drafts?readiness=blocked"),
 		todoCard("inventory_alerts", "库存预警", sum.LowStockSKUs+sum.OutOfStockSKUs, failureclassifier.SeverityHigh,
 			"低库存或缺货，建议尽快补货或调整", "/inventory/alerts"),
@@ -598,8 +585,8 @@ func buildFunnel(sum *Summary) []FunnelStep {
 			Description: "已完成 AI 标题与描述的商品"},
 		{Key: "ai_image", Title: "AI 图片处理", Count: sum.ImageProcessedCount, Link: "/ai/image-tasks",
 			Description: "已有 AI 处理图片的商品"},
-		{Key: "readiness_pass", Title: "发布检查通过", Count: sum.ReadinessPassed, Link: "/product/drafts?publishable=1",
-			Description: "基础信息完备、可创建刊登任务"},
+		{Key: "readiness_pass", Title: "基础资料完整", Count: sum.ReadinessPassed, Link: "/product/drafts?publishable=1",
+			Description: "平台要求需另行检查"},
 		{Key: "published", Title: "已刊登", Count: sum.Published, Link: "/product/drafts?status=published",
 			Description: "已刊登到平台的商品"},
 	}
@@ -731,7 +718,7 @@ func defaultQuickLinks() []QuickLink {
 		{Title: "商品草稿", Link: "/product/drafts", Description: "查看和编辑商品草稿"},
 		{Title: "批量文案任务", Link: "/ai/text-batches", Description: "批量生成并复核标题与描述"},
 		{Title: "AI 图片任务", Link: "/ai/image-tasks", Description: "去水印、营销图等图片处理"},
-		{Title: "发布检查", Link: "/product/drafts?readiness=blocked", Description: "查看未通过发布检查的商品"},
+		{Title: "发布检查", Link: "/product/drafts?readiness=blocked", Description: "查看基础资料待完善的商品"},
 		{Title: "商品刊登任务", Link: "/product/publish-tasks", Description: "管理刊登到平台的任务"},
 		{Title: "库存预警", Link: "/inventory/alerts", Description: "低库存与缺货提醒"},
 		{Title: "失败任务中心", Link: "/ops/task-center/failures", Description: "统一查看各类失败任务"},

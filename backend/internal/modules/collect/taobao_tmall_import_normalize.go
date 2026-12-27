@@ -72,6 +72,7 @@ func normalizeTaobaoTmallImport(source string, n *normalizedProduct, fullJSON js
 		fullJSON = markCompatibilitySKUAsPartialResult(fullJSON)
 	}
 
+	params.FullNormalizedJSON = fullJSON
 	return params, fullJSON
 }
 

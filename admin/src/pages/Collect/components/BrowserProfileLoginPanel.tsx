@@ -190,7 +190,7 @@ export function BrowserProfileLoginPanel({
               />
               <Button onClick={() => setCreateOpen(true)}>{tr("新建登录状态")}</Button>
             </Space>
-            <Space wrap>
+            <Space wrap className="tm-action-space">
               <Button
                 disabled={!profileId}
                 loading={busy === 'open'}

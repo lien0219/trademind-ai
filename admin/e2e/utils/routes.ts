@@ -149,13 +149,13 @@ export async function routeAdminApi(page: Page) {
       aiProductBatchResponse(path) ??
       customerResponse(path) ??
       inventorySyncResponse(path) ??
-      procurementResponse(path) ??
+      procurementResponse(path, url.searchParams) ??
       warehouseAllocationResponse(path) ??
       fulfillmentWaveResponse(path) ??
       fulfillmentReconciliationResponse(path) ??
-      orderProfitResponse(path) ??
+      orderProfitResponse(path, url.searchParams) ??
       fxReportResponse(path) ??
-      settlementResponse(path) ??
+      settlementResponse(path, url.searchParams) ??
       warehouseFeeResponse(path) ??
       advertisingFeeResponse(path) ??
       freightFeeResponse(path) ??

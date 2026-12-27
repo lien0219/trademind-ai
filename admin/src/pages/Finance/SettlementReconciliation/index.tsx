@@ -116,7 +116,7 @@ function nativeFile(fileList: UploadFile[]) {
 
 export default function SettlementReconciliationPage() {
   useLanguage();
-  const { can } = usePermission();
+  const { can, user } = usePermission();
   const canImport = can(PERMISSIONS.SETTLEMENT_IMPORT);
   const canExport = can(PERMISSIONS.SETTLEMENT_EXPORT);
   const actionRef = useRef<ActionType>();
@@ -418,13 +418,13 @@ export default function SettlementReconciliationPage() {
           cardBordered
           scroll={{ x: 1640 }}
           locale={{ emptyText: listError ? tr('结算对账数据暂不可用') : <EmptyState compact title={tr("暂无结算对账记录")} /> }}
-          filterBar={<Space className="tm-settlement-toolbar" wrap>
-            <Input.Search allowClear aria-label={tr("订单号")} placeholder={tr("搜索订单号")} value={orderNoInput} className="tm-settlement-filter tm-settlement-filter--search" onChange={(event) => setOrderNoInput(event.target.value)} onSearch={(value) => setUrlState({ orderNo: value.trim() || undefined, page: undefined }, { replace: true })} />
-            <Select allowClear aria-label={tr("平台")} placeholder={tr("全部平台")} value={urlState.platform} className="tm-settlement-filter" options={platformOptions} onChange={(value) => updateFilter('platform', value)} />
-            <Select allowClear showSearch optionFilterProp="label" aria-label={tr("店铺")} placeholder={tr("全部店铺")} value={urlState.shopId} className="tm-settlement-filter" options={shopOptions} onChange={(value) => updateFilter('shopId', value)} />
-            <Select allowClear showSearch aria-label={tr("币种")} placeholder={tr("全部币种")} value={urlState.currency} className="tm-settlement-filter" options={CURRENCY_OPTIONS} onChange={(value) => updateFilter('currency', value)} />
-            <Select allowClear aria-label={tr("对账状态")} placeholder={tr("全部状态")} value={urlState.status} className="tm-settlement-filter" options={Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.text }))} onChange={(value) => updateFilter('status', value)} />
-            <RangePicker aria-label={tr("结算日期范围")} value={dateRange} className="tm-settlement-filter tm-settlement-filter--range" onChange={(value) => setUrlState({ start: value?.[0]?.startOf('day').toISOString(), end: value?.[1]?.endOf('day').toISOString(), page: undefined }, { replace: true })} />
+          filterBar={<Space wrap>
+            <Input.Search allowClear aria-label={tr("订单号")} placeholder={tr("搜索订单号")} value={orderNoInput} onChange={(event) => setOrderNoInput(event.target.value)} onSearch={(value) => setUrlState({ orderNo: value.trim() || undefined, page: undefined }, { replace: true })} />
+            <Select allowClear aria-label={tr("平台")} placeholder={tr("全部平台")} value={urlState.platform} options={platformOptions} onChange={(value) => updateFilter('platform', value)} />
+            <Select allowClear showSearch optionFilterProp="label" aria-label={tr("店铺")} placeholder={tr("全部店铺")} value={urlState.shopId} options={shopOptions} onChange={(value) => updateFilter('shopId', value)} />
+            <Select allowClear showSearch aria-label={tr("币种")} placeholder={tr("全部币种")} value={urlState.currency} options={CURRENCY_OPTIONS} onChange={(value) => updateFilter('currency', value)} />
+            <Select allowClear aria-label={tr("对账状态")} placeholder={tr("全部状态")} value={urlState.status} options={Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.text }))} onChange={(value) => updateFilter('status', value)} />
+            <RangePicker aria-label={tr("结算日期范围")} value={dateRange} onChange={(value) => setUrlState({ start: value?.[0]?.startOf('day').toISOString(), end: value?.[1]?.endOf('day').toISOString(), page: undefined }, { replace: true })} />
             <Button onClick={() => { clearState(QUERY_KEYS.filter((key) => key !== 'drawer' && key !== 'id'), { replace: true }); setOrderNoInput(''); }}>{tr('重置')} </Button>
           </Space>}
           toolBarRender={() => []}
@@ -497,6 +497,9 @@ export default function SettlementReconciliationPage() {
           </Descriptions>
           {detail.issues.length ? <Alert type={detail.status === 'blocked' ? 'error' : 'warning'} showIcon message={tr("对账差异")} description={detail.issues.map((issue) => issue.message).join('；')} /> : null}
           <OperationToolbar>
+            {user?.tenantId !== 0 && can(PERMISSIONS.RECEIVABLE_VIEW) && <Button onClick={() =>
+              history.push(`/finance/receivables?shopId=${encodeURIComponent(detail.shopId)}&drawer=receivable&id=${encodeURIComponent(detail.id)}`)
+            }>{tr('销售应收')}</Button>}
             {detail.orderId ? <Button icon={<LinkOutlined />} onClick={() => history.push(`/orders/${encodeURIComponent(detail.orderId!)}`)}>{tr('查看订单')} </Button> : null}
             {detail.orderId ? <Button icon={<LinkOutlined />} onClick={() => history.push(`/finance/order-profits?drawer=order-profit&id=${encodeURIComponent(detail.orderId!)}`)}>{tr('查看预估利润')} </Button> : null}
           </OperationToolbar>

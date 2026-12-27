@@ -96,6 +96,149 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/tenant/mcp",
+      "auth": true,
+      "responseData": "McpOverview",
+      "tenantScope": "authenticated_tenant_context"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/tenant/mcp/policy",
+      "auth": true,
+      "responseData": "McpPolicy",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": [
+        "enabled",
+        "tools",
+        "rpm",
+        "version",
+        "concurrency",
+        "dailyLimit",
+        "batchLimit",
+        "heavyLimit",
+        "aiReserve",
+        "aiBudget",
+        "retentionDays"
+      ],
+      "requiredPermission": "settings.manage",
+      "tenantAdmin": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/clients",
+      "auth": true,
+      "responseData": "McpGrant",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": [
+        "name",
+        "days",
+        "tools",
+        "redirect",
+        "note",
+        "rpm",
+        "dailyLimit"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/clients/:id/revoke",
+      "auth": true,
+      "responseData": "McpRevocation",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/reviews/:id/decide",
+      "auth": true,
+      "responseData": "McpDecision",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": [
+        "decision",
+        "policyVersion"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/consent",
+      "auth": true,
+      "responseData": "McpConsent",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": [
+        "client_id",
+        "redirect_uri",
+        "state",
+        "code_challenge",
+        "resource"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/clients/:id/manage",
+      "auth": true,
+      "responseData": "McpGrant",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": [
+        "action",
+        "revision",
+        "grant"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tenant/mcp/events",
+      "auth": true,
+      "responseData": "McpEvents",
+      "tenantScope": "authenticated_tenant_context",
+      "query": [
+        "clientId",
+        "reviewId",
+        "traceId",
+        "action",
+        "kind",
+        "status",
+        "start",
+        "end",
+        "page",
+        "pageSize"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tenant/mcp/stats",
+      "auth": true,
+      "responseData": "McpStats",
+      "tenantScope": "authenticated_tenant_context",
+      "query": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tenant/mcp/diagnostics",
+      "auth": true,
+      "responseData": "McpDiagnostics",
+      "tenantScope": "authenticated_tenant_context",
+      "query": [
+        "clientId"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tenant/mcp/reviews/:id/preview",
+      "auth": true,
+      "responseData": "McpPreview",
+      "tenantScope": "authenticated_tenant_context",
+      "query": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/reviews/:id/reconcile",
+      "auth": true,
+      "responseData": "McpDecision",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": []
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/tenant/members",
       "auth": true,
       "responseData": "TenantMemberList",
@@ -372,6 +515,22 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/finance/profit-analysis",
+      "auth": true,
+      "query": ["orderNo", "platform", "shopId", "warehouseId", "currency", "status", "start", "end", "mode", "allocation"],
+      "overviewMaxRows": 30000,
+      "allocationVersion": "sales_units_v1",
+      "responseData": "ProfitAnalysis",
+      "requiredPermission": "order_profit.view",
+      "readonly": true,
+      "externalWrite": false,
+      "maxRows": 5000,
+      "dimensions": ["shop", "platform", "product", "sku"],
+      "formulaVersion": "order_profit_estimate_v6",
+      "nullableMoneyFields": ["verifiedRevenueMinor", "verifiedProfitMinor", "marginBps", "grossMarginBps"]
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/order-profits",
       "auth": true,
       "query": ["page", "pageSize", "orderNo", "platform", "shopId", "warehouseId", "currency", "status", "start", "end", "format"],
@@ -398,7 +557,7 @@
       "statusEnum": ["complete", "pending", "mismatch", "blocked"],
       "productCostPolicy": "fulfilled_snapshot_unfulfilled_catalog_estimate",
       "costSnapshotResolutionEnum": ["resolved", "missing", "ambiguous", "currency_mismatch", "invalid"],
-      "formulaVersion": "order_profit_estimate_v5",
+      "formulaVersion": "order_profit_estimate_v6",
       "advertisingFeePolicy": "confirmed_excluded_shop_day_allocation_plus_append_only_adjustments",
       "warehouseFeePolicy": "confirmed_snapshot_plus_append_only_adjustments"
     },
@@ -508,6 +667,134 @@
       "databaseWrite": true,
       "externalWrite": false,
       "appendOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/finance/cash-flow",
+      "auth": true,
+      "sourcePermissions": {
+        "in": [
+          "settlement.view",
+          "settlement.receivable_view"
+        ],
+        "out": [
+          "procurement.view",
+          "procurement.payable_view"
+        ]
+      },
+      "enterpriseAdminForPayments": true,
+      "query": [
+        "start",
+        "end",
+        "basis",
+        "group",
+        "interval",
+        "currency",
+        "platform",
+        "shopId",
+        "supplierId",
+        "warehouseId",
+        "direction",
+        "view",
+        "page",
+        "size"
+      ],
+      "requiredResponseFields": [
+        "asOf",
+        "start",
+        "end",
+        "basis",
+        "enterprise",
+        "currencies",
+        "groups",
+        "rows",
+        "total"
+      ],
+      "maxGroups": 5000,
+      "maxOrders": 2000,
+      "externalWrites": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/finance/cash-flow/snapshots",
+      "auth": true,
+      "tenantAdmin": true,
+      "requiredPermission": "settlement.receivable_view",
+      "additionalPermissions": [
+        "settlement.view",
+        "procurement.view",
+        "procurement.payable_view",
+        "supplier.view",
+        "warehouse.view"
+      ],
+      "externalWrites": false,
+      "query": [
+        "page"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/finance/cash-flow/snapshots/:id",
+      "auth": true,
+      "tenantAdmin": true,
+      "requiredPermission": "settlement.receivable_view",
+      "additionalPermissions": [
+        "settlement.view",
+        "procurement.view",
+        "procurement.payable_view",
+        "supplier.view",
+        "warehouse.view"
+      ],
+      "externalWrites": false,
+      "query": [
+        "page"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/finance/cash-flow/snapshots",
+      "auth": true,
+      "tenantAdmin": true,
+      "requiredPermission": "settlement.receivable_record",
+      "additionalPermissions": [
+        "settlement.view",
+        "settlement.receivable_view",
+        "procurement.view",
+        "procurement.payable_view",
+        "supplier.view",
+        "warehouse.view",
+        "procurement.payable_record"
+      ],
+      "externalWrites": false,
+      "requestBody": [
+        "currency",
+        "days",
+        "idempotencyKey"
+      ],
+      "appendOnly": true
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/settlement-receivables",
+      "auth": true,
+      "requiredPermission": "settlement.receivable_view",
+      "additionalPermission": "settlement.view",
+      "query": ["shopId", "id", "mode"],
+      "requiredResponseFields": ["asOf", "total", "counts", "allStores", "forecast", "rows"],
+      "maxGroups": 5000,
+      "externalWrites": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/settlement-receivables/:id/entries",
+      "auth": true,
+      "requiredPermission": "settlement.receivable_record",
+      "additionalPermissions": ["settlement.view", "settlement.receivable_view"],
+      "shopScope": "operate/manage",
+      "requestBody": ["kind", "shopId", "currency", "amountMinor", "occurredOn", "dueDate", "refundTreatment", "reference", "reverses", "expectedVersion", "idempotencyKey"],
+      "entryKinds": ["confirm", "review", "receipt", "reverse"],
+      "moneyEncoding": "minor-unit-string",
+      "externalWrites": false
     },
     {
       "method": "GET",
@@ -1133,15 +1420,75 @@
       "method": "GET",
       "path": "/api/v1/purchase-orders",
       "auth": true,
-      "query": ["page", "pageSize"],
+      "query": ["page", "pageSize", "orderNo", "supplierId", "warehouseId", "status", "minWaitingDays", "pendingSkuId"],
       "responseData": "PurchaseOrderList",
+      "requiredResponseFields": ["list", "total", "followUp"],
       "requiredPermission": "procurement.view"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/procurement/payables",
+      "auth": true,
+      "requiredPermission": "procurement.payable_view",
+      "additionalPermission": "procurement.view",
+      "query": ["supplierId", "warehouseId", "mode"],
+      "requiredResponseFields": ["asOf", "total", "counts", "orders"],
+      "moneyEncoding": "minor-unit-string",
+      "maxOrders": 2000,
+      "modes": ["summary", "forecast"],
+      "externalWrites": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/procurement/supplier-statement",
+      "auth": true,
+      "requiredPermission": "procurement.payable_view",
+      "additionalPermissions": ["procurement.view", "supplier.view"],
+      "query": ["supplierId"],
+      "requiredResponseFields": ["supplierId", "asOf", "orders", "currencies", "unconfirmed", "blocked"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/purchase-orders/:id/payable",
+      "auth": true,
+      "requiredPermission": "procurement.payable_view",
+      "additionalPermission": "procurement.view",
+      "nullableMoneyFields": ["receivedMinor", "returnedMinor", "paidMinor", "outstandingMinor", "creditMinor"],
+      "statuses": ["unconfirmed", "blocked", "open", "settled", "credit", "due_today", "overdue"]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/purchase-orders/:id/payable-entries",
+      "auth": true,
+      "requiredPermission": "procurement.payable_record",
+      "additionalPermissions": ["procurement.view", "procurement.payable_view"],
+      "requestBody": ["kind", "currency", "amountMinor", "occurredOn", "dueDate", "reference", "reverses", "expectedVersion", "idempotencyKey"],
+      "entryKinds": ["confirm", "payment", "reverse"],
+      "moneyEncoding": "minor-unit-string",
+      "externalWrites": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/procurement/supplier-performance",
+      "auth": true,
+      "query": ["supplierId"],
+      "responseData": "SupplierPerformance",
+      "requiredPermission": "procurement.view",
+      "additionalPermission": "supplier.view",
+      "requiredResponseFields": ["supplierId", "sampleSize", "hasMore", "currencies", "priceChanges", "excluded"]
     },
     {
       "method": "GET",
       "path": "/api/v1/procurement/replenishment-suggestions",
       "auth": true,
-      "query": ["warehouseId", "keyword", "status", "page", "pageSize", "format"],
+      "query": ["warehouseId", "keyword", "status", "analysisDays", "risk", "health", "page", "pageSize", "format"],
+      "analysis": {
+        "additionalPermission": "inventory.view",
+        "days": [7, 30, 90],
+        "healthLimit": 5000,
+        "risk": ["short_history", "ledger_gap", "out_of_stock", "no_outbound", "slow_moving", "lead_shortfall", "inbound_dependent", "lead_unknown", "covered", "high_cover"],
+        "requiredFields": ["analysisAsOf", "list[].analysis.days", "list[].analysis.risk"]
+      },
       "responseData": "ReplenishmentSuggestionList",
       "requiredPermission": "procurement.view"
     },

@@ -90,9 +90,16 @@ The screenshots below show TradeMind's core workflow: **collection → draft →
 - Order collaboration with sync, SKU matching, and exception handling.
 - Inventory collaboration with stock mirrors, alerts, and sync tasks.
 - ERP procurement and returns with warehouse and supplier master data, manually confirmed replenishment-to-draft creation, purchase-order approval, partial receipts, receipt-bound supplier returns, warehouse movements, idempotent processing, and an Admin workspace with separated approval/execution duties and revision conflict protection.
+- Inventory turnover and replenishment: review order deductions, unit turnover, days of cover and lead-time gaps by warehouse and SKU over 7, 30 or 90 days. Incomplete records are flagged instead of estimated. Purchase quantities still require manual confirmation.
+- Finance → Operating cash flow: review receipts and purchase payments by currency, trace reversals, and compare collection cycles with upcoming payments. Administrators can save forecasts and review actual entries after each window closes. No funds are transferred.
+- Finance → Sales receivables: reconcile settlements, refunds and confirmed receipts by platform, store and currency. Track installments, aging and overdue balances. Administrators can compare upcoming receipts and purchase payables without initiating transfers.
+- Finance → Purchase payable: filter by supplier, warehouse and currency, review upcoming and overdue balances, inspect aging, and trace recorded payments by month or product. Operations reminders link to the underlying orders without initiating payments.
+- Purchase payables: reconcile receipts and completed returns, confirm prior payments, record installments or reversals, and review balances and overdue amounts by supplier and currency. Unconfirmed orders are not presumed unpaid. No funds are transferred.
+- Purchase follow-up and supplier performance: trace incoming quantities to open orders, filter by warehouse, supplier and waiting time, and review receipt times, return rates and unit price changes by currency.
 - Manual fulfillment allocation with whole-order, single-warehouse candidates and atomic reservation, followed by persistent same-warehouse picking waves, shortage recording, packing review, explicit local rate quoting with manual confirmation, and local completion with durable partial results and no automatic retry.
 - Sales after-sales V1 with item-level refund-only and return-and-refund cases, cumulative quantity protection, approval/receipt duty separation, and sellable or damaged receipt into the original order warehouse. After local completion, a separate refund execution record captures externally completed money results or confirms read-only platform facts; it still does not call payment or marketplace write APIs.
-- Store-scoped local settlement and advertising-fee CSV validation uses zero-write previews, explicit confirmation, and immutable facts. Versioned warehouse rate cards cover outbound, per-item picking, and per-package packing fees; advertising spend is deterministically attributed by shop-local day to paid, non-cancelled orders, with corrections recorded only as append-only adjustments or one-time reversals. Order profit estimate V5 consumes matched platform fees, valid confirmed warehouse-operation fees, and confirmed advertising allocations explicitly declared outside settlement coverage. Missing or coverage-unknown fees remain unset; these are operational estimates, not accounting COGS or booked costs.
+- Operating profit analysis groups orders by store, platform, product and SKU in each original currency. Review loss-making products and low gross margins, then trace each order to its source records. Review daily trends, coverage and local cost anomalies. Simulated fee splits never count as verified profit. Warehouse health highlights slow-moving stock and excess coverage.
+- Store-scoped local settlement and advertising-fee CSV validation uses zero-write previews, explicit confirmation, and immutable facts. Versioned warehouse rate cards cover outbound, per-item picking, and per-package packing fees; advertising spend is deterministically attributed by shop-local day to paid, non-cancelled orders, with corrections recorded only as append-only adjustments or one-time reversals. Order profit estimate V6 prefers complete same-currency carrier bills and consumes matched platform fees, valid confirmed warehouse-operation fees, and confirmed advertising allocations explicitly declared outside settlement coverage. Missing or coverage-unknown fees remain unset; these are operational estimates, not accounting COGS or booked costs.
 - Product publishing via a multi-platform listing center, single-product and batch draft creation, multi-product publish workflows, AI title/description review, AI image processing, draft mapping, publish tasks, recovery paths, and manual correction.
 - AI customer-service reply suggestions with manual confirmation before sending.
 
@@ -113,6 +120,10 @@ The screenshots below show TradeMind's core workflow: **collection → draft →
 | Data | PostgreSQL + Redis |
 | Deploy | pnpm workspace + Docker Compose |
 | Extension Points | AI / Storage / Image / Platform / Collector Providers |
+
+## TradeMind MCP
+
+Use the enterprise workspace to grant scoped access to products, orders, inventory, procurement and financial summaries. Drafts and tasks require human confirmation. The service and task integrations are off by default. Use Streamable HTTP at `/api/mcp`, or build the local stdio bridge with `go build -o mcp-stdio ./cmd/mcpstdio` from `backend`. See [MCP setup and permissions](docs/mcp.md).
 
 ## Quick Start
 
@@ -167,7 +178,7 @@ docker compose -f docker-compose.full.yml pull backend admin collector
 docker compose -f docker-compose.full.yml up -d --no-build
 ```
 
-Only `main` publishes candidate images; dev, pull requests, and other branches do not write to GHCR. Candidates use `<service>-sha-<full-commit>`, and all three services must pass platform, OCI revision, and Trivy gates before `<service>-main` moves. When `deploy/IMAGE_VERSION` changes or a maintainer explicitly selects a formal release, the workflow promotes the three digests from that commit to the immutable `<service>-main-v<version>` tags, then creates the matching `v<version>` tag and GitHub Release. Use the Release manifest's immutable `image@sha256:<manifest-digest>` references for production. See [Docker deployment](docs/docker-deployment.md) for the release procedure and migration notes.
+Only an unpublished `deploy/IMAGE_VERSION` on `main` can publish images. All three local OCI layouts must pass quality, platform, provenance, and security checks before the workflow writes immutable `<service>-main-v<version>` tags to GHCR. `<service>-sha-<full-commit>` and `<service>-main` are aliases of released images. Ordinary commits no longer move the `main` tags. Use the Release manifest's `image@sha256:<manifest-digest>` references for production. See [Docker deployment](docs/docker-deployment.md#正式发布).
 
 Production uses a pull-only Compose file:
 

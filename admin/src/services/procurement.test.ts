@@ -1,9 +1,21 @@
-import { describe, expect, it } from 'vitest';
-import { createProcurementIdempotencyKey, extractProcurementAPIError, procurementErrorMessage } from './procurement';
+import { request } from '@umijs/max';
+import { describe, expect, it, vi } from 'vitest';
+import { getSupplierPerformance, listPurchaseOrders, createProcurementIdempotencyKey, extractProcurementAPIError, procurementErrorMessage } from './procurement';
 import { ApiRequestError } from './request';
 import { supportedLanguages, translateMessage } from '@/i18n/dictionaries';
 
 describe('procurement service helpers', () => {
+  it('reads the purchase follow-up and supplier sample without changing any documents', async () => {
+    const mock = vi.mocked(request);
+    mock.mockResolvedValueOnce({ code: 0, message: 'ok', data: { list: [], total: 0 } });
+    const filters = { page: 2, pageSize: 20, orderNo: 'PO-2', warehouseId: 'wh', supplierId: 'supplier-a', status: 'approved', minWaitingDays: 7 };
+    await listPurchaseOrders(filters);
+    expect(mock).toHaveBeenCalledWith('/api/v1/purchase-orders', { method: 'GET', params: filters });
+    mock.mockResolvedValueOnce({ code: 0, message: 'ok', data: { supplierId: 'supplier-a', sampleSize: 0, currencies: [], excluded: [], priceChanges: [] } });
+    await getSupplierPerformance('supplier-a');
+    expect(mock).toHaveBeenCalledWith('/api/v1/procurement/supplier-performance', { method: 'GET', params: { supplierId: 'supplier-a' } });
+  });
+
   it('creates bounded action-scoped idempotency keys', () => {
     const first = createProcurementIdempotencyKey('goods-receipt');
     const second = createProcurementIdempotencyKey('goods-receipt');

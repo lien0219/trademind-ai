@@ -239,6 +239,35 @@ body:has(.tm-app-layout)::-webkit-scrollbar,
   }
 }
 
+/* Keep nested settings labels readable in the half-width mobile sider and in longer locales. */
+.tm-app-layout .ant-pro-sider .ant-menu-sub:has(> .ant-menu-submenu) {
+  .ant-menu-submenu-title {
+    font-weight: 500;
+  }
+
+  .ant-menu-item,
+  .ant-menu-submenu-title {
+    height: auto;
+    min-height: var(--ant-control-height);
+    padding-block: 6px;
+  }
+
+  .ant-pro-base-menu-inline-item-text {
+    line-height: 1.4;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  @media (max-width: 767px) {
+    padding-inline-start: 0;
+
+    .ant-menu-sub .ant-menu-item {
+      padding-inline-end: 6px;
+      font-size: 13px;
+    }
+  }
+}
+
 /* In mix layout ProLayout keeps an empty desktop title wrapper even when
    headerTitleRender is false. Removing only that empty node preserves the
    native header gutter while letting the interactive brand align with nav icons. */
@@ -523,7 +552,15 @@ html.tm-theme-switching body #root *::after {
   }
 
   &__head-extra {
-    flex-shrink: 0;
+    justify-content: flex-end;
+    max-width: 100%;
+    margin-inline-start: auto;
+  }
+
+  .ant-pro-card-title:has(> .tm-section-card__head) {
+    flex: 1;
+    min-width: 0;
+    white-space: normal;
   }
 }
 
@@ -564,9 +601,8 @@ html.tm-theme-switching body #root *::after {
   margin-top: 16px;
   padding-top: 12px;
 
-  &--right {
-    display: flex;
-    justify-content: flex-end;
+  &:not(.tm-action-bar--right) > .tm-action-space {
+    justify-content: flex-start;
   }
 
   &--sticky {
@@ -582,22 +618,30 @@ html.tm-theme-switching body #root *::after {
 .tm-operation-toolbar {
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   gap: 8px;
   flex-wrap: wrap;
   width: 100%;
+
+  &__context {
+    min-width: 0;
+    max-width: 100%;
+    margin-inline-end: auto;
+  }
 
   &__main,
   &__extra {
     display: inline-flex;
     align-items: center;
+    justify-content: flex-end;
     gap: 8px;
     flex-wrap: wrap;
     min-width: 0;
+    max-width: 100%;
   }
 
   &__main {
-    flex: 1;
+    flex: 1 1 auto;
   }
 }
 
@@ -748,46 +792,32 @@ html.tm-theme-switching body #root *::after {
   row-gap: 8px;
 }
 
-.ant-pro-page-container-warp-page-header .ant-page-header-heading-extra {
+.tm-page-container .ant-pro-card-header:has(> .ant-pro-card-extra) {
   flex-wrap: wrap;
-  margin-inline-start: 0;
+  gap: 8px 12px;
+}
 
-  @media (min-width: 768px) {
-    margin-inline-start: auto;
+.tm-page-container .ant-pro-card-header > .ant-pro-card-extra,
+.tm-page-container .ant-page-header-heading-extra {
+  min-width: 0;
+  margin-inline-start: auto;
+
+  &,
+  .ant-space-horizontal {
+    flex-wrap: wrap;
+    justify-content: flex-end;
+    max-width: 100%;
+  }
+
+  .ant-space-item {
+    min-width: 0;
+    max-width: 100%;
   }
 }
 
-.tm-page-header-extra.ant-space {
-  flex-wrap: wrap;
-}
+@import './components/ui/filters.less';
 
 /* ProTable：表格区域内部横向滚动，不撑破页面 */
-.tm-table-filter-bar {
-  display: flex;
-  align-items: center;
-  justify-content: flex-start;
-  width: 100%;
-  min-width: 0;
-  max-width: 100%;
-  flex-wrap: wrap;
-  gap: 8px;
-}
-
-@media (max-width: 768px) {
-  .ant-pro-table.tm-pro-table.tm-pro-table--has-filter-bar {
-    .ant-pro-table-list-toolbar-container {
-      align-items: stretch;
-    }
-
-    .ant-pro-table-list-toolbar-left,
-    .ant-pro-table-list-toolbar-title {
-      width: 100%;
-      min-width: 0;
-      justify-content: flex-start;
-    }
-  }
-}
-
 .ant-pro-table {
   min-width: 0;
   max-width: 100%;
@@ -1081,14 +1111,6 @@ html.tm-theme-switching body #root *::after {
   pointer-events: none;
 }
 
-.tm-ai-settings__footer {
-  position: sticky;
-  bottom: 0;
-  z-index: 10;
-  margin-bottom: 8px;
-  box-shadow: var(--tm-shadow-sticky);
-}
-
 /* 图片 AI 设置页 */
 .tm-image-settings {
   display: flex;
@@ -1214,14 +1236,6 @@ html.tm-theme-switching body #root *::after {
   padding-top: 4px;
 }
 
-.tm-image-settings__footer {
-  position: sticky;
-  bottom: 0;
-  z-index: 10;
-  margin-bottom: 8px;
-  box-shadow: var(--tm-shadow-sticky);
-}
-
 /* 系统设置页（及复用该样式的设置子页） */
 .tm-system-settings {
   display: flex;
@@ -1259,12 +1273,29 @@ html.tm-theme-switching body #root *::after {
   color: var(--ant-color-text-secondary);
 }
 
+.tm-ai-settings__footer,
+.tm-image-settings__footer,
 .tm-system-settings__footer {
   position: sticky;
   bottom: 0;
   z-index: 10;
   margin-bottom: 8px;
   box-shadow: var(--tm-shadow-sticky);
+}
+
+.tm-ai-settings__footer,
+.tm-image-settings__footer,
+.tm-collector-settings__footer,
+.tm-system-settings__footer {
+  > .ant-pro-card-body {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-end;
+
+    > .ant-typography {
+      align-self: stretch;
+    }
+  }
 }
 
 .tm-platform-publish__section + .tm-platform-publish__section {
@@ -1720,8 +1751,46 @@ html.tm-theme-switching body #root *::after {
 }
 
 /* 卡片 / 页面内横向按钮组（Space 默认 small 8px） */
-.tm-action-space.ant-space {
-  gap: @tm-action-btn-gap !important;
+.tm-action-space,
+.tm-form-actions .ant-form-item-control-input-content,
+.tm-page-container .ant-pro-form-submitter {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: flex-end;
+  min-width: 0;
+  max-width: 100%;
+}
+
+.tm-action-space {
+  gap: @tm-action-btn-gap;
+
+  &.ant-space {
+    display: flex;
+    gap: @tm-action-btn-gap;
+  }
+}
+
+.tm-action-space,
+.tm-operation-toolbar,
+.tm-page-header-extra,
+.tm-section-card__head-extra {
+  .ant-space-item {
+    max-width: 100%;
+    min-width: 0;
+  }
+
+  .ant-btn:not(.ant-btn-icon-only) {
+    max-width: 100%;
+    height: auto;
+    min-height: var(--ant-control-height);
+    white-space: normal;
+    overflow-wrap: anywhere;
+
+    &.ant-btn-sm {
+      min-height: var(--ant-control-height-sm);
+    }
+  }
 }
 
 /* 采集服务设置页 */

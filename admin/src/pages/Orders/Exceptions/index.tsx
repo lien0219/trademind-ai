@@ -4,7 +4,7 @@ import { type ActionType, type ProColumns, type ProFormInstance } from '@ant-des
 import { TmPageContainer, TechnicalDetails, TaskJsonBlock, TmProTable as ProTable } from '@/components/ui';
 import { formatDateTime } from '@/utils/formatTime';
 import { confirmSkuManualBind } from '@/constants/sensitiveActions';
-import { history } from '@umijs/max';
+import { history, Link } from '@umijs/max';
 import {
   Alert,
   Button,
@@ -451,6 +451,11 @@ export default function OrderExceptionsPage() {
                 {tr("订单")}
               </a>
             ) : null}
+            {r.orderId && (
+              <Link to={`/orders/fulfillment-reconciliation?drawer=fulfillment-reconciliation&id=${encodeURIComponent(r.orderId)}`}>
+                {tr('履约对账')}
+              </Link>
+            )}
             {r.taskCenterUrl ? (
               <a onClick={() => history.push(r.taskCenterUrl!)}>{tr("失败任务")}</a>
             ) : r.orderId ? (

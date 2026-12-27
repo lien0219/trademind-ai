@@ -52,10 +52,10 @@ Admin 可见文案和国际化变更还必须通过 `pnpm check:ui-copy --strict
 
 [`Container Images` 工作流](../.github/workflows/container-images.yml) 分别构建 backend、admin、collector 三个独立镜像，并发布到统一的 `ghcr.io/<owner>/trademind` Package：
 
-- 只有 `main` 分支命中工作流 `push.paths` 规则的镜像相关 push 才会自动触发构建；未命中路径规则的提交不会自动构建镜像。`dev`、`feat/*`、`fix/*`、`release/*` 的 push 不发布容器镜像，手动运行也仅允许 `main`。
-- `main` 构建先按服务生成 `<service>-sha-<full-commit>` 候选标签；三个候选都通过质量、双架构、OCI revision、Trivy、SBOM、Provenance 和 Digest 校验后才移动 `<service>-main`。
-- 当前版本尚未正式发布时，通过完整门禁的三个候选 digest 会自动晋级为 `backend-main-v<version>`、`admin-main-v<version>`、`collector-main-v<version>`，并创建匹配的 `v<version>` Git Tag 与 GitHub Release；首次发布或失败后的补发均不依赖本次 push 是否修改版本文件。
-- 当前版本已正式发布后，后续普通 `main` 提交仅生成对应的 `<service>-sha-<full-commit>` 候选标签，并在通过门禁后更新 `<service>-main`，不会覆盖正式镜像标签、Git Tag 或 GitHub Release。
+- 只有命中 `push.paths` 的 `main` 提交和针对 `main` 的手动运行会进入发布判断。开发分支与 PR 不发布镜像。
+- 已有匹配 Git Tag 和 Release 时，保留主分支质量检查，不再构建或推送镜像，不更新任何标签。手动运行不能绕过版本保护。
+- 未发布版本在只读作业中构建临时 OCI 镜像。三个服务全部验证成功后，唯一有 GHCR 写权限的发布作业复核下载内容与不可变坐标，按提交创建或复用 `v<version>` Git Tag，先推送三个 `<service>-main-v<version>` 并回读 digest，再关联 `<service>-sha-<full-commit>`，仅在提交仍是 `origin/main` 顶端时移动 `<service>-main`，最后创建 GitHub Release。
+- `*-main` 跟踪正式版，不跟踪普通构建。校验失败不会向 GHCR 写入候选；已开始正式发布的中断恢复见 [Docker 部署说明](docker-deployment.md#正式发布)。
 - 正式发布或补发时，工作流校验版本文件、已有版本顺序、Tag、`main` 祖先关系和三个候选 digest；正式版本回退、同名 Tag 指向其他提交或正式镜像已存在且 digest 不同会立即失败。补发同样遵守不可变约束，不会将已有版本重新绑定到其他提交或 digest。
 - 每个镜像包含 `linux/amd64` 与 `linux/arm64`，并发布 OCI 元数据、SBOM 和 provenance；每个平台的不可变 manifest 都必须通过源 revision、CRITICAL/HIGH 漏洞和 secret 扫描，失败诊断只上传脱敏白名单字段；main 晋级前还必须通过工作流内的 Admin/Collector 构建与 Go 单元构建测试门禁。
 - 正式镜像发布不会自动部署、切流、修改数据库或启用真实平台能力；它只创建可验证的镜像、Tag 和 Release 部署输入。生产部署必须使用 Release 清单中的 `image@sha256:<manifest-digest>` 不可变引用。

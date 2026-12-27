@@ -100,6 +100,8 @@ func TestSettlementRouterRegistersOnlyExpectedWrites(t *testing.T) {
 	for _, want := range []string{
 		"POST /api/v1/settlement-imports/preview",
 		"POST /api/v1/settlement-imports",
+		"GET /api/v1/settlement-receivables",
+		"POST /api/v1/settlement-receivables/:id/entries",
 		"GET /api/v1/settlement-reconciliation",
 		"GET /api/v1/settlement-reconciliation/:id",
 	} {

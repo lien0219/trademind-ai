@@ -142,6 +142,8 @@ describe('Admin route menu configuration', () => {
 
     expect(finance?.routes).toEqual(
       expect.arrayContaining([
+        expect.objectContaining({ path: '/finance/receivables', name: '销售应收', component: './Finance/Receivables' }),
+        expect.objectContaining({ path: '/finance/payables', name: '采购应付', component: './Procurement/Payables' }),
         expect.objectContaining({
           path: '/finance/order-profits',
           name: '订单预估利润',

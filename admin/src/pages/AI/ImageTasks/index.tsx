@@ -909,7 +909,7 @@ export default function ImageTasksPage() {
   return (
     <TmPageContainer title={PAGE_COPY.aiImageTasks.title}>
       <Card size="small" style={{ marginBottom: 16 }} title={tr("快捷模板")}>
-        <Space wrap>
+        <Space wrap className="tm-action-space">
           {IMAGE_TASK_TEMPLATES.map((tpl) => (
             <Button
               key={tpl.taskType}

@@ -483,6 +483,10 @@ func (s *Service) ListBatchTasks(c *gin.Context, batchID uuid.UUID, q ListQuery)
 	if v := strings.TrimSpace(q.Status); v != "" {
 		tx = tx.Where("status = ?", v)
 	}
+	tx, err = filterResultQuality(tx, q)
+	if err != nil {
+		return nil, err
+	}
 	var total int64
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, err

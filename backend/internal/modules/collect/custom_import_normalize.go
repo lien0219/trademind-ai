@@ -83,6 +83,7 @@ func normalizeCustomImport(source string, n *normalizedProduct, fullJSON json.Ra
 		fullJSON = markCompatibilitySKUAsPartialResult(fullJSON)
 	}
 
+	params.FullNormalizedJSON = fullJSON
 	return params, fullJSON
 }
 

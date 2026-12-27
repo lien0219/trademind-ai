@@ -392,7 +392,7 @@ export default function CustomerConversationDetailPage() {
             </Descriptions>
             <Card size="small" title={tr("关联店铺")} variant="borderless" style={{ marginBottom: 16 }}>
               <Space direction="vertical" style={{ width: '100%' }}>
-                <Space wrap>
+                <Space wrap className="tm-action-space">
                   <Button type="primary" onClick={() => void openShopPick()}>
                     {tr("选择店铺")}
                   </Button>
@@ -426,7 +426,7 @@ export default function CustomerConversationDetailPage() {
             </Card>
             <Card size="small" title={tr("关联订单")} variant="borderless" style={{ marginBottom: 16 }}>
               <Space direction="vertical" style={{ width: '100%' }}>
-                <Space wrap>
+                <Space wrap className="tm-action-space">
                   <Button
                     type="primary"
                     onClick={() => {
@@ -614,9 +614,11 @@ export default function CustomerConversationDetailPage() {
                   placeholder={tr("录入客户原话…")}
                   style={{ marginTop: 8 }}
                 />
-                <Button type="primary" style={{ marginTop: 8 }} onClick={() => void onAddCustomerMessage()}>
-                  {tr("添加客户消息")}
-                </Button>
+                <div className="tm-action-space">
+                  <Button type="primary" style={{ marginTop: 8 }} onClick={() => void onAddCustomerMessage()}>
+                    {tr("添加客户消息")}
+                  </Button>
+                </div>
               </div>
             </Card>
           </Col>
@@ -687,9 +689,11 @@ export default function CustomerConversationDetailPage() {
                     />
                   </Form.Item>
                 </Form>
-                <Button type="primary" loading={genLoading} disabled={readOnly} onClick={() => void onGenerate()}>
-                  {tr("AI 生成建议回复")}
-                </Button>
+                <div className="tm-action-space">
+                  <Button type="primary" loading={genLoading} disabled={readOnly} onClick={() => void onGenerate()}>
+                    {tr("AI 生成建议回复")}
+                  </Button>
+                </div>
 
                 {aiMeta && (
                   <Descriptions size="small" column={1} bordered>
@@ -708,7 +712,7 @@ export default function CustomerConversationDetailPage() {
                     placeholder={tr("编辑或手写回复内容…")}
                   />
                 </div>
-                <Space wrap align="start">
+                <Space wrap className="tm-action-space" align="start">
                   <Button onClick={() => void onSaveEdit()} disabled={readOnly || !suggestionId}>
                     {tr("保存编辑")}
                   </Button>

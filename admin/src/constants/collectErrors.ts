@@ -4,6 +4,7 @@ import { tr } from '@/i18n';
 const collectFieldLabelEntries = [
   ['title', '标题'],
   ['price', '价格'],
+  ['currency', '币种'],
   ['mainImage', '主图'],
   ['mainImages', '主图'],
   ['main_images', '主图'],

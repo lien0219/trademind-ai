@@ -1,3 +1,4 @@
+import { mcpTranslations } from './mcpTranslations';
 import { interfaceTranslations } from './interfaceTranslations';
 import { loginTranslations } from './loginTranslations';
 import { tenantMemberTranslations } from './tenantMemberTranslations';
@@ -1413,7 +1414,7 @@ export const tenantBusinessTranslations: Record<string,[string,string,string,str
     "รูปแบบวันที่ที่ต้องการ"
   ]
 };
-for (const [source, translated] of Object.entries({...tenantBusinessTranslations, ...interfaceTranslations, ...loginTranslations, ...tenantMemberTranslations, ...tenantInvitationTranslations, ...tenantSettingsTranslations, ...tenantPreferenceTranslations, ...platformTenantTranslations, ...commonControlTranslations, ...workspaceTranslations, ...aiTaskTranslations, ...aiPromptTranslations, ...sharedCopyTranslations, ...aiWorkspaceTranslations, ...collectShopTranslations, ...settingsWorkspaceTranslations, ...orderTranslations, ...dashboardTranslations, ...inventoryEffectsTranslations, ...financeTranslations, ...siteTranslations, ...customerTaskCenterTranslations, ...productTranslations, ...inventoryWarehouseTranslations, ...procurementTranslations, ...remainingUiTranslations, ...sharedGapTranslations, ...rootUiTranslations, ...productGapTranslations, ...orderProcurementGapTranslations})) {
+for (const [source, translated] of Object.entries({...tenantBusinessTranslations, ...interfaceTranslations, ...loginTranslations, ...tenantMemberTranslations, ...tenantInvitationTranslations, ...tenantSettingsTranslations, ...tenantPreferenceTranslations, ...platformTenantTranslations, ...commonControlTranslations, ...workspaceTranslations, ...aiTaskTranslations, ...aiPromptTranslations, ...sharedCopyTranslations, ...aiWorkspaceTranslations, ...collectShopTranslations, ...settingsWorkspaceTranslations, ...orderTranslations, ...dashboardTranslations, ...inventoryEffectsTranslations, ...financeTranslations, ...siteTranslations, ...customerTaskCenterTranslations, ...productTranslations, ...inventoryWarehouseTranslations, ...procurementTranslations, ...remainingUiTranslations, ...sharedGapTranslations, ...rootUiTranslations, ...productGapTranslations, ...orderProcurementGapTranslations, ...mcpTranslations})) {
   (['en-US','ja-JP','zh-TW','ko-KR','th-TH'] as const).forEach((language,index)=>{
     dictionaries[language][source] = translated[index];
   });

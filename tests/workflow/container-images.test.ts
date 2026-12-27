@@ -13,7 +13,7 @@ import {
 
 const root = path.resolve(__dirname, '..', '..');
 const workflow = readFileSync(path.join(root, '.github', 'workflows', 'container-images.yml'), 'utf8').replace(/\r\n/gu, '\n');
-const releaseWorkflow = readFileSync(path.join(root, '.github', 'workflows', 'release.yml'), 'utf8');
+const releaseWorkflow = readFileSync(path.join(root, '.github', 'workflows', 'release.yml'), 'utf8').replace(/\r\n/gu, '\n');
 const productionCompose = readFileSync(path.join(root, 'deploy', 'production', 'compose.yml'), 'utf8');
 const packageJson = JSON.parse(readFileSync(path.join(root, 'package.json'), 'utf8')) as {
   packageManager: string;
@@ -24,7 +24,17 @@ const pnpmVersion = packageJson.packageManager.replace(/^pnpm@/u, '');
 const nodeDockerfiles = ['admin/Dockerfile', 'collector/Dockerfile'];
 const backendDockerfile = readFileSync(path.join(root, 'backend', 'Dockerfile'), 'utf8');
 const collectorDockerfile = readFileSync(path.join(root, 'collector', 'Dockerfile'), 'utf8');
-const workflowConfig = parse(workflow) as { jobs: { scan: { steps: Array<{ id?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string }> } } };
+type WorkflowStep = { id?: string; with?: Record<string, unknown>; env?: Record<string, string>; run?: string };
+type WorkflowJob = {
+  if?: string;
+  needs?: string | string[];
+  uses?: string;
+  permissions?: { packages?: string };
+  strategy?: { matrix: { include: { service: string; dockerfile: string; git_context_suffix: string }[] } };
+};
+const workflowConfig = parse(workflow) as {
+  jobs: Record<string, WorkflowJob> & { scan: WorkflowJob & { steps: WorkflowStep[] } };
+};
 const postinstallScript = 'scripts/patch-pro-field-antd-select.mjs';
 const dockerIgnorePatterns = readFileSync(path.join(root, '.dockerignore'), 'utf8')
   .split(/\r?\n/u)
@@ -127,7 +137,7 @@ describe('container image release workflow', () => {
     expect(workflow).toContain('cancel-in-progress: false');
   });
 
-  it('uses one GHCR package and commit-scoped candidate tags', () => {
+  it('builds unpublished versions as local multi-arch OCI layouts without pushing candidates', () => {
     expect(workflow).toContain('IMAGE_NAME: trademind');
     expect(workflow).toContain(
       'images: ${{ env.REGISTRY }}/${{ needs.image_metadata.outputs.namespace }}/${{ env.IMAGE_NAME }}',
@@ -135,26 +145,40 @@ describe('container image release workflow', () => {
     expect(workflow).not.toContain('image: trademind-backend');
     expect(workflow).not.toContain('image: trademind-admin');
     expect(workflow).not.toContain('image: trademind-collector');
-    expect(workflow).toContain('type=raw,value=${{ matrix.service }}-sha-${{ needs.image_metadata.outputs.commit }}');
+    const { jobs } = workflowConfig;
+    expect(jobs.scan.if).toBe("${{ needs.image_metadata.outputs.publish_release == 'true' }}");
+    expect(jobs).not.toHaveProperty('publish');
+    expect(jobs).not.toHaveProperty('promote_main');
+    expect(workflow).not.toContain('-sha-');
+    expect(workflow).not.toContain('push: true');
+    expect(workflow).not.toContain('oras cp --from-oci-layout');
+    expect(jobs.scan.strategy?.matrix.include.map(({ service, dockerfile, git_context_suffix }) =>
+      [service, dockerfile, git_context_suffix],
+    )).toEqual([
+      ['backend', 'Dockerfile', ':backend'], ['admin', 'admin/Dockerfile', ''], ['collector', 'collector/Dockerfile', ''],
+    ]);
+    const build = jobs.scan.steps.find((step) => step.id === 'build');
+    expect(build?.with).toMatchObject({
+      platforms: 'linux/amd64,linux/arm64',
+      push: false,
+      outputs: 'type=oci,dest=${{ runner.temp }}/candidate,tar=false,oci-mediatypes=true,oci-artifact=true',
+    });
     expect(workflow).toContain('org.opencontainers.image.revision=${{ needs.image_metadata.outputs.commit }}');
     expect(workflow).toContain('provenance: mode=max,version=v1');
     expect(workflow).toContain('sbom: true');
-    expect(workflow).toContain('outputs: type=image,oci-mediatypes=true,oci-artifact=true');
     expect(workflow).toContain(
       'context: https://github.com/${{ github.repository }}.git#${{ needs.image_metadata.outputs.commit }}${{ matrix.git_context_suffix }}',
     );
     expect(workflow).toContain('git_context_suffix: ":backend"');
     expect(workflow).toContain('github-token: ${{ secrets.GITHUB_TOKEN }}');
     expect(workflow).toContain('EXPECTED_REPOSITORY: ${{ github.repository }}');
-    expect(workflow).toContain('EXPECTED_SOURCE_SUBDIR: ${{ matrix.source_subdir }}');
-    expect(workflow).toContain('EXPECTED_SOURCE_PATH: ${{ matrix.source_path }}');
     expect(workflow).toContain('aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25');
     expect(workflow).toContain('          version: v0.76.1');
   });
 
   it('scans each immutable platform manifest with blocking vulnerability and secret checks', () => {
     expect(workflow).toContain('  scan:');
-    expect(workflow).toContain('needs: [image_metadata, publish]');
+    expect(workflowConfig.jobs.scan).toMatchObject({ needs: 'image_metadata', permissions: { packages: 'read' } });
     expect(workflow).toContain('    packages: read');
     expect(workflow).toContain('id: platforms');
     expect(workflow).toContain('steps.platforms.outputs.amd64_digest');
@@ -175,6 +199,10 @@ describe('container image release workflow', () => {
       const secretScan = workflowConfig.jobs.scan.steps.find((step) => step.id === `secret_${platform}`);
       expect(vulnerabilityScan?.with).toMatchObject({ scanners: 'vuln', severity: 'CRITICAL,HIGH', 'ignore-unfixed': true, 'exit-code': '1' });
       expect(secretScan?.with).toMatchObject({ scanners: 'secret', 'exit-code': '1' });
+      for (const scan of [vulnerabilityScan, secretScan]) {
+        expect(scan?.with?.input).toBe('${{ runner.temp }}/platforms@${{ steps.platforms.outputs.' + platform + '_digest }}');
+        expect(scan?.with).not.toHaveProperty('image-ref');
+      }
       expect(secretScan?.with).not.toHaveProperty('severity');
       expect(secretScan?.with).not.toHaveProperty('ignore-unfixed');
       expect(workflow).toContain(`image-metadata/trivy-${platform}-vuln.json`);
@@ -182,28 +210,18 @@ describe('container image release workflow', () => {
     }
   });
 
-  it('provides the attestation source context and Dockerfile on each scan matrix row', () => {
-    const scanMatrix = workflowConfig.jobs.scan.steps;
-    const parsed = parse(workflow) as {
-      jobs: {
-        scan: { strategy: { matrix: { include: Array<{ service: string; source_subdir: string; source_path: string }> } } };
-        publish: { strategy: { matrix: { include: Array<Record<string, unknown>> } } };
-      };
-    };
-    expect(parsed.jobs.scan.strategy.matrix.include).toEqual([
-      { service: 'backend', source_subdir: 'backend', source_path: 'Dockerfile' },
-      { service: 'admin', source_subdir: '.', source_path: 'admin/Dockerfile' },
-      { service: 'collector', source_subdir: '.', source_path: 'collector/Dockerfile' },
-    ]);
-    expect(parsed.jobs.publish.strategy.matrix.include.every((row) => !('source_subdir' in row) && !('source_path' in row))).toBe(true);
-    expect(scanMatrix.find((step) => step.id === 'platforms')?.env).toMatchObject({
-      EXPECTED_SOURCE_SUBDIR: '${{ matrix.source_subdir }}',
-      EXPECTED_SOURCE_PATH: '${{ matrix.source_path }}',
+  it('verifies local attestations and enforces every scan before sharing a candidate', () => {
+    const steps = workflowConfig.jobs.scan.steps;
+    expect(steps.find((step) => step.id === 'platforms')?.run).toContain('node scripts/release/verify-oci-image.mjs');
+    const gate = steps.findIndex((step) => step.run?.includes('enforce-image-scan-outcomes.mjs'));
+    const upload = steps.findIndex((step) => step.with?.path === '${{ runner.temp }}/candidate');
+    expect(gate).toBeGreaterThan(steps.findIndex((step) => step.id === 'sanitize'));
+    expect(upload).toBeGreaterThan(gate);
+    expect(steps[upload]).not.toHaveProperty('if');
+    expect(steps[upload].with).toMatchObject({
+      name: 'oci-${{ matrix.service }}-${{ needs.image_metadata.outputs.commit }}',
+      'if-no-files-found': 'error',
     });
-  });
-
-  it('requires attestation verification and every security scan outcome before promotion', () => {
-    expect(workflow).toContain('node scripts/release/verify-image-attestations.mjs "$image" "$EXPECTED_REVISION" "$amd64_digest" "$arm64_digest" "$EXPECTED_REPOSITORY" "$EXPECTED_SOURCE_SUBDIR" "$EXPECTED_SOURCE_PATH"');
     const enforce = workflowConfig.jobs.scan.steps.find((step) => step.run?.includes('enforce-image-scan-outcomes.mjs'));
     expect(enforce?.env).toMatchObject({
       SECRET_AMD64_OUTCOME: '${{ steps.secret_amd64.outcome }}',
@@ -484,14 +502,32 @@ describe('container image release workflow', () => {
     expect(workflow).toContain('  quality_gate:');
     expect(workflow).toContain('run: pnpm workflow:verify');
     expect(workflow).toContain('go test ./...');
-    expect(workflow).toContain('needs: [image_metadata, publish, scan, quality_gate]');
-    expect(workflow).toContain('      - name: Set up Docker Buildx\n        uses: docker/setup-buildx-action@v3\n\n      - name: Login to GHCR');
-    expect(workflow).toContain('group: trademind-production-publish');
-    expect(workflow).toContain('Refusing to move main tags for stale commit');
-    expect(workflow).toContain('docker buildx imagetools inspect "$image@$digest"');
-    expect(workflow).toContain('needs: [image_metadata, verify]');
-    expect(workflow).toContain('if: ${{ needs.image_metadata.outputs.publish_release != \'true\' }}');
-    expect(workflow).toContain('if: ${{ needs.image_metadata.outputs.publish_release == \'true\' }}');
+    const { jobs } = workflowConfig;
+    expect(jobs.verify.needs).toEqual(['image_metadata', 'scan', 'quality_gate']);
+    expect(jobs.release.needs).toEqual(['image_metadata', 'verify']);
+    expect(jobs.release.if).toBe("${{ needs.image_metadata.outputs.publish_release == 'true' }}");
+    expect(jobs.release.uses).toBe('./.github/workflows/release.yml');
+    expect(Object.entries(jobs).filter(([, job]) =>
+      job.permissions?.packages === 'write',
+    ).map(([name]) => name)).toEqual(['release']);
+    expect(workflow).toContain('for service in backend admin collector; do');
+    expect(workflow).toContain('grep -Fxq "revision=$COMMIT"');
+  });
+
+  it('rechecks all three OCI layouts, then publishes versions before SHA or main aliases', () => {
+    const check = releaseWorkflow.indexOf('node scripts/release/verify-oci-image.mjs');
+    const push = releaseWorkflow.indexOf('oras cp --from-oci-layout');
+    const sha = releaseWorkflow.indexOf('oras tag "$image@$digest" "$service-sha-$RELEASE_COMMIT"');
+    const main = releaseWorkflow.indexOf('oras tag "$image@$digest" "$service-main"');
+    expect(check).toBeGreaterThan(0);
+    expect(push).toBeGreaterThan(check);
+    expect(sha).toBeGreaterThan(push);
+    expect(main).toBeGreaterThan(sha);
+    expect(releaseWorkflow).toContain('oras cp --from-oci-layout --to-distribution-spec v1.1-referrers-api "$layout@$digest" "$formal"');
+    expect(releaseWorkflow).toContain('oras resolve "$formal"');
+    expect(releaseWorkflow).not.toContain('updateRelease');
+    expect(releaseWorkflow).not.toContain('oras manifest delete');
+    expect(workflow).toContain('oras cp --to-oci-layout');
   });
 
   it('automatically publishes an unpublished version and preserves existing release coordinates', () => {
@@ -525,7 +561,7 @@ describe('container image release workflow', () => {
     expect(releaseWorkflow).toContain('already points to $existing, expected $digest');
     expect(releaseWorkflow).toContain('Could not verify whether immutable image $formal exists');
     expect(releaseWorkflow).toContain('keeping movable main tags unchanged instead of regressing them');
-    expect(releaseWorkflow).toContain('Create or update GitHub Release');
+    expect(releaseWorkflow).toContain('Create GitHub Release');
     expect(releaseWorkflow).not.toContain('service-latest');
     expect(releaseWorkflow).not.toContain('service-v$RELEASE_VERSION');
   });

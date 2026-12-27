@@ -20,7 +20,7 @@ func TestCollectObservationsSeparateModeOutcomeAndFieldQuality(t *testing.T) {
 		service.observeCollectAttempt(task, &CollectorRejectedError{Code: code}, 2*time.Second)
 	}
 	service.observeCollectAttempt(task, nil, 4*time.Second)
-	service.observeCollectQuality(task, []byte(`{"raw":{"collectStatus":"partial_success","missingFields":["mainImage","MainImages","price","https://example.test/private"]}}`))
+	service.observeCollectQuality(task, []byte(`{"raw":{"collectStatus":"partial_success","missingFields":["mainImage","MainImages","main_images","sku","skus","detail_images","descriptionImages","attributesCount","price","https://example.test/private"]}}`))
 	catalog.ObserveCollectWorkerEvent("pinduoduo", true, "retry_scheduled")
 	catalog.ObserveCollectWorkerEvent("arbitrary-tenant-data", false, "arbitrary-error")
 	snapshot := registry.SnapshotNow()
@@ -45,7 +45,7 @@ func TestCollectObservationsSeparateModeOutcomeAndFieldQuality(t *testing.T) {
 	for _, sample := range snapshot.Families["collect_missing_fields_total"].Samples {
 		fields[sample.Labels["field"]] = sample.Value
 	}
-	require.Equal(t, map[string]float64{"price": 1, "main_images": 1}, fields)
+	require.Equal(t, map[string]float64{"price": 1, "main_images": 1, "description_images": 1, "attributes": 1, "skus": 1}, fields)
 	events := snapshot.Families["collect_worker_events_total"].Samples
 	require.Len(t, events, 1)
 	require.Equal(t, "retry_scheduled", events[0].Labels["event"])

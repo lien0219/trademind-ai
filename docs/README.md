@@ -9,6 +9,7 @@
 - [生产镜像发布与迁移](docker-deployment.md#旧-package-迁移清单)
 - [环境变量](env.md)
 - [API 契约](api.md)
+- [TradeMind MCP 接入与权限](mcp.md)
 - [多租户架构](MULTI_TENANT_ARCHITECTURE.md)
 - [多租户安全控制](MULTI_TENANT_SECURITY.md)
 - [多租户迁移](MULTI_TENANT_MIGRATION.md)

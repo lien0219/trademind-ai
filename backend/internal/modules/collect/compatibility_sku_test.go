@@ -34,6 +34,7 @@ func TestGeneratedCompatibilitySKUIsMarkedUnobservedAndPartial(t *testing.T) {
 			require.Equal(t, true, skuRaw["compatibilityPlaceholder"])
 			require.Equal(t, false, skuRaw["sourceObserved"])
 
+			require.JSONEq(t, string(result), string(params.FullNormalizedJSON))
 			quality := deriveCollectResultQuality(result)
 			require.Equal(t, CollectResultQualityPartial, quality.Status)
 			require.Equal(t, []string{"skus"}, quality.MissingFields)

@@ -55,6 +55,22 @@ describe('TmProTable', () => {
     expect(await screen.findByText('列展示')).toBeInTheDocument();
   });
 
+  it('right-aligns action columns by default without overriding explicit alignment', () => {
+    const actions: ProColumns<TableRow> = { title: '操作', key: 'actions', valueType: 'option', render: () => <button>查看</button> };
+    render(
+      <TmProTable<TableRow>
+        rowKey="id"
+        search={false}
+        pagination={false}
+        columns={[...columns, actions, { ...actions, key: 'more', title: '更多', align: 'left' }]}
+        dataSource={[{ id: 'row-1', name: '测试记录' }]}
+      />,
+    );
+    expect(screen.getByRole('columnheader', { name: '操作' })).toHaveStyle({ textAlign: 'right' });
+    expect(screen.getByRole('columnheader', { name: '更多' })).toHaveStyle({ textAlign: 'left' });
+    expect(actions.align).toBeUndefined();
+  });
+
   it('keeps filters in the left filter bar and commands in the action area', () => {
     const { container } = render(
       <TmProTable<TableRow>

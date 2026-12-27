@@ -287,7 +287,7 @@ export function CustomCollectModal({ open, onClose }: Props) {
           description={
             <Space direction="vertical" size="small">
               <span>{tr("可使用 AI 根据商品页面自动生成规则，或手动创建。")}</span>
-              <Space wrap>
+              <Space wrap className="tm-action-space">
                 <Button type="primary" size="small" onClick={() => setAiModalOpen(true)}>
                   {tr("AI 帮我生成规则")}</Button>
                 <Button size="small" onClick={() => history.push('/collect/rules')}>

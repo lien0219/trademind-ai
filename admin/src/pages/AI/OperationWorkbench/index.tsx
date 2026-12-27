@@ -446,7 +446,7 @@ export default function AIOperationWorkbenchPage() {
       title={tr("AI 商品运营工作台")}
       extra={
         <OperationToolbar
-          extra={
+          context={
             lastRefreshedAt ? (
               <Typography.Text type="secondary">{tr("最近刷新：")}{formatDateTime(lastRefreshedAt)}</Typography.Text>
             ) : null

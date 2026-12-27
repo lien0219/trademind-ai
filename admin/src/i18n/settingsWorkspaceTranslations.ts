@@ -1,5 +1,10 @@
 /** Settings page UI copy. Source keys remain Simplified Chinese; values are display-only translations. */
 export const settingsWorkspaceTranslations: Record<string, [string, string, string, string, string]> = {
+  "系统与安全": ["System & security", "システムとセキュリティ", "系統與安全", "시스템 및 보안", "ระบบและความปลอดภัย"],
+  "邮件与告警": ["Email & alerts", "メールとアラート", "郵件與告警", "이메일 및 알림", "อีเมลและการแจ้งเตือน"],
+  "AI 与采集": ["AI & collection", "AI と収集", "AI 與採集", "AI 및 수집", "AI และการเก็บข้อมูล"],
+  "业务规则": ["Business rules", "業務ルール", "業務規則", "업무 규칙", "กฎธุรกิจ"],
+  "平台与集成": ["Platforms & integrations", "プラットフォームと連携", "平台與整合", "플랫폼 및 연동", "แพลตฟอร์มและการเชื่อมต่อ"],
   "/static 或 http://127.0.0.1:8080/static": ["/static or http://127.0.0.1:8080/static", "/static または http://127.0.0.1:8080/static", "/static 或 http://127.0.0.1:8080/static", "/static 또는 http://127.0.0.1:8080/static", "/static หรือ http://127.0.0.1:8080/static"],
   "0 表示不设置安全库存下限": ["0 means no lower safety stock limit is set", "0 は、安全在庫の下限が設定されていないことを意味します。", "0 表示不設定安全庫存下限", "0은 안전 재고 하한이 설정되지 않았음을 의미합니다.", "0 หมายความว่าไม่ได้กำหนดขีดจำกัดสต็อกความปลอดภัยที่ต่ำกว่าไว้"],
   "1688 专属配置": ["1688 exclusive configuration", "1688 専用構成", "1688 專屬配置", "1688 독점 구성", "การกำหนดค่าพิเศษ 1688"],

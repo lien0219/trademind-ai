@@ -217,6 +217,9 @@ for (const viewport of [...tenantViewports, { width: 1920, height: 1080 }, { wid
     ]);
     expect(lastFieldBounds, 'last preference field bounds').not.toBeNull();
     expect(actionBounds, 'business preferences action bounds').not.toBeNull();
+    const discardBounds = await actions.getByRole('button', { name: '放弃更改', exact: true }).boundingBox();
+    expect(discardBounds).not.toBeNull();
+    expect(Math.abs(actionBounds!.x + actionBounds!.width - discardBounds!.x - discardBounds!.width)).toBeLessThanOrEqual(1);
     expect(
       actionBounds!.y - (lastFieldBounds!.y + lastFieldBounds!.height),
       `last field to actions gap at ${viewport.width}`,
@@ -527,4 +530,134 @@ test('@smoke accepts an invitation with the one-time token and clears the sessio
 
   await page.getByRole('button', { name: '重新登录' }).click();
   await expect(page).toHaveURL(/\/user\/login$/);
+});
+
+
+const mcpFixture = {
+  canManage: true, canCreate: true, endpoint: '/api/mcp', oauth: false,
+  policy: { enabled: true, tools: ['search_products'], version: 1, rpm: 60 },
+  tools: [{ name: 'search_products', mode: 'read', description: 'Search' }],
+  clients: [{ id: 'client-1', mine: true, revision: 1, state: 'active', name: 'E2E MCP', tools: ['search_products'], expiresAt: '2099-01-01T00:00:00Z' }],
+  reviews: [], events: [],
+};
+
+for (const viewport of tenantViewports) {
+  test(`@smoke MCP credentials stay inside the tenant workspace at ${viewport.width}`, async ({ admin, page }) => {
+    await page.setViewportSize(viewport);
+    await mockGeneralBusinessSettings(page);
+    await page.route('**/api/v1/tenant/mcp', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: ok(mcpFixture) }) : route.fallback());
+    await admin.goto('/tenant/mcp');
+    await expect(page.getByText('E2E MCP', { exact: true })).toBeVisible();
+    await expectNoRootOverflow(page);
+    await page.getByRole('button', { name: '新增授权' }).click();
+    const dialog = page.getByRole('dialog', { name: '新增授权' });
+    await expect(dialog).toBeVisible();
+    await expectNoRootOverflow(page);
+    // The opening animation starts before keyboard focus moves off the trigger.
+    await expect(dialog.and(page.locator(':focus-within'))).toBeVisible();
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toHaveCount(0);
+    expect(admin.writeGuard.allCalls()).toHaveLength(0);
+  });
+}
+
+test('@smoke MCP revocation cancels without a write and confirms exactly once', async ({ admin, page }) => {
+  await mockGeneralBusinessSettings(page);
+  await page.route('**/api/v1/tenant/mcp', (route) => route.request().method() === 'GET'
+    ? route.fulfill({ json: ok(mcpFixture) }) : route.fallback());
+  admin.writeGuard.allow({ operation: 'mcp-revoke', method: 'POST', path: /^\/api\/v1\/tenant\/mcp\/clients\/client-1\/revoke$/,
+    response: (record) => { expect(record.postDataJSON).toEqual({}); return ok({ revoked: true }); } });
+  await admin.goto('/tenant/mcp');
+  const revoke = page.getByRole('button', { name: '撤销授权' });
+  await revoke.click();
+  await page.getByRole('dialog').getByRole('button', { name: /取\s*消/ }).click();
+  await admin.writeGuard.expectRequestCount('mcp-revoke', 0);
+  await revoke.click();
+  await page.getByRole('dialog').getByRole('button', { name: '确认执行' }).click();
+  await admin.writeGuard.expectRequestCount('mcp-revoke', 1);
+});
+
+test('@smoke MCP unavailable and readonly states do not expose management actions', async ({ admin, page }) => {
+  await mockGeneralBusinessSettings(page);
+  let unavailable = true;
+  await page.route('**/api/v1/tenant/mcp', (route) => route.request().method() === 'GET'
+    ? route.fulfill({ json: unavailable ? fail('unavailable') : ok({ ...mcpFixture, clients: [], canManage: false, canCreate: false }) }) : route.fallback());
+  await admin.goto('/tenant/mcp');
+  await expect(page.getByText('加载失败', { exact: true })).toBeVisible();
+  unavailable = false;
+  await page.getByRole('button', { name: /刷\s*新/ }).click();
+  await expect(page.getByRole('button', { name: '新增授权' })).toBeDisabled();
+  await expect(page.getByRole('tab', { name: '服务配置' })).toHaveCount(0);
+  await expectNoRootOverflow(page);
+  expect(admin.writeGuard.allCalls()).toHaveLength(0);
+});
+
+
+test('@smoke MCP read-only discovery, templates and approval preview', async ({ admin, page }) => {
+  await mockGeneralBusinessSettings(page);
+  const review = { id: 'approval-1', clientId: 'client-1', status: 'pending', tool: 'update_product_draft',
+    createdAt: new Date().toISOString(), payload: { title: 'New draft' } };
+  await page.route('**/api/v1/tenant/mcp', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: ok({ ...mcpFixture, reviews: [review] }) }) : route.fallback());
+  await page.route('**/api/v1/tenant/mcp/reviews/approval-1/preview', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: ok({ stale: true, beforeTitle: 'Previous draft', title: 'New draft' }) }) : route.fallback());
+  await page.route('**/api/v1/tenant/mcp/diagnostics', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: ok({ enabled: true, version: '1.1.0', tools: ['search_products'], jobs: false }) }) : route.fallback());
+  await admin.goto('/tenant/mcp');
+  await page.getByRole('tab',{name:'接入指南'}).click();
+  await expect(page.getByText(/bearer_token_env_var/)).toBeVisible();
+  await page.getByRole('button',{name:/检测服务/}).click();
+  await expect(page.getByRole('status').filter({hasText:'服务可用'})).toBeVisible();
+  await page.getByRole('tab',{name:/操作确认/}).click();
+  await page.getByRole('button',{name:'查看详情'}).click();
+  const dialog=page.getByRole('dialog');
+  await expect(dialog.getByText('Previous draft')).toBeVisible();
+  await expect(dialog.getByRole('button',{name:'确认执行'})).toBeDisabled();
+  await page.keyboard.press('Escape');
+  expect(admin.writeGuard.allCalls()).toHaveLength(0);
+});
+
+
+test('@smoke MCP connection guide switches templates without changing grants', async ({ admin, page }) => {
+  await mockGeneralBusinessSettings(page);
+  const redirect = `https://example.test/oauth/${'x'.repeat(90)}`;
+  const client = { ...mcpFixture.clients[0], name: 'OAuth sample', redirect };
+  await page.route('**/api/v1/tenant/mcp', (route) => route.request().method() === 'GET'
+    ? route.fulfill({ json: ok({ ...mcpFixture, oauth: true, clients: [client] }) }) : route.fallback());
+  await page.addInitScript(() => {
+    Object.defineProperty(navigator, 'clipboard', {
+      configurable: true,
+      value: { writeText: async (text: string) => { document.body.dataset.copiedConfig = text; } },
+    });
+  });
+  await page.setViewportSize({ width: 2048, height: 1046 });
+  await admin.goto('/tenant/mcp');
+  await page.getByRole('tab', { name: '接入指南' }).click();
+  const guide = page.locator('.tm-mcp-guide');
+  const settings = guide.getByRole('region', { name: '连接设置' });
+  const template = guide.getByRole('region', { name: '配置模板' });
+  await expect(template.getByText('config.toml')).toBeVisible();
+  const left = await settings.boundingBox();
+  const right = await template.boundingBox();
+  expect(right!.x).toBeGreaterThan(left!.x + left!.width);
+  await guide.getByRole('button', { name: '复制配置' }).click();
+  await expect(page.locator('body')).toHaveAttribute('data-copied-config',
+    `[mcp_servers.trademind]\nurl = "${new URL('/api/mcp', page.url()).href}"\nbearer_token_env_var = "TRADEMIND_MCP_TOKEN"`);
+  await settings.getByText('stdio', { exact: true }).click();
+  await expect(template.getByText(/command = "mcp-stdio"/)).toBeVisible();
+  await settings.getByRole('combobox', { name: 'AI 工具' }).press('ArrowDown');
+  await page.locator('.ant-select-item-option').filter({ hasText: 'Cursor' }).click();
+  await expect(template.getByText('.cursor/mcp.json')).toBeVisible();
+  // The portaled popup retains its desktop coordinates during its exit animation.
+  await expect(page.locator('.ant-select-dropdown:visible')).toHaveCount(0);
+  await page.setViewportSize({ width: 375, height: 812 });
+  await expectNoRootOverflow(page);
+  await settings.getByRole('combobox', { name: '客户端授权' }).press('ArrowDown');
+  await page.locator('.ant-select-item-option').filter({ hasText: client.name }).click();
+  await expect(guide.getByText(redirect)).toBeVisible();
+  await expect(template).toHaveCount(0);
+  await expect(settings.getByRole('radio', { name: 'stdio' })).toBeDisabled();
+  await expectNoRootOverflow(page);
+  expect(admin.writeGuard.allCalls()).toHaveLength(0);
 });

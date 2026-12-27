@@ -189,9 +189,8 @@ export default function CollectBrowserProfilesPage() {
     >
       <Typography.Paragraph type="secondary">
         {tr("登录信息保存在本机采集浏览器中，请勿在公共电脑保留。验证码需自行完成，系统不会自动破解。")}</Typography.Paragraph>
-      <Space style={{ marginBottom: 16 }}>
+      <Space wrap className="tm-filter-fields" style={{ marginBottom: 16 }}>
         <Input
-          style={{ width: 420 }}
           placeholder={tr("用于检测或打开登录的商品链接")}
           value={checkUrl}
           onChange={(e) => setCheckUrl(e.target.value)}

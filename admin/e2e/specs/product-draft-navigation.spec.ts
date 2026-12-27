@@ -1,7 +1,9 @@
 import { test, expect } from '../fixtures/admin.fixture';
 import { ProductDraftDetailPage } from '../pages/product-draft-detail.page';
+import { E2E_AI_TEXT_BATCH_ID } from '../mocks/ai-product-batches';
 import { E2E_PRODUCT_ID } from '../mocks/product.fixture';
-import { expectActiveTab, expectSectionVisible } from '../utils/assertions';
+import { ok } from '../mocks/envelope';
+import { expectActiveTab, expectNoRootOverflow, expectSectionVisible } from '../utils/assertions';
 
 const tabs = [
   ['basic', '基础信息'],
@@ -106,4 +108,84 @@ test.describe('@product-draft 商品详情导航', () => {
     await expectActiveTab(page, '刊登批次');
     await expect(page).toHaveURL(/tab=batches/);
   });
+});
+
+
+test('@smoke @product-draft AI warning filter clears selections hidden by the filter', async ({ admin, page }) => {
+  await admin.goto(`/product/ai-text-batches/${E2E_AI_TEXT_BATCH_ID}`);
+  const row = page.getByRole('row').filter({ hasText: 'E2E AI 优化标题' });
+  await row.getByRole('checkbox').check();
+  const apply = page.getByRole('button', { name: '批量应用已选结果' });
+  await expect(apply).toBeEnabled();
+  await page.getByRole('checkbox', { name: '仅看质量提醒' }).check();
+  await expect(row).toHaveCount(0);
+  await expect(apply).toBeDisabled();
+  await page.getByRole('checkbox', { name: '仅看质量提醒' }).uncheck();
+  await expect(row.getByRole('checkbox')).not.toBeChecked();
+  await admin.writeGuard.expectRequestCount('unexpected', 0);
+});
+
+test('@smoke @product-draft dashboard scope and SKU filter survive a direct visit', async ({ admin, page }) => {
+  const requested = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return request.method() === 'GET' && url.pathname === '/api/v1/products' && url.searchParams.get('operationStep') === 'sku_review'
+      && url.searchParams.get('source') === '1688' && url.searchParams.get('updatedFrom') === '2026-01-01T00:00:00Z';
+  });
+  await admin.goto('/product/drafts?source=dashboard&operationStep=sku_review&productSource=1688&updatedFrom=2026-01-01T00:00:00Z');
+  await requested;
+  await expect(page.getByText('待核对规格', { exact: true }).first()).toBeVisible();
+  await admin.writeGuard.expectRequestCount('unexpected', 0);
+});
+
+
+test('@smoke @product-draft preserves the AI generation plan across preflight and explicit creation', async ({ admin, page }) => {
+  admin.writeGuard.allow({
+    operation: 'check-text-plan', method: 'POST', path: /^\/api\/v1\/products\/ai-text\/batches\/check$/,
+    response: ok({
+      summary: { productCount: 1, itemCount: 1, readyCount: 1, warningCount: 0, blockedCount: 0 },
+      items: [{ productId: E2E_PRODUCT_ID, productTitle: 'E2E', operationType: 'title', operationLabel: '标题', status: 'ready', statusLabel: '可生成', issues: [] }],
+    }),
+  });
+  admin.writeGuard.allow({
+    operation: 'create-text-plan', method: 'POST', path: /^\/api\/v1\/products\/ai-text\/batches$/,
+    response: ok({ id: E2E_AI_TEXT_BATCH_ID }),
+  });
+  await admin.goto(`/product/ai-text-batch?productIds=${E2E_PRODUCT_ID},${E2E_PRODUCT_ID}`);
+  const next = page.getByRole('button', { name: '下一步', exact: true });
+  await next.click();
+  await next.click();
+  await page.getByRole('button', { name: '英语 · 简洁' }).click();
+  await page.getByLabel('关键词（逗号分隔）').fill('travel，compact, travel');
+  await next.click();
+  await admin.writeGuard.expectRequestCount('check-text-plan', 1);
+  const checked = admin.writeGuard.calls('check-text-plan')[0].postDataJSON;
+  expect(checked).toMatchObject({
+    productIds: [E2E_PRODUCT_ID], operationTypes: ['title'],
+    options: { language: 'en', tone: 'concise', maxLength: 80, keywords: ['travel', 'compact'] },
+  });
+  await admin.writeGuard.expectRequestCount('create-text-plan', 0);
+  await expectNoRootOverflow(page);
+  await page.getByRole('button', { name: '开始生成' }).click();
+  await admin.writeGuard.expectRequestCount('create-text-plan', 1);
+  expect(admin.writeGuard.calls('create-text-plan')[0].postDataJSON).toEqual(checked);
+  await expect(page).toHaveURL(new RegExp(`/product/ai-text-batches/${E2E_AI_TEXT_BATCH_ID}`));
+  await admin.writeGuard.expectNoUnexpectedWrites();
+});
+
+test('@smoke @product-draft rejects incomplete AI preflight and lets the operator edit the plan', async ({ admin, page }) => {
+  admin.writeGuard.allow({
+    operation: 'check-incomplete-plan', method: 'POST', path: /^\/api\/v1\/products\/ai-text\/batches\/check$/,
+    response: ok({ summary: { productCount: 1, itemCount: 1, readyCount: 1, warningCount: 0, blockedCount: 0 }, items: [] }),
+  });
+  await admin.goto(`/product/ai-text-batch?productIds=${E2E_PRODUCT_ID}`);
+  const next = page.getByRole('button', { name: '下一步', exact: true });
+  await next.click();
+  await next.click();
+  await page.getByLabel('禁用词（逗号分隔）').fill('E2E forbidden');
+  await next.click();
+  await expect(page.getByText('未取得完整检查结果，请重新检查。')).toBeVisible();
+  await expect(page.getByRole('button', { name: '开始生成' })).toBeDisabled();
+  await page.getByRole('button', { name: '上一步' }).click();
+  await expect(page.getByLabel('禁用词（逗号分隔）')).toHaveValue('E2E forbidden');
+  await admin.writeGuard.expectNoUnexpectedWrites();
 });

@@ -23,6 +23,7 @@ func TestProductOperationDashboardScopesAITasksAndImageTasksToTenant(t *testing.
 	require.NoError(t, err)
 	require.NoError(t, db.AutoMigrate(
 		&product.Product{},
+		&product.ProductSKU{}, &product.ProductImage{},
 		&aitask.AITask{},
 		&imagetask.ImageTask{},
 		&aioperationbatch.AIOperationBatch{},
@@ -116,4 +117,14 @@ func TestProductOperationDashboardScopesRecentAIDataToAllowedShops(t *testing.T)
 	out := svc.buildRecent(context.Background(), Query{Scope: Scope{AllowedShopIDs: []uuid.UUID{shopA}, TenantID: &tenantID}}, nil)
 	require.Len(t, out.AiTasks, 1)
 	require.Len(t, out.ImageTasks, 1)
+}
+
+func TestDashboardDoesNotTreatUnavailableQualityAsZeroIssues(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&product.Product{}))
+	tenantID := int64(41)
+	out, err := (&Service{DB: db}).GetProductOperationDashboard(t.Context(), Query{}, Scope{IsAdmin: true, TenantID: &tenantID})
+	require.ErrorIs(t, err, errDraftQualityUnavailable)
+	require.Nil(t, out)
 }

@@ -181,7 +181,6 @@ export default function WarehousesPage() {
               placeholder={tr("搜索仓库编码或名称")}
               value={keyword}
               onChange={(event) => setKeyword(event.target.value)}
-              className="tm-procurement-search"
             />
           }
           search={false}

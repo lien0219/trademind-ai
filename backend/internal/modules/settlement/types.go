@@ -145,11 +145,12 @@ type shopFact struct {
 }
 
 type groupFact struct {
-	ID       uuid.UUID `gorm:"column:reconciliation_id"`
-	ShopID   uuid.UUID `gorm:"column:shop_id"`
-	ShopName string    `gorm:"column:shop_name"`
-	Platform string    `gorm:"column:platform"`
-	OrderNo  string    `gorm:"column:order_no"`
+	ShopPlatform string    `gorm:"column:shop_platform"`
+	ID           uuid.UUID `gorm:"column:reconciliation_id"`
+	ShopID       uuid.UUID `gorm:"column:shop_id"`
+	ShopName     string    `gorm:"column:shop_name"`
+	Platform     string    `gorm:"column:platform"`
+	OrderNo      string    `gorm:"column:order_no"`
 }
 
 type orderFact struct {

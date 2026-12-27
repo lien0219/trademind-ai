@@ -120,3 +120,9 @@ pnpm collect:test
 ## 生产能力边界
 
 进入生产维护阶段不等于自动启用真实平台能力。真实凭据、真实网络、平台写入、Worker、自动业务重试和灰度仍由现有 fail-closed 配置与外部审批控制。
+
+## 可选 MCP 接入
+
+在 `backend` 下运行 `go build -o mcp-stdio ./cmd/mcpstdio` 构建本地桥接器；它从客户端环境读取 `TRADEMIND_MCP_URL` 和 `TRADEMIND_MCP_TOKEN`，不读取后端 `.env`。远程接入无需构建桥接器。开发代理转发 `/api` 和 OAuth 发现路径；企业服务默认关闭。`MCP_ALLOW_TASK_DISPATCH=false` 时不会注册采集和 AI 任务工具。见 [接入指南](mcp.md)。
+
+MCP 管理页在「企业工作台 → MCP 服务」，诊断为本地 SDK 握手，不验证公网。`MCP_EMERGENCY_STOP` 默认为 false。运行环境需要先完成增量迁移；开发机不要在已有授权上直接测试轮换或写操作。

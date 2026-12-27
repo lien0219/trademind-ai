@@ -32,6 +32,12 @@ export type PricingCalculateResult = {
 };
 
 export type PricingPreviewLine = {
+  costBasis: 'sku_cost' | 'manual' | 'current_price' | 'missing';
+  basePrice: number;
+  shippingCost: number;
+  currency: string;
+  placeholder?: boolean;
+  belowProtection?: boolean;
   productSkuId: string;
   productId: string;
   skuCode: string;
@@ -47,6 +53,7 @@ export type PricingPreviewLine = {
 };
 
 export type PricingApplySummary = {
+  previewRevision?: string;
   productCount: number;
   skuCount: number;
   updated?: number;
@@ -72,6 +79,7 @@ export async function applyProductPricing(
     rule?: PricingRule;
     skuIds?: string[];
     confirm: boolean;
+    previewRevision?: string;
   },
 ) {
   return postJSON<PricingApplySummary>(`/api/v1/products/${productId}/pricing/apply`, body);
@@ -84,6 +92,7 @@ export async function batchApplyProductPricing(body: {
   rule?: PricingRule;
   confirm: boolean;
   confirmAll?: boolean;
+  previewRevision?: string;
 }) {
   return postJSON<PricingApplySummary>('/api/v1/products/pricing/batch-apply', body);
 }

@@ -54,7 +54,12 @@ export type CollectTaskEventRow = {
   createdAt: string;
 };
 
-export async function fetchCollectTasks(params: {
+export type CollectQualityFilter = {
+  quality?: CollectResultQuality['status'];
+  missingField?: string;
+};
+
+export async function fetchCollectTasks(params: CollectQualityFilter & {
   page?: number;
   pageSize?: number;
   status?: string;
@@ -69,6 +74,8 @@ export async function fetchCollectTasks(params: {
     source: params.source,
     keyword: params.keyword,
     batchId: params.batchId,
+    quality: params.quality,
+    missingField: params.missingField,
   });
 }
 

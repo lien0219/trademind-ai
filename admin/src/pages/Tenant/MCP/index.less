@@ -1,0 +1,104 @@
+.tm-mcp {
+  .ant-tabs,
+  .ant-table-wrapper,
+  .ant-tabs-tabpane {
+    min-width: 0;
+    max-width: 100%;
+  }
+  .ant-table-cell,
+  .ant-typography {
+    overflow-wrap: anywhere;
+  }
+  &__summary {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: var(--ant-margin);
+    > * {
+      min-width: 0;
+    }
+  }
+  &__summary {
+    justify-content: space-between;
+    margin-bottom: var(--ant-margin-sm);
+  }
+}
+.tm-mcp__stack {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ant-margin);
+  min-width: 0;
+}
+.tm-mcp__filters,
+.tm-mcp__fields,
+.tm-mcp__metrics,
+.tm-mcp__columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 228px), 1fr));
+  align-items: end;
+  gap: 0 var(--ant-margin);
+  > * {
+    min-width: 0;
+  }
+  .ant-input-number,
+  .ant-picker {
+    width: 100%;
+  }
+}
+.tm-mcp__fields {
+  align-items: start;
+}
+.tm-mcp__metrics,
+.tm-mcp__columns {
+  gap: var(--ant-margin);
+  align-items: stretch;
+  > div {
+    padding: var(--ant-padding);
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: var(--ant-border-radius-lg);
+  }
+}
+.tm-mcp__metrics {
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+  strong {
+    display: block;
+    font-size: 22px;
+    margin-top: var(--ant-margin-xs);
+    overflow-wrap: anywhere;
+  }
+  @media (max-width: 850px) {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}
+.tm-mcp__columns {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 290px), 1fr));
+}
+.tm-mcp__block > .ant-typography {
+  display: block;
+  margin-bottom: var(--ant-margin);
+}
+.tm-mcp__bar {
+  display: grid;
+  grid-template-columns: auto 1fr auto;
+  gap: var(--ant-margin-sm);
+  align-items: center;
+  margin-top: var(--ant-margin-xs);
+}
+.tm-mcp__text {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  code {
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+  }
+}
+.tm-mcp__save {
+  display: block;
+  margin: var(--ant-margin) 0 0 auto;
+}
+.tm-mcp__payload {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  max-height: 42vh;
+  overflow: auto;
+}

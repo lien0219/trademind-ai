@@ -1,3 +1,5 @@
+import { usePermission } from '@/hooks/usePermission';
+import { PERMISSIONS } from '@/utils/permission';
 import { useLanguage } from '@/i18n/useLanguage';
 import { tr, trFormat } from '@/i18n';
 import {
@@ -18,7 +20,7 @@ import {
   WarningOutlined,
 } from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components';
-import { MetricCard, OperationToolbar, TmPageContainer, type MetricCardIntent } from '@/components/ui';
+import { ErrorAlert, MetricCard, OperationToolbar, TmPageContainer, type MetricCardIntent } from '@/components/ui';
 import { useListEmptyLocale } from '@/hooks/useListEmptyLocale';
 import { formatDateTime } from '@/utils/formatTime';
 import { history } from '@umijs/max';
@@ -35,6 +37,7 @@ import {
   Typography,
 } from 'antd';
 import dayjs, { type Dayjs } from 'dayjs';
+import { createTenantReadGuard } from '@/utils/tenantAsync';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PAGE_COPY } from '@/constants/copywriting';
@@ -63,9 +66,13 @@ import {
   type DashboardTodo,
   type ProductOperationDashboard,
 } from '@/services/dashboard';
-import { queryShops, type ShopListRow } from '@/services/shops';
 import { useUrlQueryState } from '@/hooks/useUrlState';
-import { appendSourceToUrl, resolveProductSourceFromQuery } from '@/utils/urlState';
+import { appendSourceToUrl, isNavSourceValue, resolveProductSourceFromQuery } from '@/utils/urlState';
+
+import { readShops, useDashboardRead } from './useDashboardRead';
+import PeriodReport from './PeriodReport';
+import OperationsQueue from './OperationsQueue';
+import './index.less';
 
 const { RangePicker } = DatePicker;
 
@@ -259,30 +266,6 @@ function buildDashboardFiltersFromUrl(
     shopId: urlState.shopId,
     source: resolveProductSourceFromQuery(urlState.productSource, urlState.source),
   };
-}
-
-function dashboardFiltersToUrlPatch(filters: FilterState) {
-  const [start, end] = filters.range ?? [];
-  return {
-    start: start ? start.startOf('day').toISOString() : undefined,
-    end: end ? end.endOf('day').toISOString() : undefined,
-    platform: filters.platform,
-    shopId: filters.shopId,
-    productSource: filters.source,
-  };
-}
-
-function sameDashboardUrlPatch(
-  a: ReturnType<typeof dashboardFiltersToUrlPatch>,
-  urlState: Record<(typeof DASHBOARD_QUERY_KEYS)[number], string | undefined>,
-) {
-  return (
-    (a.start || undefined) === (urlState.start || undefined) &&
-    (a.end || undefined) === (urlState.end || undefined) &&
-    (a.platform || undefined) === (urlState.platform || undefined) &&
-    (a.shopId || undefined) === (urlState.shopId || undefined) &&
-    (a.productSource || undefined) === (urlState.productSource || undefined)
-  );
 }
 
 function parseRange(start?: string, end?: string): [Dayjs, Dayjs] | undefined {
@@ -498,11 +481,11 @@ function buildKpiCards(summary: DashboardSummary): {
 }[] {
   return [
     {
-      title: tr("今日采集任务"),
+      title: tr('采集失败'),
       value: summary.collectFailedCount ?? 0,
-      link: '/collect/tasks',
-      intent: 'data',
-      emptyHint: tr('暂无采集任务'),
+      link: '/collect/tasks?status=failed',
+      intent: 'warning',
+      emptyHint: tr('暂无采集失败'),
     },
     {
       title: tr("商品草稿"),
@@ -518,11 +501,11 @@ function buildKpiCards(summary: DashboardSummary): {
       emptyHint: tr('暂无待复核项'),
     },
     {
-      title: tr("发布检查问题"),
+      title: tr("基础资料异常"),
       value: summary.readinessBlocked ?? summary.readinessBlockedProducts ?? 0,
       link: '/product/drafts?readiness=blocked',
       intent: 'warning',
-      emptyHint: tr('发布检查均通过'),
+      emptyHint: tr('暂无基础资料缺失'),
     },
     {
       title: tr("刊登任务异常"),
@@ -761,41 +744,46 @@ function DashboardSkeleton() {
 }
 
 export default function ProductOperationsDashboardPage() {
+  useLanguage();
+  const { can, user } = usePermission();
+  const [autoRefresh, setAutoRefresh] = useState(true);
+  const session = `${user?.tenantId}:${user?.id}`;
+  const { state, setState } = useUrlQueryState<{ view?: string }>(['view']);
+  const canUseBoard = can(PERMISSIONS.PRODUCT_VIEW) && user?.tenantId !== 0;
+  const canReport = canUseBoard && can(PERMISSIONS.ORDER_PROFIT_VIEW);
+  const report = canReport && (state.view === 'day' || state.view === 'week') ? state.view : undefined;
+  const view = report ?? (canUseBoard && state.view === 'todos' ? 'todos' : 'products');
+  const tabs = canUseBoard && <nav className="tm-operations-views" aria-label={tr('运营总览')}>
+    {[
+      ['products', tr('商品运营')],
+      ...(canReport ? [['day', tr('经营日报')], ['week', tr('经营周报')]] : []),
+      ['todos', tr('运营待办')],
+    ].map(([key, label]) => <Button key={key} type={view === key ? 'primary' : 'default'} aria-pressed={view === key}
+      onClick={() => setState({ view: key === 'products' ? undefined : key })}>{label}</Button>)}
+  </nav>;
+  if (view === 'products') return <ProductBoard key={session} tabs={tabs} autoRefresh={autoRefresh}
+    onToggleRefresh={() => setAutoRefresh((value) => !value)} />;
+  return <TmPageContainer title={PAGE_COPY.dashboard.title} contentMaxWidth={layoutTokens.dashboardMaxWidth}>
+    {tabs}
+    {report ? <PeriodReport key={`${session}:${report}`} period={report} /> : <OperationsQueue key={session} />}
+  </TmPageContainer>;
+}
+
+function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
+  tabs: ReactNode; autoRefresh: boolean; onToggleRefresh: () => void;
+}) {
   const language = useLanguage();
   const dashboardEmptyLocale = useListEmptyLocale('dashboard');
   const { state: urlState, setState: setUrlState, clearState: clearUrlState } =
     useUrlQueryState<Record<(typeof DASHBOARD_QUERY_KEYS)[number], string | undefined>>(
       DASHBOARD_QUERY_KEYS,
     );
-  const [filters, setFilters] = useState<FilterState>(() => buildDashboardFiltersFromUrl(urlState));
-  const [shops, setShops] = useState<ShopListRow[]>([]);
-  const [autoRefresh, setAutoRefresh] = useState(true);
+  const { can } = usePermission();
+  const filters = useMemo(() => buildDashboardFiltersFromUrl(urlState), [urlState]);
+  const shops = useDashboardRead(readShops, can(PERMISSIONS.STORE_VIEW));
   const [board, setBoard] = useState<ProductOperationDashboard | null>(null);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
-
-  useEffect(() => {
-    void queryShops({ page: 1, pageSize: 200 })
-      .then((res) => setShops(res?.list ?? []))
-      .catch(() => setShops([]));
-  }, []);
-
-  useEffect(() => {
-    setFilters(buildDashboardFiltersFromUrl(urlState));
-  }, [
-    urlState.end,
-    urlState.platform,
-    urlState.productSource,
-    urlState.shopId,
-    urlState.source,
-    urlState.start,
-  ]);
-
-  useEffect(() => {
-    const next = dashboardFiltersToUrlPatch(filters);
-    if (sameDashboardUrlPatch(next, urlState)) return;
-    setUrlState(next, { replace: true });
-  }, [filters, setUrlState, urlState]);
 
   const queryParams = useMemo(() => {
     const [start, end] = filters.range ?? [];
@@ -808,31 +796,47 @@ export default function ProductOperationsDashboardPage() {
     };
   }, [filters]);
 
+  const boardGuard = useMemo(createTenantReadGuard, []);
   const loadBoard = useCallback(async () => {
+    const current = boardGuard.begin();
     setLoading(true);
     setError(null);
     try {
       const res = await queryProductOperationDashboard(queryParams);
-      setBoard(res ?? null);
+      if (!current()) return;
+      if (!res?.summary) throw new Error(tr('看板数据加载失败，请稍后重试'));
+      setBoard(res);
     } catch (e) {
+      if (!current()) return;
       setBoard(null);
       setError(e instanceof Error ? e : new Error(String(e ?? 'load_failed')));
     } finally {
-      setLoading(false);
+      if (current()) setLoading(false);
     }
-  }, [queryParams]);
+  }, [queryParams, boardGuard]);
 
   useEffect(() => {
+    setBoard(null);
     void loadBoard();
-  }, [loadBoard]);
+    return () => boardGuard.invalidate();
+  }, [loadBoard, boardGuard]);
 
+  const scopeDraftLink = useCallback(<T extends { link: string },>(item: T): T => {
+    const [path, search] = item.link.split('?');
+    if (path !== '/product/drafts') return item;
+    const params = new URLSearchParams(search);
+    if (queryParams.source) params.set('productSource', queryParams.source);
+    if (queryParams.start) params.set('updatedFrom', queryParams.start);
+    if (queryParams.end) params.set('updatedTo', queryParams.end);
+    return { ...item, link: params.size ? `${path}?${params}` : path };
+  }, [queryParams]);
   const summary = board?.summary ?? EMPTY_SUMMARY;
-  const todos = useMemo(() => mergeTodos(board?.todos), [board?.todos, language]);
-  const funnelSteps = useMemo(() => mergeFunnel(board?.funnel), [board?.funnel, language]);
+  const todos = useMemo(() => mergeTodos(board?.todos).map(scopeDraftLink), [board?.todos, language, scopeDraftLink]);
+  const funnelSteps = useMemo(() => mergeFunnel(board?.funnel).map(scopeDraftLink), [board?.funnel, language, scopeDraftLink]);
   const exceptions = useMemo(() => mergeExceptions(board?.exceptions), [board?.exceptions, language]);
   const quickLinks = DEFAULT_QUICK_LINKS;
   const recentFlat = useMemo(() => mergeRecentItems(board?.recent), [board?.recent, language]);
-  const kpiCards = useMemo(() => buildKpiCards(summary), [summary, language]);
+  const kpiCards = useMemo(() => buildKpiCards(summary).map(scopeDraftLink), [summary, language, scopeDraftLink]);
 
   const doRefresh = useCallback(() => {
     void loadBoard();
@@ -865,7 +869,7 @@ export default function ProductOperationsDashboardPage() {
             type={autoRefresh ? 'primary' : 'default'}
             ghost={autoRefresh}
             size="small"
-            onClick={() => setAutoRefresh((v) => !v)}
+            onClick={onToggleRefresh}
           >
             {autoRefresh ? tr('自动刷新中') : tr('已暂停自动刷新')}
           </Button>
@@ -875,52 +879,49 @@ export default function ProductOperationsDashboardPage() {
         </OperationToolbar>
       }
     >
+      {tabs}
       {/* 筛选 */}
       <ProCard variant="outlined" style={{ marginBottom: 16 }} bodyStyle={{ padding: '12px 16px' }}>
-        <Space wrap size={[12, 12]}>
+        <Space wrap className="tm-filter-fields">
           <RangePicker
             value={filters.range}
-            onChange={(v) => setFilters((f) => ({ ...f, range: v as [Dayjs, Dayjs] | undefined }))}
+            onChange={(v) => setUrlState({
+              start: v?.[0]?.startOf('day').toISOString(), end: v?.[1]?.endOf('day').toISOString(),
+            }, { replace: true })}
             allowClear
             placeholder={[tr('开始日期'), tr('结束日期')]}
           />
           <Select
             allowClear
             placeholder={tr("平台")}
-            style={{ width: 140 }}
             options={PLATFORM_OPTIONS}
             value={filters.platform}
-            onChange={(v) => setFilters((f) => ({ ...f, platform: v }))}
+            onChange={(platform) => setUrlState({ platform }, { replace: true })}
           />
-          <Select
+          {(can(PERMISSIONS.STORE_VIEW) || filters.shopId) && <Select
             allowClear
             placeholder={tr("店铺")}
-            style={{ width: 180 }}
             showSearch
             optionFilterProp="label"
-            options={shops.map((s) => ({
+            loading={shops.loading}
+            options={shops.data?.list?.map((s) => ({
               label: s.shopName || s.id,
               value: s.id,
             }))}
             value={filters.shopId}
-            onChange={(v) => setFilters((f) => ({ ...f, shopId: v }))}
-          />
+            onChange={(shopId) => setUrlState({ shopId }, { replace: true })}
+          />}
           <Select
             allowClear
             placeholder={tr("商品来源")}
-            style={{ width: 140 }}
             options={SOURCE_OPTIONS}
             value={filters.source}
-            onChange={(v) => setFilters((f) => ({ ...f, source: v }))}
+            onChange={(productSource) => setUrlState({
+              productSource, source: isNavSourceValue(urlState.source) ? urlState.source : undefined,
+            }, { replace: true })}
           />
           <Button
             onClick={() => {
-              setFilters({
-                range: undefined,
-                platform: undefined,
-                shopId: undefined,
-                source: undefined,
-              });
               clearUrlState(DASHBOARD_QUERY_KEYS, { replace: true });
             }}
           >
@@ -929,6 +930,7 @@ export default function ProductOperationsDashboardPage() {
         </Space>
       </ProCard>
 
+      {shops.failed && <ErrorAlert title={tr('店铺列表加载失败')} actionHint={<Button onClick={shops.retry}>{tr('重试')}</Button>} />}
       {error ? (
         <Result
           status="error"
@@ -940,7 +942,7 @@ export default function ProductOperationsDashboardPage() {
             </Button>
           }
         />
-      ) : loading && !board ? (
+      ) : !board ? (
         <DashboardSkeleton />
       ) : (
         <>
@@ -949,13 +951,13 @@ export default function ProductOperationsDashboardPage() {
             <Row align="middle" gutter={[16, 16]} wrap style={{ marginBottom: 20 }}>
               <Col flex="auto">
                 <Typography.Title level={4} style={{ margin: 0 }}>
-                  {tr('今日商品运营概览')}
+                  {tr('商品运营概览')}
                 </Typography.Title>
               </Col>
               <Col>
                 <OperationToolbar>
                   {welcomeActions.map((a) => (
-                    <Button key={a.link} icon={a.icon} onClick={() => history.push(appendSourceToUrl(a.link))}>
+                    <Button key={a.link} icon={a.icon} onClick={() => history.push(appendSourceToUrl(scopeDraftLink(a).link))}>
                       {a.label}
                     </Button>
                   ))}
@@ -977,8 +979,8 @@ export default function ProductOperationsDashboardPage() {
             </Row>
           </ProCard>
 
-          {/* 2. 今日待办 */}
-          <ProCard title={tr("今日待办")} variant="outlined" style={{ marginBottom: 16 }}>
+          {/* 2. 待办事项 */}
+          <ProCard title={tr("待办事项")} variant="outlined" style={{ marginBottom: 16 }}>
             <Row gutter={[16, 16]}>
               {todos.map((item) => (
                 <Col xs={24} sm={12} md={8} lg={6} xl={6} key={item.key || item.id}>

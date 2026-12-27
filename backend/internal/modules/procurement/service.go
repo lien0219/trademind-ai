@@ -238,28 +238,7 @@ func enrichPurchaseOrderItems(ctx context.Context, db *gorm.DB, tenantID int64, 
 }
 
 func (s *Service) List(ctx context.Context, tenantID int64, page, pageSize int) (*ListResult, error) {
-	if err := s.ready(); err != nil {
-		return nil, err
-	}
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 20
-	}
-	if pageSize > 100 {
-		pageSize = 100
-	}
-	query := s.DB.WithContext(ctx).Model(&PurchaseOrder{}).Where("tenant_id = ?", tenantID)
-	var total int64
-	if err := query.Count(&total).Error; err != nil {
-		return nil, fmt.Errorf("count purchase orders: %w", err)
-	}
-	var rows []PurchaseOrder
-	if err := query.Order("created_at DESC, id DESC").Offset((page - 1) * pageSize).Limit(pageSize).Find(&rows).Error; err != nil {
-		return nil, fmt.Errorf("list purchase orders: %w", err)
-	}
-	return &ListResult{List: rows, Page: page, PageSize: pageSize, Total: total, TotalPages: int((total + int64(pageSize) - 1) / int64(pageSize))}, nil
+	return s.ListPurchaseOrders(ctx, tenantID, PurchaseOrderQuery{Page: page, PageSize: pageSize})
 }
 
 func (s *Service) Submit(ctx context.Context, tenantID int64, id uuid.UUID, expectedRevision int) (*PurchaseOrder, error) {

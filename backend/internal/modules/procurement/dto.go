@@ -58,6 +58,7 @@ type ReceiptResult struct {
 }
 
 type ListResult struct {
+	FollowUp   FollowUpSummary `json:"followUp"`
 	List       []PurchaseOrder `json:"list"`
 	Page       int             `json:"page"`
 	PageSize   int             `json:"pageSize"`

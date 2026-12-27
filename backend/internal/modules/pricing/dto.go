@@ -30,10 +30,11 @@ type CalculateResponse struct {
 
 // ProductApplyBody binds POST /api/v1/products/:id/pricing/apply.
 type ProductApplyBody struct {
-	Platform string      `json:"platform"`
-	Rule     Rule        `json:"rule"`
-	SKUIDs   []uuid.UUID `json:"skuIds"`
-	Confirm  bool        `json:"confirm"`
+	PreviewRevision string      `json:"previewRevision,omitempty"`
+	Platform        string      `json:"platform"`
+	Rule            Rule        `json:"rule"`
+	SKUIDs          []uuid.UUID `json:"skuIds"`
+	Confirm         bool        `json:"confirm"`
 }
 
 // BatchApplyFilters narrows products for batch pricing.
@@ -45,16 +46,23 @@ type BatchApplyFilters struct {
 
 // BatchApplyBody binds POST /api/v1/products/pricing/batch-apply.
 type BatchApplyBody struct {
-	ProductIDs []uuid.UUID       `json:"productIds"`
-	Filters    BatchApplyFilters `json:"filters"`
-	Platform   string            `json:"platform"`
-	Rule       Rule              `json:"rule"`
-	Confirm    bool              `json:"confirm"`
-	ConfirmAll bool              `json:"confirmAll"`
+	PreviewRevision string            `json:"previewRevision,omitempty"`
+	ProductIDs      []uuid.UUID       `json:"productIds"`
+	Filters         BatchApplyFilters `json:"filters"`
+	Platform        string            `json:"platform"`
+	Rule            Rule              `json:"rule"`
+	Confirm         bool              `json:"confirm"`
+	ConfirmAll      bool              `json:"confirmAll"`
 }
 
 // PreviewLine is one SKU row in apply preview.
 type PreviewLine struct {
+	CostBasis           string   `json:"costBasis"`
+	BasePrice           float64  `json:"basePrice"`
+	ShippingCost        float64  `json:"shippingCost"`
+	Currency            string   `json:"currency"`
+	Placeholder         bool     `json:"placeholder,omitempty"`
+	BelowProtection     bool     `json:"belowProtection,omitempty"`
 	ProductSKUID        string   `json:"productSkuId"`
 	ProductID           string   `json:"productId"`
 	SKUCode             string   `json:"skuCode"`
@@ -71,9 +79,10 @@ type PreviewLine struct {
 
 // ApplySummary is returned after apply operations.
 type ApplySummary struct {
-	ProductCount int           `json:"productCount"`
-	SKUCount     int           `json:"skuCount"`
-	Updated      int           `json:"updated"`
-	Skipped      int           `json:"skipped"`
-	Preview      []PreviewLine `json:"preview,omitempty"`
+	PreviewRevision string        `json:"previewRevision,omitempty"`
+	ProductCount    int           `json:"productCount"`
+	SKUCount        int           `json:"skuCount"`
+	Updated         int           `json:"updated"`
+	Skipped         int           `json:"skipped"`
+	Preview         []PreviewLine `json:"preview,omitempty"`
 }

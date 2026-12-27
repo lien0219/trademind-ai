@@ -522,7 +522,7 @@ export default function OrderSkuMatchTab({ orderId, onRefreshOrder, readOnly = f
             }}
             optionFilterProp="label"
           />
-          <Space wrap>
+          <Space wrap className="tm-action-space">
             <Button type={deduct ? 'primary' : 'default'} size="small" onClick={() => setDeduct((v) => !v)}>
               {deduct ? tr('将扣减本地库存') : tr('绑定后扣减库存（切换）')}
             </Button>

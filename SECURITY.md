@@ -69,3 +69,9 @@ P10 stores Provider credential values only in backend AES-256-GCM envelopes whos
 OAuth state is random, expiring, single-use, and tenant/user/platform/shop/redirect bound. Redirects use an exact configured allowlist. The P10 Douyin adapter accepts only the trusted official HTTPS host, applies connection/request/header timeouts and a response-size limit, maps errors to safe internal codes, and exposes no inventory write capability.
 
 Current P10 runtime remains `L0`: real platform network, real credentials, real inventory read/write, inventory mutation, Worker, automatic business retry, Gray, and Production Ready are all disabled. Five kill switches take precedence over feature flags, and the write kill switch is permanently active in this release.
+
+## TradeMind MCP
+
+Remote AI clients are a distinct trust boundary. Use HTTPS and grant only the minimum tools in one enterprise. Never pass browser JWTs, platform credentials or secrets in prompts. MCP credentials and one-time codes are stored as digests. Revoke a lost grant immediately; check review status and audit events before resubmitting any uncertain job. Do not log Authorization, OAuth codes, callbacks or tool payloads. See [MCP](docs/mcp.md).
+
+For MCP 1.1, keep authorization codes and rotating refresh tokens in the client's protected storage. Use `MCP_EMERGENCY_STOP=true` on every backend replica to suspend calls and issuance after restart. Revoke grants separately. The UI log window is not data erasure. See [response and migration notes](docs/mcp.md).

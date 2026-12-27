@@ -156,7 +156,6 @@ export default function PlatformAfterSaleReconciliationPage() {
                 allowClear
                 placeholder={tr("全部平台")}
                 value={platform}
-                style={{ width: 150 }}
                 options={[{ value: 'douyin_shop', label: tr("抖店") }]}
                 onChange={setPlatform}
               />
@@ -165,7 +164,6 @@ export default function PlatformAfterSaleReconciliationPage() {
                 allowClear
                 placeholder={tr("全部对账状态")}
                 value={reconciliationStatus}
-                style={{ width: 150 }}
                 options={Object.entries(RECONCILIATION_STATUS).map(([value, meta]) => ({ value, label: meta.text }))}
                 onChange={setReconciliationStatus}
               />
@@ -174,7 +172,6 @@ export default function PlatformAfterSaleReconciliationPage() {
                 allowClear
                 placeholder={tr("搜索订单号")}
                 value={orderNo}
-                style={{ width: 190 }}
                 onChange={(event) => setOrderNo(event.target.value)}
               />
             </Space>

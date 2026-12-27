@@ -454,6 +454,21 @@ export default [
         component: './Finance/CurrencyReport',
       },
       {
+        path: '/finance/cash-flow',
+        name: '经营现金流',
+        component: './Finance/CashFlow',
+      },
+      {
+        path: '/finance/receivables',
+        name: '销售应收',
+        component: './Finance/Receivables',
+      },
+      {
+        path: '/finance/payables',
+        name: '采购应付',
+        component: './Procurement/Payables',
+      },
+      {
         path: '/finance/settlement-reconciliation',
         name: '平台结算对账',
         component: './Finance/SettlementReconciliation',
@@ -656,6 +671,12 @@ export default [
         name: '个人偏好',
         icon: 'UserOutlined',
         component: './Tenant/PersonalPreferences',
+      },
+      {
+        path: '/tenant/mcp',
+        name: 'MCP 服务',
+        icon: 'ApiOutlined',
+        component: './Tenant/MCP',
       },
       {
         path: '/tenant/members',

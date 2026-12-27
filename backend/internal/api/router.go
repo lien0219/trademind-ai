@@ -24,6 +24,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/aitask"
 	"github.com/trademind-ai/trademind/backend/internal/modules/alerting"
 	"github.com/trademind-ai/trademind/backend/internal/modules/auth"
+	"github.com/trademind-ai/trademind/backend/internal/modules/cashflow"
 	"github.com/trademind-ai/trademind/backend/internal/modules/collect"
 	"github.com/trademind-ai/trademind/backend/internal/modules/collectbrowserprofile"
 	"github.com/trademind-ai/trademind/backend/internal/modules/collectrule"
@@ -42,6 +43,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventorysync"
 	"github.com/trademind-ai/trademind/backend/internal/modules/logistics"
+	"github.com/trademind-ai/trademind/backend/internal/modules/mcp"
 	"github.com/trademind-ai/trademind/backend/internal/modules/observabilitymod"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationdashboard"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
@@ -562,6 +564,16 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 	freightFeeSvc := &freightfee.Service{DB: dep.DB}
 	freightFeeH := &freightfee.Handler{Svc: freightFeeSvc, OpLog: opLogSvc}
 	profitabilitySvc := &profitability.Service{DB: dep.DB, PlatformFees: settlementProfitabilityAdapter{svc: settlementSvc}, AdvertisingFees: advertisingFeeProfitabilityAdapter{svc: advertisingFeeSvc}, WarehouseFees: warehouseFeeProfitabilityAdapter{svc: warehouseFeeSvc}, FreightFees: freightFeeProfitabilityAdapter{svc: freightFeeSvc}}
+	profitabilitySvc.AnalysisReader = func(tx *gorm.DB) *profitability.Service {
+		platform, ads, storage, carrier := *settlementSvc, *advertisingFeeSvc, *warehouseFeeSvc, *freightFeeSvc
+		platform.DB, ads.DB, storage.DB, carrier.DB = tx, tx, tx, tx
+		return &profitability.Service{
+			DB: tx, PlatformFees: settlementProfitabilityAdapter{svc: &platform},
+			AdvertisingFees: advertisingFeeProfitabilityAdapter{svc: &ads},
+			WarehouseFees:   warehouseFeeProfitabilityAdapter{svc: &storage},
+			FreightFees:     freightFeeProfitabilityAdapter{svc: &carrier},
+		}
+	}
 	profitabilityH := &profitability.Handler{Svc: profitabilitySvc, Audit: opLogSvc}
 
 	orderSyncSvc := &ordersync.Service{
@@ -803,6 +815,8 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 	productcheck.Register(authed, readinessH)
 	order.Register(authed, orderH)
 	profitability.Register(authed, profitabilityH)
+	cashH := &cashflow.Handler{Svc: &cashflow.Service{DB: dep.DB, Receipts: settlement.ReceiptFacts, Payments: procurement.PaymentFacts}, Audit: opLogSvc}
+	cashflow.Register(authed, cashH)
 	settlement.Register(authed, settlementH)
 	warehousefee.Register(authed, warehouseFeeH)
 	advertisingfee.Register(authed, advertisingFeeH)
@@ -873,6 +887,27 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 	supplier.Register(authed, supplierH)
 	procurement.Register(authed, procurementH)
 	salesreturn.Register(authed, salesReturnH)
+	actions := mcpActions{products: productSvc, purchases: procurementSvc, collection: collectSvc, text: aiProductTextSvc, image: aiProductImageSvc}
+	opts := mcp.Options{DB: dep.DB, Draft: actions.draft, Dispatch: actions.dispatch, InspectJob: actions.inspectJob, Preview: actions.preview, Readers: mcp.Readers{
+		"list_shops": shopH.List, "list_platform_capabilities": shopH.ListProviders,
+		"analyze_order_profitability": profitabilityH.Get, "analyze_product_performance": profitabilityH.Analysis, "compare_shop_performance": profitabilityH.Analysis,
+		"search_products": productH.List, "get_product": productH.Get, "search_skus": productH.SearchSKUs,
+		"check_product_readiness": readinessH.GetReadiness, "get_product_publications": productPublishH.ListByProduct,
+		"list_warehouses": warehouseH.List, "get_inventory": inventoryH.ListCenter, "list_inventory_alerts": inventoryH.ListAlerts,
+		"get_inventory_movements": inventoryH.ListGlobalLogs, "get_replenishment_suggestions": procurementH.ListReplenishmentSuggestions,
+		"get_inventory_turnover": procurementH.ListReplenishmentSuggestions, "search_suppliers": supplierH.List,
+		"search_purchase_orders": procurementH.List, "get_purchase_order": procurementH.Get, "list_after_sales": salesReturnH.List,
+		"search_orders": orderH.List, "get_order": orderH.Get, "list_order_exceptions": excH.List,
+		"get_task_status_collect": collectH.Get, "get_task_status_text": aiProductTextH.GetBatch, "get_task_status_image": aiProductImageH.GetBatch,
+		"get_profit_analysis": profitabilityH.Analysis, "get_cash_flow": cashH.Overview,
+	}}
+	if dep.Config != nil {
+		opts.APIOrigin = dep.Config.APIPublicURL
+		opts.AdminOrigin = dep.Config.AdminPublicURL
+		opts.AllowJobs = dep.Config.MCPAllowTaskDispatch
+		opts.EmergencyStop = dep.Config.MCPEmergencyStop
+	}
+	mcp.Register(r, authed, opts)
 	workerH := &worker.Handler{DB: dep.DB, Cfg: dep.Config}
 	worker.Register(authed, workerH)
 

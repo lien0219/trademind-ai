@@ -129,6 +129,7 @@ async function routeLongCollectContent(
                     sourceUrl: longSourceUrl,
                     status: failedOnly ? 'failed' : taskOverride?.status ?? 'pending',
                     resultQuality: taskOverride?.resultQuality,
+                    resultProductId: taskOverride?.status === 'success' ? 'e2e-product-draft' : undefined,
                     createdAt: '2026-08-11T08:00:00Z',
                     updatedAt: '2026-08-11T08:00:00Z',
                   },
@@ -448,4 +449,20 @@ test.describe('@smoke @collect-drawer-responsive 采集任务抽屉', () => {
       await admin.writeGuard.expectRequestCount('unexpected', 0);
     });
   }
+});
+
+
+test('@smoke @collect-result-quality restores quality filters and links to the affected draft', async ({ admin, page }) => {
+  await routeLongCollectContent(page, { status: 'success', resultQuality: { status: 'partial', missingFields: ['skus'] } });
+  const requested = page.waitForRequest((request) => {
+    const url = new URL(request.url());
+    return request.method() === 'GET' && url.pathname === '/api/v1/collect/tasks' &&
+      url.searchParams.get('quality') === 'partial' && url.searchParams.get('missingField') === 'skus' &&
+      url.searchParams.get('batchId') === 'e2e-batch-a';
+  });
+  await admin.goto('/collect/tasks?batchId=e2e-batch-a&quality=partial&missingField=skus');
+  await requested;
+  await expect(page.getByRole('link', { name: '检查采集结果' })).toHaveAttribute('href', /tab=basic&section=collect-review/);
+  await expectNoRootOverflow(page);
+  await admin.writeGuard.expectRequestCount('unexpected', 0);
 });

@@ -307,7 +307,7 @@ export default function CustomerAutoReplySettingsPage() {
               <InputNumber min={15} max={3600} step={15} />
             </Form.Item>
           </Space>
-          <Form.Item style={{ marginBottom: 0 }}>
+          <Form.Item className="tm-form-actions" style={{ marginBottom: 0 }}>
             <Button type="primary" htmlType="submit" loading={savingSetting}>{tr("保存运行设置")}</Button>
           </Form.Item>
         </Form>
@@ -383,7 +383,7 @@ export default function CustomerAutoReplySettingsPage() {
                 <InputNumber min={1} max={100} />
               </Form.Item>
             </Space>
-            <Form.Item>
+            <Form.Item className="tm-form-actions">
               <Button type="primary" htmlType="submit" loading={saving}>
                 {tr("保存策略")}
               </Button>

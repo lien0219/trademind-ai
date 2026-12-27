@@ -7,6 +7,8 @@ import { Alert, Button, Descriptions, Form, Input, InputNumber, Modal, Space, Ta
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PermissionGuard from '@/components/PermissionGuard';
 import { EmptyState, ErrorAlert, SectionCard, TmPageContainer, TmPageHeaderExtra, TmProTable } from '@/components/ui';
+import PayableDrawer from '../Payables/PayableDrawer';
+import { useUrlDrawerState } from '@/hooks/useUrlState';
 import { usePermission } from '@/hooks/usePermission';
 import {
   createProcurementIdempotencyKey,
@@ -45,7 +47,11 @@ function statusTag(status: string) {
 export default function PurchaseOrderDetailPage() {
   const language = useLanguage();
   const { id = '' } = useParams<{ id: string }>();
-  const { can, readonly } = usePermission();
+  const { can, readonly, user } = usePermission();
+  const payable = useUrlDrawerState('payable');
+  const canViewPayable = user?.tenantId !== 0 && can(PERMISSIONS.PAYABLE_VIEW);
+  const canViewSuppliers = can(PERMISSIONS.SUPPLIER_VIEW);
+  const canViewWarehouses = can(PERMISSIONS.WAREHOUSE_VIEW);
   const canManage = !readonly && can(PERMISSIONS.PROCUREMENT_MANAGE);
   const canApprove = !readonly && can(PERMISSIONS.PROCUREMENT_APPROVE);
   const canReceive = !readonly && can(PERMISSIONS.PROCUREMENT_RECEIVE);
@@ -96,7 +102,7 @@ export default function PurchaseOrderDetailPage() {
     }
     try {
       const [nextOrder, supplierResult, warehouseResult] = await Promise.all([
-        getPurchaseOrder(id), listSuppliers(), listWarehouses(),
+        getPurchaseOrder(id), canViewSuppliers ? listSuppliers() : { list: [] }, canViewWarehouses ? listWarehouses() : { list: [] },
       ]);
       if (!isCurrent()) return;
       setOrder(nextOrder);
@@ -109,7 +115,7 @@ export default function PurchaseOrderDetailPage() {
     } finally {
       if (isCurrent()) setLoading(false);
     }
-  }, [detailRead, id]);
+  }, [detailRead, id, canViewSuppliers, canViewWarehouses]);
 
   useEffect(() => {
     void load();
@@ -346,6 +352,9 @@ export default function PurchaseOrderDetailPage() {
         <Button icon={<ArrowLeftOutlined />} onClick={() => history.push('/procurement/purchase-orders')}>{tr("返回列表")}</Button>
         {order.status === 'draft' && canManage ? <Button type="primary" onClick={() => openTransition({ action: 'submit', label: tr("提交审批") })}>{tr("提交审批")}</Button> : null}
         {order.status === 'pending_approval' && canApprove ? <Button type="primary" onClick={() => openTransition({ action: 'approve', label: tr("审批通过") })}>{tr("审批通过")}</Button> : null}
+        {canViewPayable && ['received', 'closed'].includes(order.status) && (
+          <Button onClick={() => payable.openDrawer(order.id)}>{tr('采购应付')}</Button>
+        )}
         {canReceive && canReceivePurchaseOrder(order.status) ? <Button type="primary" onClick={openReceipt}>{tr("确认收货")}</Button> : null}
         {canManage && ['partially_received', 'received', 'closed'].includes(order.status) ? <Button onClick={() => void openReturn()}>{tr("发起退货")}</Button> : null}
         {['partially_received', 'received', 'closed'].includes(order.status) ? <Button onClick={() => history.push(`/procurement/purchase-returns?purchaseOrderId=${encodeURIComponent(order.id)}`)}>{tr("退货记录")}</Button> : null}
@@ -355,7 +364,7 @@ export default function PurchaseOrderDetailPage() {
         ) : null}
       </Space>
     );
-  }, [canApprove, canManage, canReceive, order, language]);
+  }, [canApprove, canManage, canReceive, canViewPayable, payable.openDrawer, order, language]);
 
   return (
     <PermissionGuard require={PERMISSIONS.PROCUREMENT_VIEW} showForbiddenPage>
@@ -369,6 +378,9 @@ export default function PurchaseOrderDetailPage() {
         {order ? (
           <>
             {readonly ? <Alert type="info" showIcon message={tr("当前账号为只读模式，不能提交、审批、确认收货或发起退货。")} /> : null}
+            {canViewPayable && payable.id === order.id && order.id === id && ['received', 'closed'].includes(order.status) && (
+              <PayableDrawer key={`${user?.tenantId}:${user?.id}:${order.id}:${order.revision}`} order={order} onClose={payable.closeDrawer} />
+            )}
             <SectionCard title={tr("采购单信息")}>
               <Descriptions column={{ xs: 1, sm: 2, lg: 3 }}>
                 <Descriptions.Item label={tr("采购单号")}><Typography.Text copyable>{order.purchaseOrderNo}</Typography.Text></Descriptions.Item>

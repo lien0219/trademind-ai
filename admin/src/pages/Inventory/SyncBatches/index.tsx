@@ -353,7 +353,7 @@ export default function InventorySyncBatchesPage() {
                           },
                         ]}
                       />
-                      <Space wrap>
+                      <Space wrap className="tm-action-space">
                         <Button
                           type="primary"
                           onClick={() =>

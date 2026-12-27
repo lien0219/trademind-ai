@@ -1,6 +1,11 @@
 import { request } from '@umijs/max';
+import type { AnalysisOrder, ProfitAnalysis, ProfitGroup } from '@/types/profitAnalysis';
 import { getJSON, getWithParams } from '@/services/request';
 import { captureTenantContext, isTenantContextCurrent, isTenantSwitching } from '@/utils/tenantContext';
+
+export type {
+  AllocationLine, AnalysisOrder, CurrencyOverview, ProfitAnalysis, ProfitDimension, ProfitFees, ProfitGap, ProfitGroup, ProfitPeriod,
+} from '@/types/profitAnalysis';
 
 export type ProfitabilityStatus = 'complete' | 'pending' | 'mismatch' | 'blocked';
 export type ProfitComponentStatus = 'available' | 'missing' | 'pending' | 'mismatch' | 'blocked';
@@ -75,6 +80,7 @@ export type OrderProfit = {
 
 export type ProductCostLine = {
   orderItemId: string;
+  productId?: string;
   productSkuId?: string;
   productTitle: string;
   skuCode?: string;
@@ -137,6 +143,20 @@ export type OrderProfitListParams = {
   start?: string;
   end?: string;
 };
+
+export function queryProfitAnalysis({ page: _page, pageSize: _size, ...filters }: OrderProfitListParams & {
+  mode?: 'overview'; allocation?: 'sales_units_v1';
+}) {
+  return getWithParams<ProfitAnalysis>('/api/v1/finance/profit-analysis', filters);
+}
+
+export function isLowGrossMargin(order: AnalysisOrder, thresholdPercent: number) {
+  return order.verifiedProfitMinor != null && order.grossMarginBps != null && order.grossMarginBps < thresholdPercent * 100;
+}
+
+export function isLossProduct(group: ProfitGroup) {
+  return group.pendingCount === 0 && group.verifiedProfitMinor != null && group.verifiedProfitMinor < 0;
+}
 
 export async function queryOrderProfits(params: OrderProfitListParams) {
   return getWithParams<OrderProfitList>('/api/v1/order-profits', params);

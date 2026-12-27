@@ -30,7 +30,7 @@ docker compose -f docker-compose.full.yml up -d --build
 
 ## GHCR 预构建镜像
 
-`Container Images` GitHub Actions 工作流只允许从 `main` 发布。dev、PR、feature/fix/release 分支和非 main 的手动运行都会被拒绝；这些分支继续由既有 CI 做构建与测试。main 发布还必须通过工作流内的质量门禁（工作流策略、Admin/Collector 构建、Go 单元测试与构建），再通过三个镜像的平台、OCI revision 和 Trivy 门禁。数据库/Redis 集成和 Admin E2E 仍由既有 CI 工作流负责。三个服务镜像统一发布到一个容器包：
+`Container Images` 只允许 `main` 发布。已有匹配 Git Tag 与 GitHub Release 时，仅执行质量检查，不构建或推送镜像。未发布版本先在 runner 上构建本地 OCI 布局，逐服务验证后通过同次运行的临时 Actions artifact 传递（保留 1 天）。质量检查包含工作流策略、Admin/Collector 构建、Go 单元测试与构建；数据库/Redis 集成和 Admin E2E 仍由独立 CI 工作流负责。三个服务统一发布到一个容器包：
 
 ```text
 ghcr.io/lien0219/trademind
@@ -38,24 +38,24 @@ ghcr.io/lien0219/trademind
 
 backend、admin、collector 仍是三个独立镜像，各自拥有多架构 manifest digest；统一 Package 只改变 GHCR 仓库名，并通过 `backend-*`、`admin-*`、`collector-*` 标签隔离服务。
 
-所有镜像均构建 `linux/amd64` 与 `linux/arm64`，并附带 OCI 元数据、SBOM 和 provenance。工作流会按子 manifest digest 分别拉取两个平台，校验源提交并执行 OS、library 与 secret 扫描；可修复的 CRITICAL/HIGH 漏洞、secret 命中或扫描器错误都会阻断候选。失败诊断只保留白名单中的 CVE、包名、版本、严重级别和 secret 数量，不保留 secret 匹配内容、源码行、镜像环境或扫描器自由文本。镜像版本的唯一来源是 [`deploy/IMAGE_VERSION`](../deploy/IMAGE_VERSION)，格式为不含 `+build` 元数据、最长 48 字符的 Docker tag 安全 SemVer。
+所有镜像均构建 `linux/amd64` 与 `linux/arm64`。工作流验证索引、镜像层、各架构服务名称、版本和源码提交，核对 SBOM 与 provenance，再按子 manifest digest 分别执行 Trivy OS、library 与 secret 扫描。可修复的 CRITICAL/HIGH 漏洞、secret 命中或扫描器错误均阻断发布。诊断只上传脱敏白名单字段，不保留原始扫描报告。镜像版本唯一来源是 [`deploy/IMAGE_VERSION`](../deploy/IMAGE_VERSION)，格式为不含 `+build` 元数据、最长 48 字符的 Docker tag 安全 SemVer。
 
-如果首先失败的是 `Login to GHCR`，且错误为 `EOF`，该候选尚未进入镜像扫描。没有源码修复时，可等连接恢复后重跑失败任务；有修复时，应核对新提交的 `Container Images` 运行，而不是重跑旧提交。扫描和晋级门禁不变。
+只有 `release.yml` 可写 GHCR。它会在写入前重新核对同次运行的三个完整 OCI 布局、提交与摘要。三个版本标签全部写入并回读验证后，才允许更新别名。历史镜像不清理，不迁移。
 
 Admin 运行镜像固定 Nginx Alpine 版本，在运行阶段升级 Alpine 软件包，并对 BusyBox 及其拆分包、OpenSSL 运行库、Brotli 和 curl 设定已修复的最低版本。`apk --no-cache` 不会使 BuildKit 跳过层缓存；更新最低版本约束会让包安装层重新构建。Backend 使用 Go 1.26.10 编译，运行于保留 CA、时区、curl 和字体依赖的 Debian bookworm-slim。Collector 在独立构建阶段编译并仅部署生产依赖与 `dist`，运行阶段使用 Node 24 Bookworm slim 和 Playwright 1.64.1 匹配安装 Chromium 及系统依赖，以非 root 的 `node` 用户直接启动；浏览器 Profile 与 Storage State 目录仍作为可写持久化挂载点。Chromium 安装完成后，最终镜像会移除无需在生产环境使用的 npm CLI 及其捆绑依赖；Collector 仍使用 Node.js 直接启动。
 
 | 标签 | 更新规则 | 用途 |
 | --- | --- | --- |
-| `<service>-sha-<full-commit>` | 每个 main 候选构建先写入 | 三个服务分别按完整提交定位，必须通过平台、revision 和 Trivy 门禁。 |
-| `<service>-main` | 三个候选镜像都验证通过后移动 | 可移动的 main 验证标签，不用于不可变生产部署。 |
-| `<service>-main-v<version>` | 当前 VERSION 首次通过完整门禁且未正式发布时自动创建，不覆盖已有版本 | 版本与 main 提交绑定的不可变正式引用，例如 `admin-main-v0.3.0`。 |
+| `<service>-sha-<full-commit>` | 正式版本验证后关联同一 digest | 精确定位已发布的源码提交，不作为候选标签。 |
+| `<service>-main` | 正式版本验证后，仅当前 `origin/main` 顶端可移动 | 跟踪正式版，普通提交不会移动，不用于生产部署。 |
+| `<service>-main-v<version>` | 当前 VERSION 首次通过完整门禁且未正式发布时自动创建，不覆盖已有版本 | 版本与 main 提交绑定的不可变正式引用，例如 `admin-main-v0.3.8`。 |
 
-`<service>` 为 `backend`、`admin` 或 `collector`。使用 Compose 从统一 Package 拉取同一版本的完整服务组：
+`<service>` 为 `backend`、`admin` 或 `collector`。以下以 `0.3.8` 为例，待对应 Release 发布后再拉取。升级前保留上一已验证版本的三个 `image@sha256` 引用用于回滚，不从移动标签推断：
 
 ```env
-TRADEMIND_BACKEND_IMAGE=ghcr.io/lien0219/trademind:backend-main-v0.3.0
-TRADEMIND_ADMIN_IMAGE=ghcr.io/lien0219/trademind:admin-main-v0.3.0
-TRADEMIND_COLLECTOR_IMAGE=ghcr.io/lien0219/trademind:collector-main-v0.3.0
+TRADEMIND_BACKEND_IMAGE=ghcr.io/lien0219/trademind:backend-main-v0.3.8
+TRADEMIND_ADMIN_IMAGE=ghcr.io/lien0219/trademind:admin-main-v0.3.8
+TRADEMIND_COLLECTOR_IMAGE=ghcr.io/lien0219/trademind:collector-main-v0.3.8
 ```
 
 ```bash
@@ -66,9 +66,10 @@ docker compose -f docker-compose.full.yml up -d --no-build
 ### 正式发布
 
 1. 在 `dev` 更新 `deploy/IMAGE_VERSION`、Changelog 和部署说明，通过既有流程合并到 `main`；版本必须是唯一的 Docker tag-safe SemVer。
-2. 等待 main 的 CI、镜像构建、平台/revision 校验和 Trivy 门禁完成，并完成人工验收。
-3. `main` 上首次通过全部镜像质量、安全与来源校验时，如果 `deploy/IMAGE_VERSION` 尚未生成对应正式 Git Tag 和 GitHub Release，即使版本号在此前失败的构建中已修改、此次合并未再修改版本号，也会自动晋级三个 `<service>-main-v<version>` 不可变标签并创建 `v<version>` annotated Git Tag 与 GitHub Release；无需手动勾选开关。已经发布的版本保持不可变，普通 main 提交只更新 `<service>-main` 和 `<service>-sha-*`。中断后的同一提交可使用 main 的 `workflow_dispatch` 重新运行；版本回退、Tag 冲突或 GitHub API 查询失败均会阻断发布。
-4. Release 只在三个服务全部通过后生成；失败时保留候选 digest，可从同一提交安全重试，不会显示为成功 Release。正式标签只有 `<service>-main-v<version>`，不会生成 `*-latest` 或其他重复别名。
+2. 合并触发发布判断。版本已经发布时不再写入；尚未发布时无需手动勾选开关，也不要求本次提交修改过版本文件。任一服务构建、验证、扫描或质量检查失败都不会向 GHCR 推送候选，修复后可继续用该版本号。
+3. 通过全部检查后，工作流创建或复用匹配提交的 annotated `v<version>` Git Tag，按已验证 digest 推送三个正式版本，再依次关联 SHA、main 别名并创建 Release。若 `origin/main` 已前进，中断补发不会回退 main 标签。不得覆盖已有版本、重绑提交或降级。
+4. Git、GHCR 与 Release 不是一个事务。正式写入中断时，可能已有 Git Tag 或部分版本标签。优先在原运行中重跑失败作业；临时文件过期则重跑原提交的全部作业。若已有同提交 Git Tag 但缺 Release，已存在的正式镜像按 digest 只读取回并重验，缺失服务才重新构建。出现提交或摘要冲突时停止，不要强推标签。
+5. 人工核对三个服务的版本、SHA 和 main 别名（若允许移动）分别与 Release 清单的 digest 一致。发布不触发部署。
 
 需要严格可复现的部署时，使用 Release 清单中的完整 `image@sha256:<digest>` 引用：
 
@@ -273,3 +274,9 @@ Use the [manual acceptance checklist](PRODUCTION_MANUAL_ACCEPTANCE_CHECKLIST.md)
 The full-stack development Compose explicitly passes the P10 L0 variables listed in [`env.md`](env.md). It rejects non-L0 and all real Provider/network/credential/read, mutation, Worker, and automatic-retry flags. It is only suitable for repository-side/manual fixture checks and must not be treated as the independent pre-production environment.
 
 `bash deploy/scripts/backup-preproduction.sh` writes a PostgreSQL custom-format dump, a SHA-256 sidecar and metadata. Copy the three files together for recovery. `bash deploy/scripts/restore-preproduction.sh <verified.dump>` verifies the selected dump and restores it into an explicitly named new pre-production database. For application rollback, set all three `P10_PREVIOUS_*_IMAGE` references and confirm database compatibility with `P10_ROLLBACK_MIGRATION_COMPATIBLE=true`. `bash deploy/scripts/rollback-preproduction.sh --dry-run` validates the references. `bash deploy/scripts/rollback-preproduction.sh` starts the previous application images and retains the database and data volumes.
+
+## MCP（可选）
+
+无需新容器或端口，使用现有 backend 和 PostgreSQL。升级先按原有流程备份、执行迁移；Admin 代理需转发 `/api/mcp` 和 [OAuth 发现路径](mcp.md)。启用 OAuth 时设置 `ADMIN_PUBLIC_URL`、`API_PUBLIC_URL` 为外部 HTTPS origin，并保持反代的 Authorization 与 MCP 协议头。`docker-compose.full.yml` 默认 `MCP_ALLOW_TASK_DISPATCH=false`，不要为接入 MCP 改动平台网络、凭据或 Worker 开关。停用时先关闭租户服务、核对已提交任务，再回滚应用版本；不要删除数据卷或 MCP 审计表。
+
+升级 MCP 1.1 前备份数据库，按既有启动迁移机制为四张 MCP 表增加策略额度、刷新摘要、审批预留、事件追踪与索引；先迁移后切换。紧急情况下在全部副本启用 `MCP_EMERGENCY_STOP=true` 并重启后端。不要回滚到不识别暂停/预算的旧二进制继续提供 MCP；回滚前应先关闭企业 MCP，并在代理阻断 MCP 与授权入口。

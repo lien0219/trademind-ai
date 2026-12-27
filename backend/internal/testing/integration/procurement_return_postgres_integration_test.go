@@ -7,16 +7,21 @@ import (
 	"errors"
 	"sync"
 	"testing"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/database"
+	"github.com/trademind-ai/trademind/backend/internal/modules/idempotency"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
+	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/procurement"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/supplier"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehouse"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/model"
 	"github.com/trademind-ai/trademind/backend/internal/testing/postgrestest"
+	"gorm.io/gorm"
 )
 
 func TestPurchaseReturnPostgresSerializesReturnAllocation(t *testing.T) {
@@ -94,4 +99,129 @@ func TestPurchaseReturnPostgresSerializesReturnAllocation(t *testing.T) {
 	require.NoError(t, db.Model(&procurement.PurchaseReturnItem{}).Where("tenant_id = ? AND goods_receipt_item_id = ?", tenantID, receipt.Receipt.Items[0].ID).Select("COALESCE(SUM(quantity), 0)").Scan(&allocated).Error)
 	require.Equal(t, int64(1), count)
 	require.Equal(t, 3, allocated)
+	// A reserved return is not yet a physical return. Check PostgreSQL
+	// aggregation before and after completion against the same receipt.
+	stats, err := service.SupplierPerformance(ctx, tenantID, supplierRow.ID)
+	require.NoError(t, err)
+	require.Len(t, stats.Currencies, 1)
+	require.Equal(t, "500", stats.Currencies[0].AmountMinor)
+	require.Equal(t, int64(0), stats.Currencies[0].Returned)
+	var ret procurement.PurchaseReturn
+	require.NoError(t, db.Where("tenant_id = ? AND purchase_order_id = ?", tenantID, orderRow.ID).First(&ret).Error)
+	creator, reviewer, executor := uuid.New(), uuid.New(), uuid.New()
+	_, err = service.SubmitPurchaseReturn(ctx, tenantID, ret.ID, &creator, procurement.PurchaseReturnActionInput{ExpectedRevision: 1, IdempotencyKey: "performance-submit"})
+	require.NoError(t, err)
+	_, err = service.ApprovePurchaseReturn(ctx, tenantID, ret.ID, &reviewer, procurement.PurchaseReturnActionInput{ExpectedRevision: 2, IdempotencyKey: "performance-approve"})
+	require.NoError(t, err)
+	_, err = service.CompletePurchaseReturn(ctx, tenantID, ret.ID, &executor, procurement.PurchaseReturnActionInput{ExpectedRevision: 3, IdempotencyKey: "performance-complete"})
+	require.NoError(t, err)
+	stats, err = service.SupplierPerformance(ctx, tenantID, supplierRow.ID)
+	require.NoError(t, err)
+	require.Len(t, stats.Currencies, 1)
+	require.Equal(t, int64(3), stats.Currencies[0].Returned)
+	require.Equal(t, 6000, *stats.Currencies[0].ReturnRateBps)
+	list, err := service.ListPurchaseOrders(ctx, tenantID, procurement.PurchaseOrderQuery{SupplierID: supplierRow.ID, Status: procurement.StatusReceived})
+	require.NoError(t, err)
+	require.Len(t, list.List, 1)
+	require.Equal(t, 5, list.List[0].Progress.Received)
+	require.Zero(t, list.List[0].Progress.Outstanding)
+
+	t.Run("payable version serializes competing payment records", func(t *testing.T) {
+		account, err := service.Payable(ctx, tenantID, orderRow.ID)
+		require.NoError(t, err)
+		require.Equal(t, "unconfirmed", account.Status)
+		require.Equal(t, int64(300), *account.Returned)
+		actor := uuid.New()
+		audit := func(tx *gorm.DB, entry *procurement.PayableEntry) error {
+			return (&operationlog.Service{DB: db}).WriteTxContext(ctx, tx, operationlog.WriteOpts{
+				TenantID: tenantID, AdminUserID: &actor, AdminRole: "admin", Action: "procurement.payable." + entry.Kind,
+				Resource: "purchase_order", ResourceID: orderRow.ID.String(), Status: "success",
+			})
+		}
+		_, err = service.RecordPayable(ctx, tenantID, orderRow.ID, actor, procurement.PayableCommand{
+			Kind: "confirm", Currency: "CNY", AmountMinor: "0", DueDate: "2030-01-01", Reference: "OPENING", IdempotencyKey: "open-book-pg", ExpectedVersion: account.Version,
+		}, audit)
+		require.NoError(t, err)
+		account, err = service.Payable(ctx, tenantID, orderRow.ID)
+		require.NoError(t, err)
+		require.Equal(t, int64(200), *account.Outstanding)
+		version := account.Version
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		for _, key := range []string{"payable-pg-A", "payable-pg-B"} {
+			go func(key string) {
+				<-start
+				_, err := service.RecordPayable(ctx, tenantID, orderRow.ID, actor, procurement.PayableCommand{
+					Kind: "payment", Currency: "CNY", AmountMinor: "150", Reference: key, IdempotencyKey: key, ExpectedVersion: version,
+				}, audit)
+				results <- err
+			}(key)
+		}
+		close(start)
+		successes := 0
+		for i := 0; i < 2; i++ {
+			if err := <-results; err == nil {
+				successes++
+			} else {
+				require.ErrorIs(t, err, procurement.ErrPayableConflict)
+			}
+		}
+		require.Equal(t, 1, successes)
+		account, err = service.Payable(ctx, tenantID, orderRow.ID)
+		require.NoError(t, err)
+		require.Equal(t, int64(50), *account.Outstanding)
+		register, err := service.PayableRegister(ctx, tenantID, procurement.PayableRegisterQuery{Products: true, SupplierID: supplierRow.ID})
+		require.NoError(t, err)
+		require.Len(t, register.Orders, 1)
+		require.Equal(t, account.Outstanding, register.Orders[0].Outstanding)
+		require.Equal(t, productRow.ID, *register.Orders[0].ProductID)
+		require.Equal(t, "150", register.Orders[0].Payments[account.Entries[1].CreatedAt.UTC().Format("2006-01")])
+		require.Len(t, account.Entries, 2)
+	})
+
+}
+
+func TestReplenishmentWarehouseFlowPostgres(t *testing.T) {
+	db := postgrestest.Require(t).DB
+	require.NoError(t, database.AutoMigrate(db))
+	const tenantID int64 = 910304
+	ctx := t.Context()
+	wh, err := (&warehouse.Service{DB: db}).Create(ctx, tenantID, nil, warehouse.CreateInput{Code: "FLOW-PG", Name: "Flow warehouse", IsDefault: true})
+	require.NoError(t, err)
+	p := product.Product{TenantID: tenantID, Source: "test", Status: product.StatusDraft, Title: "Warehouse flow"}
+	require.NoError(t, db.Create(&p).Error)
+	stock := 8
+	sku := product.ProductSKU{ProductID: p.ID, SKUCode: "FLOW-PG-SKU", Stock: &stock}
+	require.NoError(t, db.Create(&sku).Error)
+	opened := time.Now().UTC().Add(-35 * 24 * time.Hour)
+	deducted := opened.Add(20 * 24 * time.Hour)
+	order, item := uuid.New(), uuid.New()
+	balance := inventory.WarehouseStockBalance{HardDeleteBase: model.HardDeleteBase{CreatedAt: opened}, TenantID: tenantID, WarehouseID: wh.ID, ProductSKUID: sku.ID, OnHand: stock, Version: 3}
+	require.NoError(t, db.Create(&balance).Error)
+	movements := []inventory.InventoryMovement{
+		{HardDeleteBase: model.HardDeleteBase{CreatedAt: opened}, TenantID: tenantID, WarehouseID: wh.ID, ProductID: p.ID, ProductSKUID: sku.ID,
+			MovementType: inventory.MovementPurchaseReceipt, SourceType: "purchase_receipt", SourceID: uuid.New(), BusinessEventKey: "flow-pg-receipt", AfterOnHand: 12, Quantity: 12},
+		{HardDeleteBase: model.HardDeleteBase{CreatedAt: deducted}, TenantID: tenantID, WarehouseID: wh.ID, ProductID: p.ID, ProductSKUID: sku.ID,
+			MovementType: inventory.MovementOrderDeduct, SourceType: "order_item", SourceID: item, BusinessEventKey: idempotency.InventoryDeduct(order.String(), item.String(), sku.ID.String()), BeforeOnHand: 12, AfterOnHand: stock, Quantity: -4},
+	}
+	require.NoError(t, db.Create(&movements).Error)
+	effect := inventory.OrderInventoryEffect{HardDeleteBase: model.HardDeleteBase{CreatedAt: deducted}, TenantID: tenantID, WarehouseID: &wh.ID, ProductID: &p.ID, ProductSKUID: sku.ID,
+		OrderID: order, OrderItemID: item, Status: inventory.InventoryEffectSuccess, EffectType: inventory.EffectTypeDeduct, Quantity: 4}
+	require.NoError(t, db.Create(&effect).Error)
+	svc := procurement.Service{DB: db}
+	q := procurement.ReplenishmentQuery{WarehouseID: wh.ID, AnalysisDays: 30, Risk: "lead_unknown"}
+	result, err := svc.ListReplenishmentSuggestions(ctx, tenantID, q)
+	require.NoError(t, err)
+	require.Len(t, result.List, 1)
+	a := result.List[0].Analysis
+	require.NotNil(t, a)
+	require.Equal(t, int64(4), *a.Outbound)
+	require.Equal(t, 10.0, *a.AverageOnHand)
+	require.Equal(t, 60.0, *a.CoverageDays)
+	require.NoError(t, db.Model(&effect).Update("quantity", 5).Error)
+	q.Risk = inventory.FlowMismatch
+	result, err = svc.ListReplenishmentSuggestions(ctx, tenantID, q)
+	require.NoError(t, err)
+	require.Len(t, result.List, 1)
+	require.Nil(t, result.List[0].Analysis.Outbound)
 }

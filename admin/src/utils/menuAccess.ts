@@ -1,15 +1,19 @@
 import { tr } from '@/i18n';
 import type { MenuDataItem } from '@umijs/route-utils';
 import {
-  hasPermission,
+  hasPermission, normalizeRole,
   PERMISSIONS,
   type PermissionKey,
 } from '@/utils/permission';
+import { groupSettingsMenu } from './settingsMenu';
 
 /** Route path → minimum view permission (undefined = all authenticated users). */
 export const ROUTE_PERMISSIONS: Record<string, PermissionKey | PermissionKey[]> = {
   '/finance': [PERMISSIONS.ORDER_PROFIT_VIEW, PERMISSIONS.SETTLEMENT_VIEW, PERMISSIONS.WAREHOUSE_FEE_VIEW, PERMISSIONS.ADVERTISING_FEE_VIEW, PERMISSIONS.FREIGHT_FEE_VIEW],
   '/finance/order-profits': PERMISSIONS.ORDER_PROFIT_VIEW,
+  '/finance/cash-flow': [PERMISSIONS.RECEIVABLE_VIEW, PERMISSIONS.PAYABLE_VIEW],
+  '/finance/receivables': PERMISSIONS.RECEIVABLE_VIEW,
+  '/finance/payables': PERMISSIONS.PAYABLE_VIEW,
   '/finance/settlement-reconciliation': PERMISSIONS.SETTLEMENT_VIEW,
   '/finance/warehouse-fees': PERMISSIONS.WAREHOUSE_FEE_VIEW,
   '/finance/advertising-fees': PERMISSIONS.ADVERTISING_FEE_VIEW,
@@ -135,6 +139,18 @@ function canAccessRoute(
   if (path === '/ops/platform-runtime' || path?.startsWith('/ops/platform-runtime/')) return false;
   if (path?.startsWith('/settings/') && path !== '/settings/users') return false;
   if (path?.startsWith('/platform')) return false;
+  if (path?.startsWith('/finance/cash-flow')) {
+    return (hasPermission(role, PERMISSIONS.SETTLEMENT_VIEW, profilePerms) && hasPermission(role, PERMISSIONS.RECEIVABLE_VIEW, profilePerms)) ||
+      (normalizeRole(role) === 'admin' && hasPermission(role, PERMISSIONS.PROCUREMENT_VIEW, profilePerms) && hasPermission(role, PERMISSIONS.PAYABLE_VIEW, profilePerms));
+  }
+  if (path?.startsWith('/finance/receivables')) {
+    return hasPermission(role, PERMISSIONS.SETTLEMENT_VIEW, profilePerms) && hasPermission(role, PERMISSIONS.RECEIVABLE_VIEW, profilePerms);
+  }
+  if (path === '/finance' || path?.startsWith('/finance/payables')) {
+    const payable = hasPermission(role, PERMISSIONS.PROCUREMENT_VIEW, profilePerms) &&
+      hasPermission(role, PERMISSIONS.PAYABLE_VIEW, profilePerms);
+    if (path !== '/finance' || payable) return payable;
+  }
   const perm = routePerm(path);
   if (!perm) return true;
   const list = Array.isArray(perm) ? perm : [perm];
@@ -165,7 +181,11 @@ export function filterMenuByPermission(
           && !children?.some((child) => child.name && !child.hideInMenu)) {
           return null;
         }
-        return { ...item, name: typeof item.name === 'string' ? tr(item.name) : item.name, children };
+        return {
+          ...item,
+          name: typeof item.name === 'string' ? tr(item.name) : item.name,
+          children: item.path === '/settings' && children ? groupSettingsMenu(children) : children,
+        };
       })
       .filter(Boolean) as MenuDataItem[];
 

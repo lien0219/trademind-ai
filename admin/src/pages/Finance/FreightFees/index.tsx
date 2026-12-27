@@ -34,7 +34,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PermissionGuard from '@/components/PermissionGuard';
 import { EmptyState, ErrorAlert, TmPageContainer, TmPageHeaderExtra } from '@/components/ui';
 import { usePermission } from '@/hooks/usePermission';
-import { useUrlDrawerState } from '@/hooks/useUrlState';
+import { useUrlDrawerState, useUrlQueryState } from '@/hooks/useUrlState';
 import {
   confirmFreightFeeImport,
   createFreightFeeAdjustment,
@@ -81,6 +81,12 @@ function issueTable(rows: FreightValidationIssue[]) {
 }
 
 export default function FreightFeesPage() {
+  const { state } = useUrlQueryState<{ orderNo?: string }>(['orderNo']);
+  const orderNo = state.orderNo?.trim() || '';
+  return <FreightFeesWorkspace key={orderNo} initialOrderNo={orderNo} />;
+}
+
+function FreightFeesWorkspace({ initialOrderNo }: { initialOrderNo: string }) {
   useLanguage();
   const { can } = usePermission();
   const canImport = can(PERMISSIONS.FREIGHT_FEE_IMPORT);
@@ -96,7 +102,7 @@ export default function FreightFeesPage() {
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
   const [listRevision, setListRevision] = useState(0);
-  const [filters, setFilters] = useState({ orderNo: '', trackingNo: '', shopId: '', currency: '', status: '' });
+  const [filters, setFilters] = useState({ orderNo: initialOrderNo, trackingNo: '', shopId: '', currency: '', status: '' });
   const [draftFilters, setDraftFilters] = useState(filters);
   const [detail, setDetail] = useState<FreightChargeDetail>();
   const [detailLoading, setDetailLoading] = useState(false);
@@ -436,14 +442,16 @@ export default function FreightFeesPage() {
         />
         {tab === 'charges' ? (
           <>
-            <Space wrap className="freight-fee-filters">
+            <Space wrap className="tm-filter-fields freight-fee-filters">
               <Input placeholder={tr("订单号")} value={draftFilters.orderNo} maxLength={128} onChange={(event) => setDraftFilters({ ...draftFilters, orderNo: event.target.value })} />
               <Input placeholder={tr("运单号")} value={draftFilters.trackingNo} maxLength={255} onChange={(event) => setDraftFilters({ ...draftFilters, trackingNo: event.target.value })} />
               <Select allowClear placeholder={tr("全部店铺")} value={draftFilters.shopId || undefined} options={shopOptions} onChange={(shopId) => setDraftFilters({ ...draftFilters, shopId: shopId || '' })} />
               <Select allowClear placeholder={tr("全部币种")} value={draftFilters.currency || undefined} options={['CNY', 'USD', 'EUR', 'GBP', 'JPY', 'SGD'].map((value) => ({ value, label: value }))} onChange={(currency) => setDraftFilters({ ...draftFilters, currency: currency || '' })} />
               <Select allowClear placeholder={tr("全部状态")} value={draftFilters.status || undefined} options={[{ value: 'confirmed', label: tr('已确认') }, { value: 'mismatch', label: tr('币种不一致') }]} onChange={(status) => setDraftFilters({ ...draftFilters, status: status || '' })} />
-              <Button type="primary" onClick={() => { setPage(1); setFilters(draftFilters); }}>{tr('查询')} </Button>
-              <Button onClick={() => { const empty = { orderNo: '', trackingNo: '', shopId: '', currency: '', status: '' }; setDraftFilters(empty); setFilters(empty); setPage(1); }}>{tr('重置')} </Button>
+              <Space wrap className="tm-action-space">
+                <Button type="primary" onClick={() => { setPage(1); setFilters(draftFilters); }}>{tr('查询')} </Button>
+                <Button onClick={() => { const empty = { orderNo: '', trackingNo: '', shopId: '', currency: '', status: '' }; setDraftFilters(empty); setFilters(empty); setPage(1); }}>{tr('重置')} </Button>
+              </Space>
             </Space>
             <Table<FreightCharge>
               rowKey="id"

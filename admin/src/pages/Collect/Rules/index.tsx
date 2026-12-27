@@ -367,7 +367,7 @@ export default function CollectRulesPage() {
         />
         <ProFormTextArea name="remark" label={tr("备注")} fieldProps={{ rows: 2 }} />
         <div style={{ marginBottom: 8 }}>
-          <Space wrap>
+          <Space wrap className="tm-action-space">
             <Button
               size="small"
               onClick={() => {

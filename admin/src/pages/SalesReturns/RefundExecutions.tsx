@@ -59,13 +59,14 @@ export default function RefundExecutionsPage() {
   const { readonly } = usePermission();
   const actionRef = useRef<ActionType>();
   const [searchParams, setSearchParams] = useSearchParams();
+  const orderId = searchParams.get('orderId')?.trim() || undefined;
   const salesReturnId = searchParams.get('salesReturnId')?.trim() || undefined;
   const [status, setStatus] = useState<string>();
   const [error, setError] = useState('');
 
   useEffect(() => {
     void actionRef.current?.reload();
-  }, [salesReturnId, status]);
+  }, [salesReturnId, orderId, status]);
 
   const columns: ProColumns<RefundExecution>[] = [
     {
@@ -185,11 +186,11 @@ export default function RefundExecutionsPage() {
             message={tr("当前账号为只读模式，可查看退款执行与平台复核结果，但不能登记或确认退款。")}
           />
         ) : null}
-        {salesReturnId ? (
+        {salesReturnId || orderId ? (
           <Alert
             type="info"
             showIcon
-            message={tr("当前仅显示指定售后单的退款执行记录。")}
+            message={orderId ? tr('当前仅显示指定订单的退款执行记录。') : tr("当前仅显示指定售后单的退款执行记录。")}
             action={
               <Button size="small" onClick={() => setSearchParams({})}>
                 {tr("查看全部")}
@@ -222,7 +223,6 @@ export default function RefundExecutionsPage() {
               allowClear
               placeholder={tr("全部执行状态")}
               value={status}
-              style={{ width: 160 }}
               options={Object.entries(REFUND_EXECUTION_STATUS).map(
                 ([value, meta]) => ({ value, label: meta.text }),
               )}
@@ -236,6 +236,7 @@ export default function RefundExecutionsPage() {
                 pageSize: params.pageSize,
                 status,
                 salesReturnId,
+                orderId,
               });
               setError('');
               return {

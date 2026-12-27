@@ -389,10 +389,10 @@ export default function AISettingsPage() {
 
           <ProCard variant="outlined" className="tm-ai-settings__footer">
             <Space wrap className="tm-action-space">
-              <Button type="primary" htmlType="submit" loading={loading} size="large">
+              <Button type="primary" htmlType="submit" loading={loading}>
                 {ACTION_COPY.saveSettings}
               </Button>
-              <Button size="large" loading={testing} onClick={() => void runTest()}>{tr("测试连接")}</Button>
+              <Button loading={testing} onClick={() => void runTest()}>{tr("测试连接")}</Button>
             </Space>
           </ProCard>
         </Form>

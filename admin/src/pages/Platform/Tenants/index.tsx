@@ -375,7 +375,7 @@ export default function PlatformTenantsPage() {
 
 
       >
-        <Space wrap size={[8, 8]} style={{ marginBottom: 16 }}>
+        <Space wrap className="tm-filter-fields" style={{ marginBottom: 16 }}>
           <Input.Search
             allowClear
             value={keyword}
@@ -383,7 +383,6 @@ export default function PlatformTenantsPage() {
             aria-label={tr("搜索企业名称或标识")}
             onChange={(event) => { setKeyword(event.target.value); setPage(1); }}
             onSearch={() => setPage(1)}
-            style={{ width: 280 }}
           />
           <Select
             allowClear
@@ -392,7 +391,6 @@ export default function PlatformTenantsPage() {
             aria-label={tr("按企业状态筛选")}
             options={STATUS_OPTIONS.map(option => ({ ...option, label: tr(option.label) }))}
             onChange={(value: TenantStatus | undefined) => { setStatus(value); setPage(1); }}
-            style={{ width: 160 }}
           />
         </Space>
         {error ? <ErrorAlert title={tr("租户列表加载失败")} actionHint={error} action={<Button type="link" onClick={() => void load()}>{tr("重试")}</Button>} style={{ marginBottom: 16 }} /> : null}

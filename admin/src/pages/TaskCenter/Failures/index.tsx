@@ -1071,7 +1071,7 @@ export default function TaskCenterFailuresPage() {
             {detail.relatedResourceTitle ? (
               <Typography.Paragraph type="secondary">{tr("关联：")}{detail.relatedResourceTitle}</Typography.Paragraph>
             ) : null}
-            <Space wrap>
+            <Space wrap className="tm-action-space">
               {isTbLoginFailure(detail) ? (
                 <Button
                   type="primary"

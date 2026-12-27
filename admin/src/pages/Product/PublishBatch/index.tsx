@@ -661,7 +661,7 @@ export default function PublishBatchWizardPage() {
               trFormat("已选 {value0} 个刊登目标，预计 {value1} 个子任务", { value0: String(selectedTargetList.length), value1: String(expectedTasks) })
             }
           />
-          <div style={{ marginTop: 16, display: 'flex', justifyContent: 'space-between' }}>
+          <div className="tm-action-space" style={{ marginTop: 16 }}>
             <Button onClick={() => setStep(0)}>{tr("上一步")}</Button>
             <Button type="primary" disabled={!selectedTargetList.length} onClick={() => setStep(2)}>
               {tr("下一步")}
@@ -673,7 +673,7 @@ export default function PublishBatchWizardPage() {
       {step === 2 && (
         <Card title={tr("第 3 步：统一刊登配置")}>
           <PublishConfigEditor value={commonConfig} onChange={setCommonConfig} />
-          <div style={{ marginTop: 16, display: 'flex', justifyContent: 'space-between' }}>
+          <div className="tm-action-space" style={{ marginTop: 16 }}>
             <Button onClick={() => setStep(1)}>{tr("上一步")}</Button>
             <Button type="primary" onClick={() => setStep(3)}>
               {tr("下一步")}
@@ -724,7 +724,7 @@ export default function PublishBatchWizardPage() {
               }
             />
           )}
-          <div style={{ marginTop: 16, display: 'flex', justifyContent: 'space-between' }}>
+          <div className="tm-action-space" style={{ marginTop: 16 }}>
             <Button onClick={() => setStep(2)}>{tr("上一步")}</Button>
             <Button type="primary" loading={checking} onClick={() => void runCheck()}>
               {tr("检查并进入下一步")}
@@ -767,7 +767,7 @@ export default function PublishBatchWizardPage() {
             />
           )}
 
-          <Space style={{ marginBottom: 12 }} wrap>
+          <Space className="tm-action-space" style={{ marginBottom: 12 }} wrap>
             <Button onClick={() => setPreviewOpen(true)}>{tr("查看生效配置")}</Button>
           </Space>
 
@@ -786,7 +786,7 @@ export default function PublishBatchWizardPage() {
             scroll={{ x: 900 }}
           />
 
-          <Space style={{ marginTop: 16 }} wrap>
+          <Space className="tm-action-space" style={{ marginTop: 16 }} wrap>
             <Button onClick={() => setStep(3)}>{tr("返回修改配置")}</Button>
             <Button
               type="primary"

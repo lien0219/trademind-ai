@@ -166,3 +166,29 @@ func TestScopeAndInvalidCSVFailClosed(t *testing.T) {
 		t.Fatalf("restricted list leaked rows: %#v err=%v", list, err)
 	}
 }
+
+func TestProfitGroupChecksConservationAndDuplicates(t *testing.T) {
+	spend := Spend{EligibleOrderCount: 2, AmountMinor: 101, Currency: "CNY"}
+	spend.ID = uuid.New()
+	a := Allocation{SpendID: spend.ID, OrderID: uuid.New(), Currency: "CNY", AmountMinor: 50}
+	b := a
+	b.OrderID = uuid.New()
+	b.AmountMinor = 51
+	if !validProfitGroup(spend, []Allocation{a, b}) || validProfitGroup(spend, []Allocation{a}) {
+		t.Fatal("unexpected group coverage")
+	}
+	b.AmountMinor = 50
+	if validProfitGroup(spend, []Allocation{a, b}) {
+		t.Fatal("non-conserving allocation")
+	}
+	b.AmountMinor = 51
+	b.OrderID = a.OrderID
+	if validProfitGroup(spend, []Allocation{a, b}) {
+		t.Fatal("duplicate order")
+	}
+	b.OrderID = uuid.New()
+	b.Currency = "JPY"
+	if validProfitGroup(spend, []Allocation{a, b}) {
+		t.Fatal("currency mismatch")
+	}
+}

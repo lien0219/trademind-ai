@@ -25,6 +25,8 @@ priority
 platform
 shopId
 tab
+view
+currency
 id
 drawer
 source
@@ -72,6 +74,8 @@ taskId
 sourcePlatform
 targetShopId
 ```
+
+On `/finance/order-profits`, `view=analysis` selects the analysis tab. Switching tabs clears `page` and preserves filters such as `currency`; returning to estimates removes `view`.
 
 Legacy deep-link keys (read + write when explicitly set):
 

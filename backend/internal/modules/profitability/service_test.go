@@ -537,3 +537,19 @@ func TestWriteCSVIncludesAdvertisingFeeWithoutTreatingUnknownAsZero(t *testing.T
 func uuidPointer(value uuid.UUID) *uuid.UUID { return &value }
 
 func timePointer(value time.Time) *time.Time { return &value }
+
+func TestExportKnownAmountsPreservesPartialAndConfirmedZeroOnly(t *testing.T) {
+	var output bytes.Buffer
+	row := OrderProfit{Components: ProfitComponents{
+		ProductCost: MoneyComponent{Status: ComponentMissing},
+		Freight:     MoneyComponent{Status: ComponentAvailable, AmountMinor: int64Pointer(0)},
+		Refund:      MoneyComponent{Status: ComponentPending, KnownAmountMinor: 50},
+	}}
+	if err := WriteCSV(&output, []OrderProfit{row}); err != nil {
+		t.Fatal(err)
+	}
+	records, err := csv.NewReader(&output).ReadAll()
+	if err != nil || len(records) != 2 || records[1][6] != "" || records[1][7] != "0" || records[1][10] != "50" {
+		t.Fatalf("exported amounts: %v %v", records, err)
+	}
+}

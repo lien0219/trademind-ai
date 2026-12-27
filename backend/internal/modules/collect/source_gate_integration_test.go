@@ -52,4 +52,28 @@ func TestCollectSourceBudgetAcrossRedisClients(t *testing.T) {
 	require.NoError(t, a.Del(ctx, keys[1]).Err())
 	require.True(t, try(a, "third", time.Minute, time.Millisecond), "a dead worker's expired slot is reclaimed")
 	require.Equal(t, []string{"third"}, b.ZRange(ctx, keys[0], 0, -1).Val())
+
+	// Simultaneous contenders must share the same pacing window even when
+	// spare in-flight slots exist. Use only this test's unique Redis keys.
+	require.NoError(t, a.Del(ctx, keys...).Err())
+	type admission struct {
+		accepted bool
+		err      error
+	}
+	results := make(chan admission, 2)
+	start := make(chan struct{})
+	for _, client := range []*goredis.Client{a, b} {
+		go func(c *goredis.Client) {
+			<-start
+			ok, err := tryCollectSourceSlot(ctx, c, keys, uuid.NewString(), 2, time.Minute, time.Minute)
+			results <- admission{ok, err}
+		}(client)
+	}
+	close(start)
+	first, second := <-results, <-results
+	require.NoError(t, first.err)
+	require.NoError(t, second.err)
+	require.NotEqual(t, first.accepted, second.accepted)
+	require.Equal(t, int64(1), a.ZCard(ctx, keys[0]).Val())
+
 }

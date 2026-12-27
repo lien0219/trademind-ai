@@ -43,7 +43,7 @@ env:
 
 jobs:
   release:
-    name: Promote images and create GitHub Release
+    name: Publish verified OCI images and create GitHub Release
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -59,11 +59,14 @@ jobs:
         shell: bash
         env:
           GHCR_NAMESPACE: ${{ github.repository_owner }}
+          GH_TOKEN: ${{ github.token }}
           GHCR_IMAGE_NAME: ${{ env.IMAGE_NAME }}
           GHCR_USERNAME: ${{ github.actor }}
           GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -Eeuo pipefail
+          [[ "$GITHUB_REF" == refs/heads/main && "$GITHUB_SHA" == "$RELEASE_COMMIT" ]]
+          echo "NAMESPACE=${GITHUB_REPOSITORY_OWNER,,}" >> "$GITHUB_ENV"
           expected_version="$(bash scripts/release/validate-image-version.sh)"
           if [[ "$RELEASE_VERSION" != "$expected_version" ]]; then
             echo "::error::Requested version $RELEASE_VERSION does not match deploy/IMAGE_VERSION ($expected_version)"
@@ -94,6 +97,39 @@ jobs:
             fi
           fi
 
+          # A release-only retry can reuse metadata from an earlier attempt.
+          if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" > /dev/null 2> "$RUNNER_TEMP/release-error"; then
+            echo "::error::Release $tag already exists; refusing to republish"
+            exit 1
+          elif ! grep -q 'HTTP 404' "$RUNNER_TEMP/release-error"; then
+            echo "::error::Could not verify whether GitHub Release $tag exists"
+            exit 1
+          fi
+
+      - name: Download verified OCI layouts from this run
+        uses: actions/download-artifact@v8
+        with:
+          pattern: oci-*-${{ inputs.commit_sha }}
+          path: ${{ runner.temp }}/layouts
+          merge-multiple: false
+
+      - name: Recheck all downloaded images before any registry write
+        shell: bash
+        run: |
+          set -Eeuo pipefail
+          for service in backend admin collector; do
+            var="${service^^}_DIGEST"
+            digest="${!var}"
+            layout="$RUNNER_TEMP/layouts/oci-$service-$RELEASE_COMMIT"
+            node scripts/release/verify-oci-image.mjs "$layout" "$digest" "$service" \
+              "$RELEASE_VERSION" "$RELEASE_COMMIT" "$GITHUB_REPOSITORY"
+          done
+
+      - name: Set up ORAS
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        with:
+          version: 1.5.0
+
       - name: Login to GHCR
         uses: docker/login-action@v3
         with:
@@ -101,85 +137,71 @@ jobs:
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Verify candidate image digests
-        env:
-          NAMESPACE: ${{ github.repository_owner }}
-        shell: bash
-        run: |
-          set -Eeuo pipefail
-          for service in backend admin collector; do
-            case "$service" in
-              backend) digest="$BACKEND_DIGEST" ;;
-              admin) digest="$ADMIN_DIGEST" ;;
-              collector) digest="$COLLECTOR_DIGEST" ;;
-            esac
-            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Invalid $service digest"; exit 1; }
-            image="$REGISTRY/$NAMESPACE/$IMAGE_NAME:$service-sha-$RELEASE_COMMIT"
-            docker buildx imagetools inspect "$image@$digest" >/dev/null
-          done
-
-      - name: Protect immutable release coordinates
-        env:
-          NAMESPACE: ${{ github.repository_owner }}
+      - name: Protect immutable release coordinates and publish version tags first
         shell: bash
         run: |
           set -Eeuo pipefail
           tag="v$RELEASE_VERSION"
           image="$REGISTRY/$NAMESPACE/$IMAGE_NAME"
-
+          # A failed listing or lookup must never be treated as an unused tag.
+          oras repo tags "$image" > "$RUNNER_TEMP/tags"
           for service in backend admin collector; do
-            case "$service" in
-              backend) digest="$BACKEND_DIGEST" ;;
-              admin) digest="$ADMIN_DIGEST" ;;
-              collector) digest="$COLLECTOR_DIGEST" ;;
-            esac
-            formal="$image:$service-main-v$RELEASE_VERSION"
-            if inspect_output="$(docker buildx imagetools inspect "$formal" 2>&1)"; then
-              existing="$(awk '/^Digest:/{print $2; exit}' <<<"$inspect_output")"
-              if [[ "$existing" != "$digest" ]]; then
-                echo "::error::Immutable image $formal already points to $existing, expected $digest"
-                exit 1
+            var="${service^^}_DIGEST"
+            digest="${!var}"
+            for name in "$service-main-v$RELEASE_VERSION" "$service-sha-$RELEASE_COMMIT"; do
+              if grep -Fxq "$name" "$RUNNER_TEMP/tags"; then
+                formal="$image:$name"
+                if ! existing="$(oras resolve "$formal")"; then
+                  echo "::error::Could not verify whether immutable image $formal exists"
+                  exit 1
+                fi
+                if [[ "$existing" != "$digest" ]]; then
+                  echo "::error::Immutable image $formal already points to $existing, expected $digest"
+                  exit 1
+                fi
               fi
-              echo "Verified existing immutable image $formal at $digest"
-            elif grep -Eiq 'manifest unknown|no such manifest|not found' <<<"$inspect_output"; then
-              echo "Confirmed immutable image $formal is unused"
-            else
-              echo "::error::Could not verify whether immutable image $formal exists"
-              echo "$inspect_output"
-              exit 1
-            fi
+            done
           done
 
-          if git show-ref --verify --quiet "refs/tags/$tag"; then
-            echo "Reusing existing $tag at $RELEASE_COMMIT after an idempotent retry"
-          else
+          # Reserve the commit only after the complete set has passed preflight.
+          # Interrupted copies can resume from this commit without rebinding a version.
+          if ! git show-ref --verify --quiet "refs/tags/$tag"; then
+            git fetch origin main --no-tags
+            if [[ "$(git rev-parse refs/remotes/origin/main)" != "$RELEASE_COMMIT" ]]; then
+              echo "::error::Refusing to create new version tag $tag from stale main commit $RELEASE_COMMIT"
+              exit 1
+            fi
             git config user.name "github-actions[bot]"
             git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
             git tag -a "$tag" "$RELEASE_COMMIT" -m "TradeMind $tag" -m "Automated release from main commit $RELEASE_COMMIT."
             git push origin "refs/tags/$tag"
           fi
+
           for service in backend admin collector; do
-            case "$service" in
-              backend) digest="$BACKEND_DIGEST" ;;
-              admin) digest="$ADMIN_DIGEST" ;;
-              collector) digest="$COLLECTOR_DIGEST" ;;
-            esac
-            image="$REGISTRY/$NAMESPACE/$IMAGE_NAME"
+            var="${service^^}_DIGEST"
+            digest="${!var}"
+            layout="$RUNNER_TEMP/layouts/oci-$service-$RELEASE_COMMIT"
             formal="$image:$service-main-v$RELEASE_VERSION"
-            if ! docker buildx imagetools inspect "$formal" >/dev/null 2>&1; then
-              docker buildx imagetools create "$image:$service-sha-$RELEASE_COMMIT@$digest" --tag "$formal"
+            if ! grep -Fxq "$service-main-v$RELEASE_VERSION" "$RUNNER_TEMP/tags"; then
+              # Do not synthesize sha256-* fallback tags for attached attestations.
+              oras cp --from-oci-layout --to-distribution-spec v1.1-referrers-api "$layout@$digest" "$formal"
             fi
+            [[ "$(oras resolve "$formal")" == "$digest" ]] || { echo "::error::Version digest mismatch: $formal"; exit 1; }
           done
 
-      - name: Promote verified release images
-        env:
-          NAMESPACE: ${{ github.repository_owner }}
+      - name: Attach SHA and main aliases only to verified formal versions
         shell: bash
         run: |
           set -Eeuo pipefail
+          image="$REGISTRY/$NAMESPACE/$IMAGE_NAME"
+          for service in backend admin collector; do
+            var="${service^^}_DIGEST"
+            digest="${!var}"
+            if ! grep -Fxq "$service-sha-$RELEASE_COMMIT" "$RUNNER_TEMP/tags"; then
+              oras tag "$image@$digest" "$service-sha-$RELEASE_COMMIT"
+            fi
+            [[ "$(oras resolve "$image:$service-sha-$RELEASE_COMMIT")" == "$digest" ]]
+          done
           git fetch origin main --no-tags
           current_main="$(git rev-parse refs/remotes/origin/main)"
           if [[ "$current_main" != "$RELEASE_COMMIT" ]]; then
@@ -187,19 +209,13 @@ jobs:
             exit 0
           fi
           for service in backend admin collector; do
-            case "$service" in
-              backend) digest="$BACKEND_DIGEST" ;;
-              admin) digest="$ADMIN_DIGEST" ;;
-              collector) digest="$COLLECTOR_DIGEST" ;;
-            esac
-            image="$REGISTRY/$NAMESPACE/$IMAGE_NAME"
-            source="$image:$service-sha-$RELEASE_COMMIT@$digest"
-            docker buildx imagetools create "$source" --tag "$image:$service-main"
+            var="${service^^}_DIGEST"
+            digest="${!var}"
+            oras tag "$image@$digest" "$service-main"
+            [[ "$(oras resolve "$image:$service-main")" == "$digest" ]]
           done
 
       - name: Prepare release notes
-        env:
-          NAMESPACE: ${{ github.repository_owner }}
         shell: bash
         run: |
           set -Eeuo pipefail
@@ -229,7 +245,7 @@ jobs:
             echo 'Confirm database compatibility and use `deploy/scripts/rollback-production.sh` with the previous verified release references and the required approvals.'
           } > release-body.md
 
-      - name: Create or update GitHub Release
+      - name: Create GitHub Release
         uses: actions/github-script@v9
         env:
           RELEASE_TAG: v${{ env.RELEASE_VERSION }}
@@ -240,36 +256,15 @@ jobs:
             const fs = require('node:fs');
             const tag = process.env.RELEASE_TAG;
             const body = fs.readFileSync('release-body.md', 'utf8');
-            let release;
-            try {
-              release = await github.rest.repos.getReleaseByTag({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                tag,
-              });
-            } catch (error) {
-              if (error.status !== 404) throw error;
-              release = await github.rest.repos.createRelease({
-                owner: context.repo.owner,
-                repo: context.repo.repo,
-                tag_name: tag,
-                target_commitish: process.env.RELEASE_COMMIT,
-                name: `TradeMind ${tag}`,
-                body,
-                draft: false,
-                prerelease: false,
-                generate_release_notes: false,
-              });
-              core.info(`Created release ${release.data.html_url}`);
-              return;
-            }
-            await github.rest.repos.updateRelease({
+            const release = await github.rest.repos.createRelease({
               owner: context.repo.owner,
               repo: context.repo.repo,
-              release_id: release.data.id,
+              tag_name: tag,
+              target_commitish: process.env.RELEASE_COMMIT,
               name: `TradeMind ${tag}`,
               body,
               draft: false,
               prerelease: false,
+              generate_release_notes: false,
             });
-            core.info(`Updated existing release ${release.data.html_url} after an idempotent retry`);
+            core.info(`Created release ${release.data.html_url}`);

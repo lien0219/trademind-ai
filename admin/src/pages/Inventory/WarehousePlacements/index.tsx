@@ -210,7 +210,6 @@ export default function WarehousePlacementsPage() {
               aria-label={tr("选择仓库")}
               value={warehouseId || undefined}
               placeholder={tr("选择仓库")}
-              style={{ width: 220, maxWidth: '100%' }}
               options={warehouses.map((row) => ({ value: row.id, label: `${row.code} · ${row.name}` }))}
               onChange={setWarehouseId}
             />

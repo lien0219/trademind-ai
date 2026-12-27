@@ -114,7 +114,7 @@ export function TaobaoTmallLoginPanel({ loginUrl, compact, onAuthChange }: Props
             {authStatus?.message ? (
               <Typography.Text type="secondary">{authStatus.message}</Typography.Text>
             ) : null}
-            <Space wrap>
+            <Space wrap className="tm-action-space">
               <Button size="small" onClick={() => void loadAuthStatus()} loading={authChecking}>
                 {tr("重新检测")}</Button>
               <Button size="small" type="primary" onClick={() => void handleOpenLogin()} loading={loginOpening}>

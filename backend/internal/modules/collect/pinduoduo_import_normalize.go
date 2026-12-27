@@ -73,6 +73,7 @@ func normalizePinduoduoImport(source string, n *normalizedProduct, fullJSON json
 		fullJSON = markCompatibilitySKUAsPartialResult(fullJSON)
 	}
 
+	params.FullNormalizedJSON = fullJSON
 	return params, fullJSON
 }
 

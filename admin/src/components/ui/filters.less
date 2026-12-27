@@ -1,0 +1,135 @@
+.tm-table-filter-bar {
+  display: flex;
+  align-items: center;
+  justify-content: flex-start;
+  width: 100%;
+  flex-wrap: wrap;
+  gap: 8px;
+}
+
+/* Table filters and standalone filter rows share widths, not fixed field heights.
+   Ant owns search addons, affixes, validation, multi-value wrapping and focus. */
+.tm-table-filter-bar,
+.tm-filter-fields {
+  min-width: 0;
+  max-width: 100%;
+  font-size: var(--ant-font-size);
+  font-weight: normal;
+
+  &.ant-space {
+    width: 100%;
+  }
+
+  > .ant-space {
+    flex: 1 1 min-content;
+  }
+
+  .ant-space,
+  .ant-space-item {
+    min-width: 0;
+    max-width: 100%;
+  }
+
+  .ant-select,
+  .ant-picker {
+    width: var(--tm-filter-width);
+    max-width: 100%;
+  }
+
+  .ant-input-search,
+  .ant-space-item > .ant-input,
+  .ant-space-item > .ant-input-affix-wrapper {
+    width: var(--tm-search-width);
+    max-width: 100%;
+  }
+
+  .ant-picker-range {
+    width: var(--tm-range-width);
+  }
+}
+
+// Align the trailing action group as a unit. Do not separate buttons within it.
+.tm-table-filter-bar > .ant-space,
+.tm-filter-fields {
+  > .ant-space-item:last-child:has(> .ant-btn, > .tm-action-space) {
+    margin-inline-start: auto;
+  }
+}
+
+.tm-pro-table .tm-table-actions > .ant-space-horizontal {
+  justify-content: flex-end;
+}
+
+.tm-pro-table.tm-pro-table--has-filter-bar {
+  .ant-pro-table-list-toolbar-container {
+    align-items: flex-end;
+    flex-wrap: wrap;
+    row-gap: 8px;
+  }
+
+  .ant-pro-table-list-toolbar-left,
+  .ant-pro-table-list-toolbar-title {
+    min-width: 0;
+    max-width: 100%;
+    flex: 1 1 auto;
+  }
+
+  .ant-pro-table-list-toolbar-left {
+    flex-basis: 320px;
+  }
+
+  // Reserve the width of the command group before wrapping filters.
+  .ant-pro-table-list-toolbar-right {
+    flex: 0 0 auto;
+    align-self: flex-end;
+  }
+}
+
+.tm-page-container .ant-pro-table-list-toolbar-right {
+  margin-inline-start: auto;
+
+  &,
+  > div {
+    max-width: 100%;
+    justify-content: flex-end;
+    flex-wrap: wrap;
+  }
+}
+
+@media (max-width: 768px) {
+  .ant-pro-table.tm-pro-table.tm-pro-table--has-filter-bar {
+    .ant-pro-table-list-toolbar-container {
+      align-items: stretch;
+    }
+
+    .ant-pro-table-list-toolbar-left,
+    .ant-pro-table-list-toolbar-title {
+      flex-basis: 100%;
+      width: 100%;
+      min-width: 0;
+      justify-content: flex-start;
+    }
+  }
+}
+
+@media (max-width: 575px) {
+  .tm-table-filter-bar,
+  .tm-filter-fields {
+    --tm-filter-width: 100%;
+    --tm-search-width: 100%;
+    --tm-range-width: 100%;
+
+    > .ant-space {
+      flex-basis: 100%;
+    }
+
+    .ant-space-item:has(> .ant-select) {
+      flex: 1 1 calc(50% - 4px);
+    }
+
+    .ant-space-horizontal,
+    .ant-space-item:has(> .ant-picker, > .ant-input-search, > .ant-input-affix-wrapper, > .ant-input, > .ant-space) {
+      width: 100%;
+    }
+  }
+}

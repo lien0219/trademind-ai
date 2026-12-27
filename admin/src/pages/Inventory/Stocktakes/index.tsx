@@ -171,7 +171,7 @@ export default function StocktakesPage() {
     <TmPageContainer title={tr("库存盘点")} extra={<TmPageHeaderExtra><Button type="primary" icon={<PlusOutlined />} disabled={!canOperate} onClick={openCreate}>{tr("新建盘点")}</Button></TmPageHeaderExtra>}>
       {!canOperate ? <Alert type="info" showIcon message={tr("当前账号为只读模式，可查看盘点记录但不能创建或修改盘点。")} style={{ marginBottom: 16 }} /> : null}
       {error ? <ErrorAlert title={error} /> : null}
-      <TmProTable<InventoryStocktake> rowKey="id" actionRef={actionRef} columns={columns} search={false} scroll={{ x: 1120 }} cardBordered locale={{ emptyText: tr("暂无库存盘点记录") }} filterBar={<Select aria-label={tr("盘点状态")} allowClear placeholder={tr("全部状态")} value={status} style={{ width: 140 }} options={Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.label() }))} onChange={setStatus} />} request={async (params) => {
+      <TmProTable<InventoryStocktake> rowKey="id" actionRef={actionRef} columns={columns} search={false} scroll={{ x: 1120 }} cardBordered locale={{ emptyText: tr("暂无库存盘点记录") }} filterBar={<Select aria-label={tr("盘点状态")} allowClear placeholder={tr("全部状态")} value={status} options={Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.label() }))} onChange={setStatus} />} request={async (params) => {
         try { const result = await queryInventoryStocktakes({ page: params.current, pageSize: params.pageSize, status }); setError(''); return { data: result.list ?? [], success: true, total: result.total ?? 0 }; }
         catch (nextError) { const msg = (nextError as Error)?.message || tr('盘点列表加载失败'); setError(msg); message.error(msg); return { data: [], success: false, total: 0 }; }
       }} />
@@ -193,7 +193,7 @@ export default function StocktakesPage() {
             <Col xs={24} sm={14}><Typography.Text strong>{item.skuCode || item.productSkuId}</Typography.Text><br /><Typography.Text type="secondary">{tr("账面")} {item.snapshotOnHand}{tr("，预占")} {item.snapshotReserved}{tr("，残损")} {item.snapshotDamaged}</Typography.Text></Col>
             <Col xs={24} sm={10}><Space.Compact block><InputNumber aria-label={trFormat("{value0}实盘数量", { value0: item.skuCode || item.productSkuId })} min={0} precision={0} disabled={!canOperate || detail.status !== 'counting' || submitting} value={countDrafts[item.id]} placeholder={tr("实盘数量")} style={{ width: '100%' }} onChange={(value) => setCountDrafts((current) => ({ ...current, [item.id]: value }))} /><Button aria-label={trFormat("保存{value0}实盘数量", { value0: item.skuCode || item.productSkuId })} icon={<SaveOutlined />} disabled={!canOperate || detail.status !== 'counting' || submitting || !Number.isInteger(countDrafts[item.id]) || countDrafts[item.id] === item.countedOnHand} onClick={() => void updateCount(item)}>{tr("保存")}</Button></Space.Compact></Col>
           </Row>)}
-          <Space wrap>
+          <Space wrap className="tm-action-space">
             {canOperate && detail.status === 'counting' ? <Button disabled={hasUnsavedCounts} onClick={() => action(detail, 'submit')}>{tr("提交审核")}</Button> : null}
             {canApprove && detail.status === 'pending_review' ? <Button onClick={() => action(detail, 'approve')}>{tr("审核通过")}</Button> : null}
             {canOperate && detail.status === 'approved' ? <Button type="primary" onClick={() => action(detail, 'post')}>{tr("过账")}</Button> : null}

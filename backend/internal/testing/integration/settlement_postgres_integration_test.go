@@ -4,12 +4,17 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/database"
+	"github.com/trademind-ai/trademind/backend/internal/modules/cashflow"
+	"github.com/trademind-ai/trademind/backend/internal/modules/order"
+	"github.com/trademind-ai/trademind/backend/internal/modules/procurement"
 	"github.com/trademind-ai/trademind/backend/internal/modules/settlement"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/testing/postgrestest"
@@ -30,6 +35,9 @@ func TestSettlementPostgresConcurrentImportConstraints(t *testing.T) {
 	db := harness.DB
 	require.NoError(t, database.AutoMigrate(db))
 	require.NoError(t, database.AutoMigrate(db))
+	require.True(t, db.Migrator().HasColumn(&settlement.ReceiptEntry{}, "OccurredOn"))
+	require.True(t, db.Migrator().HasColumn(&procurement.PayableEntry{}, "OccurredOn"))
+	require.True(t, db.Migrator().HasIndex(&cashflow.Snapshot{}, "ux_cash_snapshot_key"))
 	require.True(t, db.Migrator().HasIndex(&settlement.Import{}, "ux_settlement_import_idempotency"))
 	require.True(t, db.Migrator().HasIndex(&settlement.Import{}, "ux_settlement_import_file"))
 	require.True(t, db.Migrator().HasIndex(&settlement.Transaction{}, "ux_settlement_external_transaction"))
@@ -109,4 +117,73 @@ func TestSettlementPostgresConcurrentImportConstraints(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, list.Total)
 	require.Len(t, list.List, 1)
+
+	t.Run("only one competing receipt can consume a revision", func(t *testing.T) {
+		for _, idx := range []string{"ux_receipt_seq", "ux_receipt_command", "ux_receipt_reference"} {
+			require.True(t, db.Migrator().HasIndex(&settlement.ReceiptEntry{}, idx))
+		}
+		local := order.Order{TenantID: tenantID, ShopID: &shopRow.ID, Platform: "manual", OrderNo: "SO-PG-1", Status: "paid", PaymentStatus: "paid", Currency: "CNY", TotalAmount: 100}
+		require.NoError(t, db.Create(&local).Error)
+		svc := &settlement.Service{DB: db}
+		read := func() settlement.Receivable {
+			result, err := svc.Receivables(t.Context(), tenantID, settlement.Scope{}, settlement.ReceivableQuery{ID: list.List[0].ID})
+			require.NoError(t, err)
+			return result.Rows[0]
+		}
+		row := read()
+		require.Equal(t, "unconfirmed", row.State)
+		actor := uuid.New()
+		write := func(cmd settlement.ReceiptCommand) error {
+			_, err := svc.RecordReceipt(t.Context(), tenantID, settlement.Scope{}, list.List[0].ID, actor, cmd, func(*gorm.DB, *settlement.ReceiptEntry) error { return nil })
+			return err
+		}
+		require.NoError(t, write(settlement.ReceiptCommand{Kind: "confirm", Currency: "CNY", ShopID: shopRow.ID, Reference: "OPEN", AmountMinor: "0", DueDate: time.Now().UTC().AddDate(0, 0, 3).Format(time.DateOnly), RefundTreatment: "none", ExpectedVersion: row.Version, IdempotencyKey: "opening-pg"}))
+		row = read()
+		require.Equal(t, int64(9300), *row.Outstanding)
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		for _, ref := range []string{"PAYMENT-1", "PAYMENT-2"} {
+			go func(ref string) {
+				<-start
+				results <- write(settlement.ReceiptCommand{Kind: "receipt", Currency: "CNY", ShopID: shopRow.ID, Reference: ref, OccurredOn: time.Now().UTC().Format(time.DateOnly), AmountMinor: "3000", ExpectedVersion: row.Version, IdempotencyKey: ref})
+			}(ref)
+		}
+		close(start)
+		first, second := <-results, <-results
+		require.True(t, first == nil && errors.Is(second, settlement.ErrConflict) || second == nil && errors.Is(first, settlement.ErrConflict), "unexpected results: %v, %v", first, second)
+		updated := read()
+		require.Len(t, updated.Entries, 2)
+		require.Equal(t, int64(6300), *updated.Outstanding)
+		flow := cashflow.Service{DB: db, Receipts: settlement.ReceiptFacts, Payments: procurement.PaymentFacts}
+		scope := cashflow.Scope{Tenant: tenantID, Actor: actor, Incoming: true, Outgoing: true, Save: true, Suppliers: true, Warehouses: true}
+		day := updated.Entries[1].OccurredOn
+		report, err := flow.Overview(t.Context(), scope, cashflow.Query{Start: day, End: day, View: "entries", Basis: "actual", Interval: "day", Page: 1, Size: 20})
+		require.NoError(t, err)
+		require.Len(t, report.Rows, 1)
+		require.Equal(t, "3000", report.Currencies[0].Current.Net)
+		in := cashflow.SaveRequest{Currency: "CNY", Days: 7, IdempotencyKey: uuid.New()}
+		fail := errors.New("audit failed")
+		_, err = flow.Save(t.Context(), scope, in, func(*gorm.DB, cashflow.Snapshot) error { return fail })
+		require.ErrorIs(t, err, fail)
+		history, err := flow.History(t.Context(), scope, 1)
+		require.NoError(t, err)
+		require.Empty(t, history)
+		calls := 0
+		audit := func(*gorm.DB, cashflow.Snapshot) error { calls++; return nil }
+		saved, err := flow.Save(t.Context(), scope, in, audit)
+		require.NoError(t, err)
+		again, err := flow.Save(t.Context(), scope, in, audit)
+		require.NoError(t, err)
+		require.Equal(t, saved.ID, again.ID)
+		require.Error(t, db.Exec(`UPDATE cash_forecast_snapshots SET currency='USD' WHERE id=?`, saved.ID).Error)
+		require.Error(t, db.Exec(`DELETE FROM cash_forecast_snapshots WHERE id=?`, saved.ID).Error)
+		require.Equal(t, 1, calls)
+		review, err := flow.Compare(t.Context(), scope, saved.ID, 1)
+		require.NoError(t, err)
+		require.Equal(t, "6300", review.Expected.In)
+		require.Nil(t, review.Delta)
+		scope.Tenant++
+		_, err = flow.Compare(t.Context(), scope, saved.ID, 1)
+		require.Error(t, err)
+	})
 }

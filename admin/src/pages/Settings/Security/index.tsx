@@ -612,7 +612,7 @@ export default function SecuritySettingsPage() {
                   <Text type="secondary">{trFormat("已处理 {value0} / {value1}，成功 {value2}，跳过 {value3}，失败 {value4}", { value0: rotationJob.processedRecords, value1: rotationJob.totalRecords, value2: rotationJob.reencryptedRecords, value3: rotationJob.skippedRecords, value4: rotationJob.failedRecords })}</Text>
                 </Col>
               </Row>
-              <Space style={{ marginTop: 12 }} wrap>
+              <Space className="tm-action-space" style={{ marginTop: 12 }} wrap>
                 {rotationJob.status === 'running' ? (
                   <Button
                     onClick={async () => {
@@ -812,7 +812,7 @@ export default function SecuritySettingsPage() {
           </ProCard>
 
           <ProCard variant="outlined" className="tm-system-settings__footer">
-            <Space wrap>
+            <Space wrap className="tm-action-space">
               <Button type="primary" htmlType="submit" loading={loading} icon={<SaveOutlined />}>{tr("保存配置")}</Button>
               <Button icon={<ReloadOutlined />} onClick={() => void loadSettings()} disabled={loading}>{tr("重新加载")}</Button>
             </Space>

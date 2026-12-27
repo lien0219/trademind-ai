@@ -12,10 +12,9 @@ describe("TradeMind API contract registry", () => {
   });
 
   it("covers core Admin production endpoints", () => {
-    const routes = new Set(contracts.endpoints.map(routeKey));
-
-    expect(routes).toEqual(
-      new Set([
+    const routes = contracts.endpoints.map(routeKey);
+    const expectedRoutes = new Set(
+      [
         "DELETE /api/v1/admin/users/:id",
         "DELETE /api/v1/admin/roles/:code",
         "DELETE /api/v1/tenant/invitations/:id",
@@ -26,6 +25,18 @@ describe("TradeMind API contract registry", () => {
         "GET /api/v1/platform/tenants/:id/audit",
         "GET /api/v1/tenant/current",
         "GET /api/v1/tenant/invitations",
+        "GET /api/v1/tenant/mcp",
+        "POST /api/v1/tenant/mcp/clients/:id/manage",
+        "GET /api/v1/tenant/mcp/events",
+        "GET /api/v1/tenant/mcp/stats",
+        "GET /api/v1/tenant/mcp/diagnostics",
+        "GET /api/v1/tenant/mcp/reviews/:id/preview",
+        "POST /api/v1/tenant/mcp/reviews/:id/reconcile",
+        "PUT /api/v1/tenant/mcp/policy",
+        "POST /api/v1/tenant/mcp/clients",
+        "POST /api/v1/tenant/mcp/clients/:id/revoke",
+        "POST /api/v1/tenant/mcp/reviews/:id/decide",
+        "POST /api/v1/tenant/mcp/consent",
         "GET /api/v1/tenant/members",
         "GET /api/v1/image/providers",
         "GET /api/v1/warehouses",
@@ -68,6 +79,7 @@ describe("TradeMind API contract registry", () => {
         "POST /api/v1/inventory/stocktakes/:id/post",
         "POST /api/v1/inventory/stocktakes/:id/cancel",
         "GET /api/v1/orders",
+        "GET /api/v1/finance/profit-analysis",
         "GET /api/v1/order-profits",
         "GET /api/v1/order-profits/:orderId",
         "GET /api/v1/warehouse-fee-rate-cards",
@@ -90,6 +102,12 @@ describe("TradeMind API contract registry", () => {
         "POST /api/v1/advertising-fees/:id/adjustments/:adjustmentId/reverse",
         "POST /api/v1/settlement-imports/preview",
         "POST /api/v1/settlement-imports",
+        "GET /api/v1/finance/cash-flow",
+        "GET /api/v1/finance/cash-flow/snapshots",
+        "GET /api/v1/finance/cash-flow/snapshots/:id",
+        "POST /api/v1/finance/cash-flow/snapshots",
+        "GET /api/v1/settlement-receivables",
+        "POST /api/v1/settlement-receivables/:id/entries",
         "GET /api/v1/settlement-reconciliation",
         "GET /api/v1/settlement-reconciliation/:id",
         "GET /api/v1/orders/warehouse-allocations",
@@ -134,6 +152,11 @@ describe("TradeMind API contract registry", () => {
         "POST /api/v1/tenant/invitations/accept",
         "POST /api/v1/tenant/members/leave",
         "GET /api/v1/purchase-orders",
+        "GET /api/v1/procurement/payables",
+        "GET /api/v1/procurement/supplier-statement",
+        "GET /api/v1/purchase-orders/:id/payable",
+        "POST /api/v1/purchase-orders/:id/payable-entries",
+        "GET /api/v1/procurement/supplier-performance",
         "GET /api/v1/procurement/replenishment-suggestions",
         "POST /api/v1/purchase-orders",
         "POST /api/v1/purchase-orders/from-replenishment",
@@ -185,8 +208,45 @@ describe("TradeMind API contract registry", () => {
         "PUT /api/v1/customer/shops/:shopId/auto-reply-policy",
         "GET /api/v1/customer/shops/:shopId/auto-reply-runs",
         "POST /api/v1/customer/conversations/:id/send-platform-message",
-      ]),
+      ],
     );
+
+    expect(new Set(routes)).toEqual(expectedRoutes);
+    // Set equality alone would hide duplicate method/path registrations.
+    expect(routes).toHaveLength(expectedRoutes.size);
+  });
+
+  it("requires both original ledgers for enterprise cash forecasts and rejects client amounts by contract", () => {
+    const find = (key: string) => contracts.endpoints.find((item) => routeKey(item) === key);
+    expect(find("GET /api/v1/finance/cash-flow")).toMatchObject({
+      sourcePermissions: { in: ["settlement.view", "settlement.receivable_view"], out: ["procurement.view", "procurement.payable_view"] },
+      maxGroups: 5000, maxOrders: 2000, externalWrites: false,
+    });
+    expect(find("POST /api/v1/finance/cash-flow/snapshots")).toMatchObject({
+      tenantAdmin: true, requiredPermission: "settlement.receivable_record", additionalPermissions: expect.arrayContaining(["procurement.payable_record"]),
+      requestBody: ["currency", "days", "idempotencyKey"], appendOnly: true, externalWrites: false,
+    });
+  });
+
+  it("separates local payable evidence from procurement and external payment permissions", () => {
+    const endpoint = (key: string) => contracts.endpoints.find((item) => routeKey(item) === key);
+    expect(endpoint("GET /api/v1/procurement/payables")).toMatchObject({
+      auth: true, requiredPermission: "procurement.payable_view", additionalPermission: "procurement.view",
+      query: ["supplierId", "warehouseId", "mode"], requiredResponseFields: ["asOf", "total", "counts", "orders"],
+      moneyEncoding: "minor-unit-string", maxOrders: 2000, externalWrites: false,
+    });
+    expect(endpoint("GET /api/v1/procurement/supplier-statement")).toMatchObject({
+      requiredPermission: "procurement.payable_view", additionalPermissions: ["procurement.view", "supplier.view"], query: ["supplierId"],
+    });
+    expect(endpoint("GET /api/v1/purchase-orders/:id/payable")).toMatchObject({
+      requiredPermission: "procurement.payable_view", additionalPermission: "procurement.view",
+      nullableMoneyFields: ["receivedMinor", "returnedMinor", "paidMinor", "outstandingMinor", "creditMinor"],
+    });
+    expect(endpoint("POST /api/v1/purchase-orders/:id/payable-entries")).toMatchObject({
+      requiredPermission: "procurement.payable_record", additionalPermissions: ["procurement.view", "procurement.payable_view"],
+      entryKinds: ["confirm", "payment", "reverse"], moneyEncoding: "minor-unit-string", externalWrites: false,
+      requestBody: ["kind", "currency", "amountMinor", "occurredOn", "dueDate", "reference", "reverses", "expectedVersion", "idempotencyKey"],
+    });
   });
 
   it("defines ERP master data, state transition, and idempotent receipt contracts", () => {
@@ -242,16 +302,36 @@ describe("TradeMind API contract registry", () => {
     expect(endpoint("POST /api/v1/purchase-returns/:id/complete")?.requestBody).toEqual(["expectedRevision", "idempotencyKey", "reason"]);
   });
 
+  it("keeps follow-up and supplier metrics read-only with explicit scopes", () => {
+    const orders = contracts.endpoints.find((item) => routeKey(item) === "GET /api/v1/purchase-orders");
+    expect(orders?.query).toEqual(["page", "pageSize", "orderNo", "supplierId", "warehouseId", "status", "minWaitingDays", "pendingSkuId"]);
+    expect(orders?.requiredResponseFields).toEqual(["list", "total", "followUp"]);
+    const performance = contracts.endpoints.find((item) => routeKey(item) === "GET /api/v1/procurement/supplier-performance");
+    expect(performance).toMatchObject({
+      auth: true, query: ["supplierId"], requiredPermission: "procurement.view", additionalPermission: "supplier.view",
+      requiredResponseFields: ["supplierId", "sampleSize", "hasMore", "currencies", "priceChanges", "excluded"],
+    });
+  });
+
   it("defines the warehouse-bound replenishment and confirmed-draft contracts", () => {
     const endpoint = (key: string) => contracts.endpoints.find((item) => routeKey(item) === key);
     expect(endpoint("GET /api/v1/procurement/replenishment-suggestions")?.query).toEqual([
       "warehouseId",
       "keyword",
       "status",
+      "analysisDays",
+      "risk",
+      "health",
       "page",
       "pageSize",
       "format",
     ]);
+    const analysis = endpoint("GET /api/v1/procurement/replenishment-suggestions")?.analysis;
+    expect(analysis?.days).toEqual([7, 30, 90]);
+    expect(analysis?.healthLimit).toBe(5000);
+    expect(analysis?.additionalPermission).toBe("inventory.view");
+    expect(analysis?.risk).toEqual(expect.arrayContaining(["ledger_gap", "short_history", "no_outbound", "slow_moving", "lead_shortfall"]));
+    expect(analysis?.requiredFields).toEqual(["analysisAsOf", "list[].analysis.days", "list[].analysis.risk"]);
     expect(endpoint("GET /api/v1/procurement/replenishment-suggestions")?.requiredPermission).toBe("procurement.view");
     expect(endpoint("POST /api/v1/purchase-orders/from-replenishment")?.requestBody).toEqual([
       "idempotencyKey",
@@ -813,7 +893,6 @@ describe("TradeMind API contract registry", () => {
   });
 
   it("marks every protected Admin endpoint as authenticated", () => {
-    expect(contracts.endpoints).toHaveLength(169);
     expect(
       contracts.endpoints.every((endpoint) => endpoint.auth === true),
     ).toBe(true);
@@ -874,7 +953,15 @@ describe("TradeMind API contract registry", () => {
     expect(list?.readonly).toBe(true);
     expect(list?.externalWrite).toBe(false);
     expect(list?.nullableMoneyFields).toContain("estimatedProfitMinor");
-    expect(detail?.formulaVersion).toBe("order_profit_estimate_v5");
+    expect(detail?.formulaVersion).toBe("order_profit_estimate_v6");
+    expect(endpoint("GET /api/v1/finance/profit-analysis")).toMatchObject({
+      auth: true, requiredPermission: "order_profit.view", readonly: true, externalWrite: false,
+      dimensions: ["shop", "platform", "product", "sku"], maxRows: 5000,
+      query: ["orderNo", "platform", "shopId", "warehouseId", "currency", "status", "start", "end", "mode", "allocation"],
+      overviewMaxRows: 30000, allocationVersion: "sales_units_v1",
+      formulaVersion: detail?.formulaVersion,
+      nullableMoneyFields: ["verifiedRevenueMinor", "verifiedProfitMinor", "marginBps", "grossMarginBps"],
+    });
     expect(detail?.advertisingFeePolicy).toBe("confirmed_excluded_shop_day_allocation_plus_append_only_adjustments");
     expect(detail?.warehouseFeePolicy).toBe("confirmed_snapshot_plus_append_only_adjustments");
     expect(detail?.statusEnum).toEqual(["complete", "pending", "mismatch", "blocked"]);
@@ -886,6 +973,22 @@ describe("TradeMind API contract registry", () => {
       "currency_mismatch",
       "invalid",
     ]);
+  });
+
+  it("requires scoped manual receipt confirmation, independent of settlement import", () => {
+    const endpoint = (key: string) => contracts.endpoints.find((item) => routeKey(item) === key);
+    expect(endpoint("GET /api/v1/settlement-receivables")).toMatchObject({
+      auth: true, requiredPermission: "settlement.receivable_view", additionalPermission: "settlement.view",
+      query: ["shopId", "id", "mode"], requiredResponseFields: ["asOf", "total", "counts", "allStores", "forecast", "rows"],
+      externalWrites: false, maxGroups: 5000,
+    });
+    expect(endpoint("POST /api/v1/settlement-receivables/:id/entries")).toMatchObject({
+      requiredPermission: "settlement.receivable_record", additionalPermissions: ["settlement.view", "settlement.receivable_view"],
+      shopScope: "operate/manage", moneyEncoding: "minor-unit-string", externalWrites: false,
+      requestBody: ["kind", "shopId", "currency", "amountMinor", "occurredOn", "dueDate", "refundTreatment", "reference", "reverses", "expectedVersion", "idempotencyKey"],
+      entryKinds: ["confirm", "review", "receipt", "reverse"],
+    });
+    expect(endpoint("GET /api/v1/procurement/payables")).toMatchObject({ modes: ["summary", "forecast"] });
   });
 
   it("keeps settlement preview read-only and confirmation append-only", () => {

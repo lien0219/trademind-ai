@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { canAccessPath, filterMenuByPermission } from '../menuAccess';
 import { setLanguage } from '@/i18n';
+import routes from '../../../config/routes';
 
 const opsMenu = [{
   path: '/ops',
@@ -13,6 +14,37 @@ const opsMenu = [{
 }];
 
 describe('permission filtered menus', () => {
+  it('requires original cash permissions and keeps tenant zero and limited purchases out', () => {
+    const path = '/finance/cash-flow';
+    const role = 'r_0123456789abcdef01234567';
+    const grants = ['settlement.view', 'settlement.receivable_view'];
+    expect(canAccessPath(path, role, grants, false, 1)).toBe(true);
+    expect(canAccessPath(path, role, grants, false, 0)).toBe(false);
+    expect(canAccessPath(path, role, ['procurement.view', 'procurement.payable_view'], false, 1)).toBe(false);
+    for (const grant of grants) expect(canAccessPath(path, role, [grant], false, 1)).toBe(false);
+  });
+
+  it('keeps receivable access separate from settlement imports, payables and tenant zero', () => {
+    const path = '/finance/receivables';
+    const role = 'r_0123456789abcdef01234567';
+    const grants = ['settlement.view', 'settlement.receivable_view'];
+    expect(canAccessPath(path, role, grants)).toBe(true);
+    expect(canAccessPath(path, role, grants, true, 0)).toBe(false);
+    for (const grant of grants) expect(canAccessPath(path, role, [grant])).toBe(false);
+    expect(canAccessPath(path, role, ['settlement.view', 'settlement.import', 'procurement.payable_view'])).toBe(false);
+  });
+
+  it('requires both procurement and payable access, without granting unrelated finance views', () => {
+    const path = '/finance/payables';
+    const role = 'r_0123456789abcdef01234567';
+    const grants = ['procurement.payable_view', 'procurement.view'];
+    expect(canAccessPath('/finance', role, grants)).toBe(true);
+    expect(canAccessPath(path, role, grants)).toBe(true);
+    expect(canAccessPath(path, role, grants, true, 0)).toBe(false);
+    expect(canAccessPath('/finance/order-profits', role, grants)).toBe(false);
+    for (const grant of grants) expect(canAccessPath(path, role, [grant])).toBe(false);
+  });
+
   it('translates hidden detail breadcrumbs while preserving their route metadata', () => {
     const detail = { path: '/customer/conversations/:id', name: 'AI 客服工作台', hideInMenu: true };
     try {
@@ -86,6 +118,40 @@ describe('tenant workbench navigation', () => {
   it('allows member management only when the effective role grants user.manage', () => {
     expect(canAccessPath('/tenant/members', 'admin', ['user.manage'])).toBe(true);
     expect(canAccessPath('/tenant/members', 'r_0123456789abcdef01234567', ['user.manage'])).toBe(true);
+  });
+});
+
+describe('settings menu', () => {
+  const children = routes.find((route) => route.path === '/settings')!.routes!
+    .map(({ path, name }) => ({ path, name }));
+  const menu = [{ name: '设置', path: '/settings', children }];
+
+  it('groups the real settings leaves once without inventing a route for a section', () => {
+    const sections = filterMenuByPermission(menu, 'admin', [], true, 101, true)[0].children!;
+    expect(sections.map((section) => section.name)).toEqual([
+      '配置状态中心', '系统与安全', '邮件与告警', 'AI 与采集', '业务规则', '平台与集成',
+    ]);
+    const paths = sections.flatMap((section) => section.children ?? [section]).map((item) => item.path);
+    expect(paths.sort()).toEqual(children.map((item) => item.path).sort());
+    expect(sections.slice(1).every((section) => !section.path && section.children!.length > 1)).toBe(true);
+  });
+
+  it('keeps single authorized destinations direct and omits empty sections', () => {
+    const tenant = filterMenuByPermission(menu, 'admin', ['user.manage'], false, 101);
+    expect(tenant[0].children?.map((item) => item.path)).toEqual(['/settings/users']);
+    const platform = filterMenuByPermission(menu, 'admin', ['settings.manage'], true, 0);
+    expect(platform[0].children?.map((item) => item.path)).toEqual(['/settings/config-status', '/settings/system']);
+    expect(filterMenuByPermission(menu, 'readonly', ['product.view'], false, 101)).toEqual([]);
+  });
+
+  it('translates the groups without changing their keys', () => {
+    try {
+      setLanguage('en-US');
+      const sections = filterMenuByPermission(menu, 'admin', [], true, 101, true)[0].children!;
+      expect(sections.find((item) => item.key === 'settings-notifications')?.name).toBe('Email & alerts');
+    } finally {
+      setLanguage('zh-CN');
+    }
   });
 });
 

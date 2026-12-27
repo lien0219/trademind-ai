@@ -10,22 +10,6 @@ import (
 	"gorm.io/gorm"
 )
 
-// SQL fragments for child tables (HardDeleteBase — no deleted_at column).
-const (
-	sqlMainImageExists = `EXISTS (
-		SELECT 1 FROM product_images pi
-		WHERE pi.product_id = products.id AND pi.image_type = ?
-	)`
-	sqlSKUExists = `EXISTS (
-		SELECT 1 FROM product_skus ps
-		WHERE ps.product_id = products.id
-	)`
-	sqlInvalidPriceSKU = `EXISTS (
-		SELECT 1 FROM product_skus ps2
-		WHERE ps2.product_id = products.id AND (ps2.price IS NULL OR ps2.price <= 0)
-	)`
-)
-
 type schemaFlags struct {
 	once              sync.Once
 	productSoftDelete bool

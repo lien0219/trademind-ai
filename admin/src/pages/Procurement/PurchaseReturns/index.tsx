@@ -87,7 +87,6 @@ export default function PurchaseReturnsPage() {
               allowClear
               placeholder={tr("全部状态")}
               value={status}
-              style={{ width: 140 }}
               options={Object.entries(RETURN_STATUS).map(([value, meta]) => ({ value, label: tr(meta.source) }))}
               onChange={setStatus}
             />

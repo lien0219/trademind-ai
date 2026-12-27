@@ -40,7 +40,7 @@ import {
   TmProTable,
 } from '@/components/ui';
 import { usePermission } from '@/hooks/usePermission';
-import { useUrlDrawerState } from '@/hooks/useUrlState';
+import { useUrlDrawerState, useUrlQueryState } from '@/hooks/useUrlState';
 import { listInventoryWarehouses, type InventoryWarehouse } from '@/services/inventory';
 import { formatProfitAmount } from '@/services/profitability';
 import {
@@ -106,6 +106,12 @@ function rateLabel(row: WarehouseFeeRateCard) {
 
 
 export default function WarehouseFeesPage() {
+  const { state } = useUrlQueryState<{ orderNo?: string }>(['orderNo']);
+  const orderNo = state.orderNo?.trim() || '';
+  return <WarehouseFeesWorkspace key={orderNo} initialOrderNo={orderNo} />;
+}
+
+function WarehouseFeesWorkspace({ initialOrderNo }: { initialOrderNo: string }) {
   useLanguage();
   const { can } = usePermission();
   const canManage = can(PERMISSIONS.WAREHOUSE_FEE_MANAGE);
@@ -138,10 +144,10 @@ export default function WarehouseFeesPage() {
   const [adjustmentForm] = Form.useForm<AdjustmentFormValues>();
   const [warehouses, setWarehouses] = useState<InventoryWarehouse[]>([]);
   const [warehouseError, setWarehouseError] = useState('');
-  const [candidateOrderNo, setCandidateOrderNo] = useState('');
+  const [candidateOrderNo, setCandidateOrderNo] = useState(initialOrderNo);
   const [candidateWarehouseID, setCandidateWarehouseID] = useState<string>();
   const [candidateError, setCandidateError] = useState('');
-  const [ledgerOrderNo, setLedgerOrderNo] = useState('');
+  const [ledgerOrderNo, setLedgerOrderNo] = useState(initialOrderNo);
   const [ledgerWarehouseID, setLedgerWarehouseID] = useState<string>();
   const [ledgerError, setLedgerError] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);
@@ -687,7 +693,7 @@ export default function WarehouseFeesPage() {
                   cardBordered
                   scroll={{ x: 1420 }}
                   toolBarRender={() => []}
-                  filterBar={<Space wrap className="tm-warehouse-fee-toolbar">
+                  filterBar={<Space wrap>
                     <Input.Search allowClear aria-label={tr("待登记订单号")} placeholder={tr("搜索订单号")} value={candidateOrderNo} onChange={(event) => setCandidateOrderNo(event.target.value)} onSearch={() => candidateActionRef.current?.reload()} />
                     <Select allowClear showSearch optionFilterProp="label" aria-label={tr("待登记仓库")} placeholder={tr("全部仓库")} value={candidateWarehouseID} options={warehouseOptions} onChange={(value) => { setCandidateWarehouseID(value); void candidateActionRef.current?.reload(); }} />
                   </Space>}
@@ -720,7 +726,7 @@ export default function WarehouseFeesPage() {
                   cardBordered
                   scroll={{ x: 1260 }}
                   toolBarRender={() => []}
-                  filterBar={<Space wrap className="tm-warehouse-fee-toolbar">
+                  filterBar={<Space wrap>
                     <Input.Search allowClear aria-label={tr("台账订单号")} placeholder={tr("搜索订单号")} value={ledgerOrderNo} onChange={(event) => setLedgerOrderNo(event.target.value)} onSearch={() => ledgerActionRef.current?.reload()} />
                     <Select allowClear showSearch optionFilterProp="label" aria-label={tr("台账仓库")} placeholder={tr("全部仓库")} value={ledgerWarehouseID} options={warehouseOptions} onChange={(value) => { setLedgerWarehouseID(value); void ledgerActionRef.current?.reload(); }} />
                   </Space>}

@@ -321,7 +321,7 @@ export default function AIImageBatchWizardPage() {
             </Card>
           )}
 
-          <Space style={{ marginTop: 16 }}>
+          <Space wrap className="tm-action-space" style={{ marginTop: 16 }}>
             <Button disabled={step === 0} onClick={() => setStep((s) => s - 1)}>
               {tr("上一步")}
             </Button>

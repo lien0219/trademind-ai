@@ -9,6 +9,7 @@ import { AUTH_TOKEN_KEY } from "../../src/constants/auth";
 import { THEME_MODE_STORAGE_KEY } from "../../src/theme/themeMode";
 import { ok } from "../mocks/envelope";
 import { e2eUser } from "../mocks/auth";
+import { EMPTY_SUMMARY } from "../../src/constants/dashboardDefaults";
 import { e2eTenant, mockTenantReads } from "../mocks/tenants";
 
 for (const viewport of [
@@ -18,6 +19,47 @@ for (const viewport of [
   { width: 768, height: 900 },
   { width: 375, height: 812 },
 ]) {
+  test(`@smoke reviews daily and weekly reports and current tasks at ${viewport.width}`, async ({ admin, page }) => {
+    await page.setViewportSize(viewport);
+    const reports: URLSearchParams[] = [];
+    let boardReads = 0;
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/api/v1/finance/profit-analysis') reports.push(url.searchParams);
+      if (url.pathname === '/api/v1/dashboard/product-operations') boardReads++;
+    });
+    await admin.goto('/dashboard/product-operations?productSource=1688');
+    await expect(page.getByText('商品运营概览', { exact: true })).toBeVisible();
+    expect(boardReads).toBe(1);
+    expect(reports).toHaveLength(0);
+    await page.getByRole('button', { name: '经营日报' }).click();
+    await expect(page.getByText('CNY 8.20', { exact: true })).toBeVisible();
+    expect(reports).toHaveLength(1);
+    expect(reports[0].get('mode')).toBe('overview');
+    expect(reports[0].has('productSource')).toBe(false);
+    await page.getByRole('button', { name: '对比上期' }).click();
+    await expect(page.getByText('较上期 CNY 0.00', { exact: true })).toHaveCount(2);
+    expect(reports).toHaveLength(2);
+    await expectNoRootOverflow(page);
+    await page.getByRole('button', { name: '经营周报' }).click();
+    const gap = page.getByRole('link', { name: '商品成本 · 1' });
+    await expect(gap).toBeVisible();
+    expect(reports).toHaveLength(3);
+    const target = new URL((await gap.getAttribute('href'))!, page.url());
+    expect(target.searchParams.get('start')).toBe(reports[2].get('start'));
+    expect(target.searchParams.get('end')).toBe(reports[2].get('end'));
+    expect(target.searchParams.get('currency')).toBe('CNY');
+    expect(target.searchParams.get('profitGap')).toBe('productCost');
+    await expectNoRootOverflow(page);
+    await page.getByRole('button', { name: '运营待办' }).click();
+    await expect(page.getByRole('link', { name: /待收满 7 天/ })).toHaveAttribute('href', /minWaitingDays=7/);
+    await expect(page.getByRole('link', { name: /今日待核算 · CNY/ })).toHaveAttribute('href', /profitFocus=pending/);
+    expect(reports).toHaveLength(4);
+    expect(reports.every((query) => query.get('mode') === 'overview' && !query.has('allocation'))).toBe(true);
+    await expectNoRootOverflow(page);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
   test(`@smoke keeps the page title readable above its description at ${viewport.width}`, async ({ admin, page }) => {
     await page.setViewportSize(viewport);
     await admin.goto("/collect/browser-profiles");
@@ -314,6 +356,86 @@ test.describe("@smoke Admin route smoke", () => {
     });
   }
 
+  test('does not request finance or procurement data for product-only viewers', async ({ admin, page }) => {
+    await page.route('**/api/v1/auth/profile', (route) => route.fulfill({ json: ok({
+      ...e2eUser, role: 'readonly', permissions: ['product.view'],
+    }) }));
+    const reads: string[] = [];
+    page.on('request', (request) => {
+      if (['/api/v1/finance/profit-analysis', '/api/v1/purchase-orders', '/api/v1/procurement/payables'].includes(new URL(request.url()).pathname)) reads.push(request.url());
+    });
+    await admin.goto('/dashboard/product-operations?view=week');
+    await expect(page.getByText('商品运营概览', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '经营周报' })).toHaveCount(0);
+    await page.getByRole('button', { name: '运营待办' }).click();
+    await expect(page.getByText('当前未列出待办事项')).toBeVisible();
+    await page.getByRole('checkbox', { name: '显示零项' }).check();
+    await expect(page.getByRole('link', { name: /待补 AI 标题/ })).toBeVisible();
+    await expect(page.getByRole('link', { name: /订单异常|低库存|待收满|待核算/ })).toHaveCount(0);
+    expect(reads).toEqual([]);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
+  test('retries only a missing procurement summary and keeps the other queue links', async ({ admin, page }) => {
+    let failed = true;
+    let profitReads = 0;
+    await page.route('**/api/v1/dashboard/product-operations*', (route) => route.fulfill({ json: ok({
+      summary: { ...EMPTY_SUMMARY, orderExceptionTotal: 5, outOfStockSkus: 2 },
+    }) }));
+    await page.route('**/api/v1/purchase-orders*', (route) => failed ? route.fulfill({ json: ok({ list: [] }) }) : route.fallback());
+    page.on('request', (request) => { if (request.url().includes('/finance/profit-analysis')) profitReads++; });
+    await admin.goto('/dashboard/product-operations?view=todos');
+    await expect(page.getByText('采购跟单加载失败')).toBeVisible();
+    await expect(page.getByRole('link', { name: /订单异常/ })).toHaveAttribute('href', /status=open/);
+    await expect(page.getByRole('link', { name: /可用库存为零/ })).toHaveAttribute('href', /alertType=out_of_stock/);
+    await expect(page.getByRole('link', { name: /今日待核算/ })).toBeVisible();
+    failed = false;
+    await page.getByRole('button', { name: /重\s*试/ }).click();
+    await expect(page.getByRole('link', { name: /待收满 7 天/ })).toBeVisible();
+    expect(profitReads).toBe(1);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
+  test('does not present missing evidence as zero profit or reuse the last report after a failed read', async ({ admin, page }) => {
+    const path = '/dashboard/product-operations?view=day&reportDate=2025-03-01';
+    await admin.goto(path);
+    await expect(page.getByText('CNY 8.20', { exact: true })).toBeVisible();
+    let invalid = true;
+    await page.route('**/api/v1/finance/profit-analysis*', (route) => route.fulfill({ json: ok({
+      mode: 'overview', formulaVersion: 'order_profit_estimate_v6', overview: invalid ? [{ currency: 'CNY' }] : [],
+    }) }));
+    await page.getByRole('button', { name: '上一期', exact: true }).click();
+    await expect(page.getByText('经营利润加载失败')).toBeVisible();
+    await expect(page.locator('.tm-metric-card')).toHaveCount(0);
+    invalid = false;
+    await page.getByRole('button', { name: '重新加载' }).click();
+    await expect(page.getByText('暂无符合条件的订单')).toBeVisible();
+    await expect(page.locator('.tm-metric-card')).toHaveCount(0);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
+  test("distinguishes a missing operations summary from an empty dashboard on retry", async ({ admin, page }) => {
+    let missingSummary = true;
+    await page.route("**/api/v1/dashboard/product-operations*", async (route) => {
+      if (route.request().method() !== "GET" || !missingSummary) return route.fallback();
+      await route.fulfill({ json: ok({ todos: [], funnel: [], exceptions: [], recent: {} }) });
+    });
+
+    await admin.goto("/dashboard/product-operations");
+    const retry = page.getByRole("button", { name: "重新加载", exact: true });
+    await expect(retry).toBeVisible();
+    await expect(page.getByText("看板数据加载失败，请稍后重试", { exact: true }).first()).toBeVisible();
+    await expect(page.locator(".tm-metric-card")).toHaveCount(0);
+    await expect(page.getByText("暂无最近动态", { exact: true })).toHaveCount(0);
+
+    missingSummary = false;
+    await retry.click();
+    await expect(page.locator(".tm-metric-card").first()).toBeVisible();
+    await expect(page.getByText("暂无最近动态", { exact: true })).toBeVisible();
+    await expect(retry).toHaveCount(0);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
   test("opens the shared table density and column setting controls", async ({
     admin,
     page,
@@ -357,6 +479,27 @@ test.describe("@smoke Admin route smoke", () => {
       }
     }
 
+    await admin.writeGuard.expectRequestCount("unexpected", 0);
+  });
+
+  test("keeps settings deep links selected and grouped destinations searchable", async ({ admin, page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.route("**/api/v1/auth/profile", (route) => route.fulfill({ json: ok({ ...e2eUser, tenantId: 101, isRoot: true, platformOperator: true }) }));
+    await admin.goto("/settings/system");
+    const sider = page.locator(".ant-pro-sider");
+    await expect(sider.getByText("系统与安全", { exact: true })).toBeVisible();
+    await expect(sider.locator(".ant-menu-item-selected")).toHaveText("系统设置");
+    await expect(sider.getByText("配置状态中心", { exact: true })).toBeVisible();
+    await expect(sider.getByText("告警通知配置", { exact: true })).not.toBeVisible();
+    await sider.getByText("邮件与告警", { exact: true }).click();
+    await expect(sider.getByText("告警通知配置", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "搜索功能或页面" }).click();
+    const dialog = page.getByRole("dialog", { name: "搜索功能" });
+    await dialog.getByRole("textbox").fill("告警通知配置");
+    await dialog.getByRole("button", { name: /邮件与告警/ }).click();
+    await expect(page).toHaveURL(/\/settings\/alert-notify$/);
+    await expect(sider.locator(".ant-menu-item-selected")).toHaveText("告警通知配置");
+    await expectNoRootOverflow(page);
     await admin.writeGuard.expectRequestCount("unexpected", 0);
   });
 

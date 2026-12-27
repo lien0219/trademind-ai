@@ -27,6 +27,7 @@ const (
 
 type PurchaseOrder struct {
 	model.Base
+	Progress         *ReceiptProgress    `gorm:"-" json:"progress,omitempty"`
 	TenantID         int64               `gorm:"not null;uniqueIndex:ux_purchase_order_tenant_no;uniqueIndex:ux_purchase_order_idempotency;index" json:"tenantId"`
 	PurchaseOrderNo  string              `gorm:"size:64;not null;uniqueIndex:ux_purchase_order_tenant_no" json:"purchaseOrderNo"`
 	IdempotencyKey   string              `gorm:"size:128;not null;uniqueIndex:ux_purchase_order_idempotency" json:"idempotencyKey"`

@@ -45,6 +45,8 @@ docker compose -f docker-compose.full.yml up -d --build
 | `ADMIN_BOOTSTRAP_EMAIL` | 空 / `admin@example.com` | backend | 否 | 初始管理员邮箱。 |
 | `ADMIN_BOOTSTRAP_PHONE` | 空 | backend | 否 | 初始管理员手机号。 |
 | `ADMIN_BOOTSTRAP_PASSWORD` | 空 / 示例密码 | backend | 是 | 初始管理员密码，生产必须强密码。 |
+| `MCP_EMERGENCY_STOP` | `false` | backend | 否 | 全局停止 MCP 请求、签发与审批；重启生效，不删除任何数据。 |
+| `MCP_ALLOW_TASK_DISPATCH` | `false` | backend | 否 | 允许管理员显式授权人工确认后的采集与 AI 任务，不启动任何 Worker 或配置真实凭据。 |
 | `JWT_SECRET` | `change-me-in-production` | backend | 是 | JWT 签名密钥。 |
 | `JWT_EXPIRE_HOURS` | `168` | backend | 否 | JWT 有效期小时数。 |
 | `UPLOAD_MAX_MB` | `10` | backend | 否 | 单文件上传大小上限。 |
@@ -260,3 +262,7 @@ The project is in production maintenance, while repository runtime controls rema
 | `P10_AUTOMATIC_RETRY_ENABLED` | `false` | Automatic business retry guard. It must remain false for real platform-draft writes. |
 
 The committed template remains L0 and fail closed. A release work order may set L3 only after CI, backup/restore/rollback rehearsal, real-platform acceptance and two different administrators acting as Owner and Technical Lead have approved the same gray scope. L3 startup additionally requires the Provider/network/credential/draft-write/Worker flags, `PRODUCT_PUBLISH_QUEUE_ENABLED=true`, `WORKER_REAPER_ENABLED=true`, an enabled one-tenant/one-shop allowlist, an active gray policy, and provider/tenant/shop/write kill switches all released. `P10_AUTOMATIC_RETRY_ENABLED` and `P10_INVENTORY_MUTATION_ENABLED` remain false. Configuration alone does not mean the feature is live; the database controls and runtime guards are re-evaluated before every platform call.
+
+### MCP 客户端与授权
+
+可选 OAuth 使用已有 `API_PUBLIC_URL` 和 `ADMIN_PUBLIC_URL`，须配置为完整 HTTPS origin（本机允许 HTTP 回环），不得带路径。两者不全时仅可使用独立令牌。`TRADEMIND_MCP_URL` 与 `TRADEMIND_MCP_TOKEN` **仅由客户端**注入本地 stdio 子进程；不要写入项目 `.env`、Docker 容器、日志或命令行。见 [MCP](mcp.md)。

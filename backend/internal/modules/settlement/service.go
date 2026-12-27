@@ -9,6 +9,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/cashplan"
 	"gorm.io/gorm"
 )
 
@@ -544,18 +545,7 @@ func parseMajorToMinor(raw, currency string) (int64, error) {
 	return value.Num().Int64(), nil
 }
 
-func currencyExponent(currency string) int {
-	switch strings.ToUpper(currency) {
-	case "BIF", "CLP", "DJF", "GNF", "JPY", "KMF", "KRW", "MGA", "PYG", "RWF", "UGX", "VND", "VUV", "XAF", "XOF", "XPF":
-		return 0
-	case "BHD", "IQD", "JOD", "KWD", "LYD", "OMR", "TND":
-		return 3
-	case "CLF", "UYW":
-		return 4
-	default:
-		return 2
-	}
-}
+func currencyExponent(currency string) int { return cashplan.CurrencyExponent(currency) }
 
 func int64Ptr(value int64) *int64 { return &value }
 

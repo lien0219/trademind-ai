@@ -40,6 +40,7 @@ func newProcurementFixture(t *testing.T) *procurementFixture {
 		&warehouse.Warehouse{}, &supplier.Supplier{}, &supplier.SupplierSKU{},
 		&inventory.WarehouseStockBalance{}, &inventory.InventoryMovement{}, &inventory.InventoryChangeLog{},
 		&PurchaseOrder{}, &PurchaseOrderItem{}, &GoodsReceipt{}, &GoodsReceiptItem{},
+		&PayableEntry{},
 		&PurchaseReturn{}, &PurchaseReturnItem{}, &PurchaseReturnAction{},
 	); err != nil {
 		t.Fatalf("migrate fixture: %v", err)

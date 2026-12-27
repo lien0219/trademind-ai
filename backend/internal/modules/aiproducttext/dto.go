@@ -102,12 +102,21 @@ type ItemDetailDTO struct {
 	ApplicationID      string           `json:"applicationId,omitempty"`
 }
 
+// LinkedUsage counts only distinct successful tasks linked to the current results.
+// Zero coverage means unavailable, not free or zero consumption.
+type LinkedUsage struct {
+	ReportedTasks int   `json:"reportedTasks"`
+	TokenInput    int64 `json:"tokenInput"`
+	TokenOutput   int64 `json:"tokenOutput"`
+}
+
 // BatchDetailDTO GET batches/:id response.
 type BatchDetailDTO struct {
 	BatchListItem
-	Items  []ItemDetailDTO `json:"items"`
-	Input  map[string]any  `json:"input,omitempty"`
-	Output map[string]any  `json:"output,omitempty"`
+	LinkedUsage *LinkedUsage    `json:"linkedUsage,omitempty"`
+	Items       []ItemDetailDTO `json:"items"`
+	Input       map[string]any  `json:"input,omitempty"`
+	Output      map[string]any  `json:"output,omitempty"`
 }
 
 // UpdateEditedTextBody POST items/:id/update-edited-text

@@ -186,6 +186,9 @@ export default function CreateDraftModal({
                   <Typography.Text strong>{row.productTitle || tr('未命名商品')}</Typography.Text>
                   <Typography.Text type="secondary">{row.skuCode || row.skuName || row.productSkuId}</Typography.Text>
                   <Typography.Text type="secondary">{tr("缺口")} {row.deficit}</Typography.Text>
+                  {row.analysis?.referenceQuantity != null && row.analysis.referenceQuantity !== row.suggestedQuantity && (
+                    <Typography.Text type="secondary">{tr('交期参考量')} {row.analysis.referenceQuantity}</Typography.Text>
+                  )}
                 </div>
                 <Form.Item name={['items', index, 'productSkuId']} hidden><Input /></Form.Item>
                 <Form.Item name={['items', index, 'suggestionHash']} hidden><Input /></Form.Item>

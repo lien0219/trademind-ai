@@ -29,6 +29,7 @@ on:
       - "scripts/release/sanitize-trivy-report.mjs"
       - "scripts/release/enforce-image-scan-outcomes.mjs"
       - "scripts/release/verify-image-attestations.mjs"
+      - "scripts/release/verify-oci-image.mjs"
       - "scripts/release/validate-image-version.sh"
       - "scripts/release/validate-release-version.mjs"
       - "scripts/release/release-version.mjs"
@@ -58,6 +59,7 @@ jobs:
       version: ${{ steps.image.outputs.version }}
       commit: ${{ steps.image.outputs.commit }}
       publish_release: ${{ steps.image.outputs.publish_release }}
+      resume: ${{ steps.image.outputs.resume }}
     steps:
       - name: Checkout
         uses: actions/checkout@v6
@@ -128,6 +130,9 @@ jobs:
           echo "version=$version" >> "$GITHUB_OUTPUT"
           echo "commit=$GITHUB_SHA" >> "$GITHUB_OUTPUT"
           echo "publish_release=$publish_release" >> "$GITHUB_OUTPUT"
+          if [[ "$publish_release" == true && "$tag_commit" == "$GITHUB_SHA" ]]; then
+            echo "resume=true" >> "$GITHUB_OUTPUT"
+          fi
 
           {
             echo "## Container image metadata"
@@ -136,15 +141,19 @@ jobs:
             echo "- Image version: \`$version\`"
             echo "- Publish formal release: \`$publish_release\`"
             echo "- Existing GitHub Release: \`$release_exists\`"
+            if [[ "$publish_release" != true ]]; then
+              echo "- $tag is already released. Skipping image builds and leaving all GHCR tags unchanged."
+            fi
           } >> "$GITHUB_STEP_SUMMARY"
 
-  publish:
-    name: Build ${{ matrix.service }} candidate image
+  scan:
+    name: Build and verify ${{ matrix.service }} OCI image
     needs: image_metadata
+    if: ${{ needs.image_metadata.outputs.publish_release == 'true' }}
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: write
+      packages: read
     strategy:
       fail-fast: false
       matrix:
@@ -171,26 +180,54 @@ jobs:
         with:
           ref: ${{ needs.image_metadata.outputs.commit }}
 
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
+      # A previous attempt may have pushed some immutable tags before stopping.
+      # Only the same tagged commit may re-use them, and it must scan them again.
+      - name: Set up ORAS for recovery
+        if: needs.image_metadata.outputs.resume == 'true'
+        uses: oras-project/setup-oras@7aaaa39a92a58d993bf61fb110ec1fe52ce4b965 # v2.0.5
+        with:
+          version: 1.5.0
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GHCR
+      - name: Login to GHCR for read-only recovery
+        if: needs.image_metadata.outputs.resume == 'true'
         uses: docker/login-action@v3
         with:
           registry: ${{ env.REGISTRY }}
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
 
+      - name: Recover an already published version digest
+        id: recover
+        if: needs.image_metadata.outputs.resume == 'true'
+        env:
+          IMAGE: ${{ env.REGISTRY }}/${{ needs.image_metadata.outputs.namespace }}/${{ env.IMAGE_NAME }}
+          TAG: ${{ matrix.service }}-main-v${{ needs.image_metadata.outputs.version }}
+        run: |
+          set -Eeuo pipefail
+          oras repo tags "$IMAGE" > "$RUNNER_TEMP/tags"
+          if grep -Fxq "$TAG" "$RUNNER_TEMP/tags"; then
+            digest="$(oras resolve "$IMAGE:$TAG")"
+            [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+            oras cp --to-oci-layout "$IMAGE@$digest" "$RUNNER_TEMP/candidate:verified"
+            echo "digest=$digest" >> "$GITHUB_OUTPUT"
+          fi
+
+      - name: Set up QEMU
+        if: steps.recover.outputs.digest == ''
+        uses: docker/setup-qemu-action@v3
+
+      - name: Set up Docker Buildx
+        if: steps.recover.outputs.digest == ''
+        uses: docker/setup-buildx-action@v3
+
       - name: Generate candidate image metadata
         id: meta
+        if: steps.recover.outputs.digest == ''
         uses: docker/metadata-action@v5
         with:
           images: ${{ env.REGISTRY }}/${{ needs.image_metadata.outputs.namespace }}/${{ env.IMAGE_NAME }}
           tags: |
-            type=raw,value=${{ matrix.service }}-sha-${{ needs.image_metadata.outputs.commit }}
+            type=raw,value=${{ matrix.service }}-main-v${{ needs.image_metadata.outputs.version }}
           labels: |
             org.opencontainers.image.source=https://github.com/${{ github.repository }}
             org.opencontainers.image.revision=${{ needs.image_metadata.outputs.commit }}
@@ -199,15 +236,16 @@ jobs:
             org.opencontainers.image.description=${{ matrix.description }}
             org.opencontainers.image.licenses=Apache-2.0
 
-      - name: Build and push candidate image
+      - name: Export candidate to the runner only
         id: build
+        if: steps.recover.outputs.digest == ''
         uses: docker/build-push-action@v6
         with:
           context: https://github.com/${{ github.repository }}.git#${{ needs.image_metadata.outputs.commit }}${{ matrix.git_context_suffix }}
           file: ${{ matrix.dockerfile }}
           github-token: ${{ secrets.GITHUB_TOKEN }}
           platforms: linux/amd64,linux/arm64
-          push: true
+          push: false
           pull: true
           tags: ${{ steps.meta.outputs.tags }}
           labels: ${{ steps.meta.outputs.labels }}
@@ -215,127 +253,43 @@ jobs:
           cache-to: type=gha,mode=max,scope=trademind-${{ matrix.service }}
           provenance: mode=max,version=v1
           sbom: true
-          outputs: type=image,oci-mediatypes=true,oci-artifact=true
+          outputs: type=oci,dest=${{ runner.temp }}/candidate,tar=false,oci-mediatypes=true,oci-artifact=true
 
-      - name: Record candidate image digest
-        shell: bash
-        env:
-          CANDIDATE_IMAGE: ${{ env.REGISTRY }}/${{ needs.image_metadata.outputs.namespace }}/${{ env.IMAGE_NAME }}:${{ matrix.service }}-sha-${{ needs.image_metadata.outputs.commit }}
-        run: |
-          set -Eeuo pipefail
-          digest="${{ steps.build.outputs.digest }}"
-          [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          mkdir -p image-metadata
-          {
-            echo "service=${{ matrix.service }}"
-            echo "image=$CANDIDATE_IMAGE"
-            echo "digest=$digest"
-            echo "revision=${{ needs.image_metadata.outputs.commit }}"
-          } > "image-metadata/${{ matrix.service }}.env"
-
-      - name: Upload candidate image digest
-        uses: actions/upload-artifact@v4
-        with:
-          name: image-${{ matrix.service }}-${{ needs.image_metadata.outputs.commit }}
-          path: image-metadata/${{ matrix.service }}.env
-          if-no-files-found: error
-          retention-days: 7
-
-  scan:
-    name: Verify and scan ${{ matrix.service }} image
-    needs: [image_metadata, publish]
-    runs-on: ubuntu-latest
-    permissions:
-      contents: read
-      packages: read
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - service: backend
-            source_subdir: backend
-            source_path: Dockerfile
-          - service: admin
-            source_subdir: .
-            source_path: admin/Dockerfile
-          - service: collector
-            source_subdir: .
-            source_path: collector/Dockerfile
-
-    steps:
-      - name: Checkout
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.image_metadata.outputs.commit }}
-
-      - name: Download candidate image digest
-        uses: actions/download-artifact@v8
-        with:
-          name: image-${{ matrix.service }}-${{ needs.image_metadata.outputs.commit }}
-          path: image-metadata
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Verify candidate platforms and source revision
+      - name: Verify OCI contents, platform labels and attached source attestations
         id: platforms
         shell: bash
         env:
+          INDEX_DIGEST: ${{ steps.recover.outputs.digest || steps.build.outputs.digest }}
           EXPECTED_SERVICE: ${{ matrix.service }}
+          EXPECTED_VERSION: ${{ needs.image_metadata.outputs.version }}
           EXPECTED_REVISION: ${{ needs.image_metadata.outputs.commit }}
           EXPECTED_REPOSITORY: ${{ github.repository }}
-          EXPECTED_SOURCE_SUBDIR: ${{ matrix.source_subdir }}
-          EXPECTED_SOURCE_PATH: ${{ matrix.source_path }}
-          GHCR_USERNAME: ${{ github.actor }}
-          GHCR_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
           set -Eeuo pipefail
-          file="image-metadata/${EXPECTED_SERVICE}.env"
-          test -s "$file"
-          grep -qx "service=$EXPECTED_SERVICE" "$file"
-          image="$(sed -n 's/^image=//p' "$file")"
-          index_digest="$(sed -n 's/^digest=//p' "$file")"
-          revision="$(sed -n 's/^revision=//p' "$file")"
-          [[ "$image" == "ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/trademind:${EXPECTED_SERVICE}-sha-${EXPECTED_REVISION}" ]]
-          [[ "$index_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ "$revision" == "$EXPECTED_REVISION" ]]
-          image="$image@$index_digest"
-          raw="$(docker buildx imagetools inspect --raw "$image")"
-          amd64_digest="$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "amd64")] | if length == 1 then .[0].digest else error("expected exactly one linux/amd64 manifest") end' <<<"$raw")"
-          arm64_digest="$(jq -er '[.manifests[] | select(.platform.os == "linux" and .platform.architecture == "arm64")] | if length == 1 then .[0].digest else error("expected exactly one linux/arm64 manifest") end' <<<"$raw")"
-          [[ "$amd64_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
-          [[ "$arm64_digest" =~ ^sha256:[0-9a-f]{64}$ ]]
+          layout="$RUNNER_TEMP/candidate"
+          node scripts/release/verify-oci-image.mjs "$layout" "$INDEX_DIGEST" "$EXPECTED_SERVICE" \
+            "$EXPECTED_VERSION" "$EXPECTED_REVISION" "$EXPECTED_REPOSITORY" >> "$GITHUB_OUTPUT"
 
-          for platform in amd64 arm64; do
-            if [[ "$platform" == amd64 ]]; then digest="$amd64_digest"; else digest="$arm64_digest"; fi
-            platform_image="${image%@*}@$digest"
-            docker pull --platform "linux/$platform" "$platform_image" >/dev/null
-            actual_revision="$(docker image inspect --format '{{index .Config.Labels "org.opencontainers.image.revision"}}' "$platform_image")"
-            if [[ "$actual_revision" != "$EXPECTED_REVISION" ]]; then
-              echo "::error::OCI revision for linux/$platform does not match the source commit"
-              exit 1
-            fi
-          done
-
-          node scripts/release/verify-image-attestations.mjs "$image" "$EXPECTED_REVISION" "$amd64_digest" "$arm64_digest" "$EXPECTED_REPOSITORY" "$EXPECTED_SOURCE_SUBDIR" "$EXPECTED_SOURCE_PATH"
-
-          echo "image=${image%@*}" >> "$GITHUB_OUTPUT"
-          echo "amd64_digest=$amd64_digest" >> "$GITHUB_OUTPUT"
-          echo "arm64_digest=$arm64_digest" >> "$GITHUB_OUTPUT"
+          # Trivy selects a digest from the top-level index. Expose the verified
+          # child manifests directly without changing the layout sent to release.
+          mkdir "$RUNNER_TEMP/platforms"
+          cp "$layout/oci-layout" "$RUNNER_TEMP/platforms/"
+          cp "$layout/blobs/sha256/${INDEX_DIGEST#sha256:}" "$RUNNER_TEMP/platforms/index.json"
+          cp -al "$layout/blobs" "$RUNNER_TEMP/platforms/blobs"
+          mkdir -p image-metadata
+          {
+            echo "service=$EXPECTED_SERVICE"
+            echo "digest=$INDEX_DIGEST"
+            echo "revision=$EXPECTED_REVISION"
+            echo "version=$EXPECTED_VERSION"
+          } > "image-metadata/$EXPECTED_SERVICE.env"
 
       - name: Scan vulnerabilities on linux/amd64
         id: scan_amd64
         if: ${{ !cancelled() && steps.platforms.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
-          image-ref: ${{ steps.platforms.outputs.image }}@${{ steps.platforms.outputs.amd64_digest }}
+          input: ${{ runner.temp }}/platforms@${{ steps.platforms.outputs.amd64_digest }}
           version: v0.76.1
           vuln-type: os,library
           scanners: vuln
@@ -350,7 +304,7 @@ jobs:
         if: ${{ !cancelled() && steps.platforms.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
-          image-ref: ${{ steps.platforms.outputs.image }}@${{ steps.platforms.outputs.amd64_digest }}
+          input: ${{ runner.temp }}/platforms@${{ steps.platforms.outputs.amd64_digest }}
           version: v0.76.1
           scanners: secret
           exit-code: "1"
@@ -362,7 +316,7 @@ jobs:
         if: ${{ !cancelled() && steps.platforms.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
-          image-ref: ${{ steps.platforms.outputs.image }}@${{ steps.platforms.outputs.arm64_digest }}
+          input: ${{ runner.temp }}/platforms@${{ steps.platforms.outputs.arm64_digest }}
           version: v0.76.1
           vuln-type: os,library
           scanners: vuln
@@ -377,7 +331,7 @@ jobs:
         if: ${{ !cancelled() && steps.platforms.outcome == 'success' }}
         uses: aquasecurity/trivy-action@ed142fd0673e97e23eac54620cfb913e5ce36c25
         with:
-          image-ref: ${{ steps.platforms.outputs.image }}@${{ steps.platforms.outputs.arm64_digest }}
+          input: ${{ runner.temp }}/platforms@${{ steps.platforms.outputs.arm64_digest }}
           version: v0.76.1
           scanners: secret
           exit-code: "1"
@@ -415,6 +369,7 @@ jobs:
         if: ${{ always() && steps.platforms.outcome == 'success' }}
         uses: actions/upload-artifact@v4
         with:
+          overwrite: true
           name: trivy-${{ matrix.service }}-${{ needs.image_metadata.outputs.commit }}
           path: |
             image-metadata/trivy-amd64-vuln.json
@@ -434,6 +389,25 @@ jobs:
           SECRET_ARM64_OUTCOME: ${{ steps.secret_arm64.outcome }}
           SANITIZE_OUTCOME: ${{ steps.sanitize.outcome }}
         run: node scripts/release/enforce-image-scan-outcomes.mjs
+
+      - name: Share verified OCI layout with the release job
+        uses: actions/upload-artifact@v4
+        with:
+          name: oci-${{ matrix.service }}-${{ needs.image_metadata.outputs.commit }}
+          path: ${{ runner.temp }}/candidate
+          compression-level: 0
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
+
+      - name: Upload verified digest
+        uses: actions/upload-artifact@v4
+        with:
+          name: image-${{ matrix.service }}-${{ needs.image_metadata.outputs.commit }}
+          path: image-metadata/${{ matrix.service }}.env
+          if-no-files-found: error
+          retention-days: 1
+          overwrite: true
 
   quality_gate:
     name: Main quality gate
@@ -487,11 +461,10 @@ jobs:
 
   verify:
     name: Verify complete image set
-    needs: [image_metadata, publish, scan, quality_gate]
+    needs: [image_metadata, scan, quality_gate]
     runs-on: ubuntu-latest
     permissions:
       contents: read
-      packages: read
     outputs:
       backend_digest: ${{ steps.collect.outputs.backend_digest }}
       admin_digest: ${{ steps.collect.outputs.admin_digest }}
@@ -504,32 +477,22 @@ jobs:
           path: image-metadata
           merge-multiple: true
 
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
       - name: Validate all image digests
         id: collect
         shell: bash
         env:
-          NAMESPACE: ${{ needs.image_metadata.outputs.namespace }}
+          VERSION: ${{ needs.image_metadata.outputs.version }}
           COMMIT: ${{ needs.image_metadata.outputs.commit }}
         run: |
           set -Eeuo pipefail
           for service in backend admin collector; do
             file="image-metadata/$service.env"
             test -s "$file" || { echo "::error::Missing digest record for $service"; exit 1; }
-            grep -q "^service=$service$" "$file"
+            grep -Fxq "service=$service" "$file"
+            grep -Fxq "revision=$COMMIT" "$file"
+            grep -Fxq "version=$VERSION" "$file"
             digest="$(sed -n 's/^digest=//p' "$file")"
             [[ "$digest" =~ ^sha256:[0-9a-f]{64}$ ]] || { echo "::error::Invalid $service digest"; exit 1; }
-            image="ghcr.io/$NAMESPACE/trademind:$service-sha-$COMMIT"
-            docker buildx imagetools inspect "$image@$digest" >/dev/null
             echo "${service}_digest=$digest" >> "$GITHUB_OUTPUT"
           done
 
@@ -545,62 +508,6 @@ jobs:
             echo "- All three images passed platform, revision, and vulnerability gates."
           } >> "$GITHUB_STEP_SUMMARY"
 
-  promote_main:
-    name: Move main image tags
-    needs: [image_metadata, verify]
-    if: ${{ needs.image_metadata.outputs.publish_release != 'true' }}
-    runs-on: ubuntu-latest
-    concurrency:
-      group: trademind-production-publish
-      cancel-in-progress: false
-    permissions:
-      contents: read
-      packages: write
-    steps:
-      - name: Checkout source commit
-        uses: actions/checkout@v6
-        with:
-          ref: ${{ needs.image_metadata.outputs.commit }}
-          fetch-depth: 0
-
-      - name: Set up Docker Buildx
-        uses: docker/setup-buildx-action@v3
-
-      - name: Login to GHCR
-        uses: docker/login-action@v3
-        with:
-          registry: ${{ env.REGISTRY }}
-          username: ${{ github.actor }}
-          password: ${{ secrets.GITHUB_TOKEN }}
-
-      - name: Promote verified digests to main tags
-        shell: bash
-        env:
-          NAMESPACE: ${{ needs.image_metadata.outputs.namespace }}
-          COMMIT: ${{ needs.image_metadata.outputs.commit }}
-          BACKEND_DIGEST: ${{ needs.verify.outputs.backend_digest }}
-          ADMIN_DIGEST: ${{ needs.verify.outputs.admin_digest }}
-          COLLECTOR_DIGEST: ${{ needs.verify.outputs.collector_digest }}
-        run: |
-          set -Eeuo pipefail
-          git fetch origin main --no-tags
-          current_main="$(git rev-parse refs/remotes/origin/main)"
-          if [[ "$current_main" != "$COMMIT" ]]; then
-            echo "::error::Refusing to move main tags for stale commit $COMMIT; current origin/main is $current_main"
-            exit 1
-          fi
-          for service in backend admin collector; do
-            case "$service" in
-              backend) digest="$BACKEND_DIGEST" ;;
-              admin) digest="$ADMIN_DIGEST" ;;
-              collector) digest="$COLLECTOR_DIGEST" ;;
-            esac
-            source="ghcr.io/$NAMESPACE/trademind:$service-sha-$COMMIT@$digest"
-            target="ghcr.io/$NAMESPACE/trademind:$service-main"
-            docker buildx imagetools create "$source" --tag "$target"
-            echo "Promoted $source to $target"
-          done
-
   release:
     name: Create Git tag and GitHub Release
     needs: [image_metadata, verify]
@@ -615,4 +522,3 @@ jobs:
       backend_digest: ${{ needs.verify.outputs.backend_digest }}
       admin_digest: ${{ needs.verify.outputs.admin_digest }}
       collector_digest: ${{ needs.verify.outputs.collector_digest }}
-    secrets: inherit

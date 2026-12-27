@@ -167,7 +167,7 @@ export default function InventorySyncCalibrationPage() {
               </Col>
               <Col xs={24} md={10}>
                 <Form.Item label={tr("操作")}>
-                  <Space wrap>
+                  <Space wrap className="tm-action-space">
                     <Button type="primary" htmlType="submit">{tr("加载校准")}</Button>
                     <Button onClick={clear}>{tr("清除")}</Button>
                   </Space>
