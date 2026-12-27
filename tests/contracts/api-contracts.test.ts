@@ -90,6 +90,8 @@ describe("TradeMind API contract registry", () => {
         "POST /api/v1/advertising-fees/:id/adjustments/:adjustmentId/reverse",
         "POST /api/v1/settlement-imports/preview",
         "POST /api/v1/settlement-imports",
+        "GET /api/v1/settlement-receivables",
+        "POST /api/v1/settlement-receivables/:id/entries",
         "GET /api/v1/settlement-reconciliation",
         "GET /api/v1/settlement-reconciliation/:id",
         "GET /api/v1/orders/warehouse-allocations",
@@ -134,6 +136,10 @@ describe("TradeMind API contract registry", () => {
         "POST /api/v1/tenant/invitations/accept",
         "POST /api/v1/tenant/members/leave",
         "GET /api/v1/purchase-orders",
+        "GET /api/v1/procurement/payables",
+        "GET /api/v1/procurement/supplier-statement",
+        "GET /api/v1/purchase-orders/:id/payable",
+        "POST /api/v1/purchase-orders/:id/payable-entries",
         "GET /api/v1/procurement/supplier-performance",
         "GET /api/v1/procurement/replenishment-suggestions",
         "POST /api/v1/purchase-orders",
@@ -192,6 +198,27 @@ describe("TradeMind API contract registry", () => {
     expect(new Set(routes)).toEqual(expectedRoutes);
     // Set equality alone would hide duplicate method/path registrations.
     expect(routes).toHaveLength(expectedRoutes.size);
+  });
+
+  it("separates local payable evidence from procurement and external payment permissions", () => {
+    const endpoint = (key: string) => contracts.endpoints.find((item) => routeKey(item) === key);
+    expect(endpoint("GET /api/v1/procurement/payables")).toMatchObject({
+      auth: true, requiredPermission: "procurement.payable_view", additionalPermission: "procurement.view",
+      query: ["supplierId", "warehouseId", "mode"], requiredResponseFields: ["asOf", "total", "counts", "orders"],
+      moneyEncoding: "minor-unit-string", maxOrders: 2000, externalWrites: false,
+    });
+    expect(endpoint("GET /api/v1/procurement/supplier-statement")).toMatchObject({
+      requiredPermission: "procurement.payable_view", additionalPermissions: ["procurement.view", "supplier.view"], query: ["supplierId"],
+    });
+    expect(endpoint("GET /api/v1/purchase-orders/:id/payable")).toMatchObject({
+      requiredPermission: "procurement.payable_view", additionalPermission: "procurement.view",
+      nullableMoneyFields: ["receivedMinor", "returnedMinor", "paidMinor", "outstandingMinor", "creditMinor"],
+    });
+    expect(endpoint("POST /api/v1/purchase-orders/:id/payable-entries")).toMatchObject({
+      requiredPermission: "procurement.payable_record", additionalPermissions: ["procurement.view", "procurement.payable_view"],
+      entryKinds: ["confirm", "payment", "reverse"], moneyEncoding: "minor-unit-string", externalWrites: false,
+      requestBody: ["kind", "currency", "amountMinor", "dueDate", "reference", "reverses", "expectedVersion", "idempotencyKey"],
+    });
   });
 
   it("defines ERP master data, state transition, and idempotent receipt contracts", () => {
@@ -918,6 +945,22 @@ describe("TradeMind API contract registry", () => {
       "currency_mismatch",
       "invalid",
     ]);
+  });
+
+  it("requires scoped manual receipt confirmation, independent of settlement import", () => {
+    const endpoint = (key: string) => contracts.endpoints.find((item) => routeKey(item) === key);
+    expect(endpoint("GET /api/v1/settlement-receivables")).toMatchObject({
+      auth: true, requiredPermission: "settlement.receivable_view", additionalPermission: "settlement.view",
+      query: ["shopId", "id", "mode"], requiredResponseFields: ["asOf", "total", "counts", "allStores", "forecast", "rows"],
+      externalWrites: false, maxGroups: 5000,
+    });
+    expect(endpoint("POST /api/v1/settlement-receivables/:id/entries")).toMatchObject({
+      requiredPermission: "settlement.receivable_record", additionalPermissions: ["settlement.view", "settlement.receivable_view"],
+      shopScope: "operate/manage", moneyEncoding: "minor-unit-string", externalWrites: false,
+      requestBody: ["kind", "shopId", "currency", "amountMinor", "dueDate", "refundTreatment", "reference", "reverses", "expectedVersion", "idempotencyKey"],
+      entryKinds: ["confirm", "review", "receipt", "reverse"],
+    });
+    expect(endpoint("GET /api/v1/procurement/payables")).toMatchObject({ modes: ["summary", "forecast"] });
   });
 
   it("keeps settlement preview read-only and confirmation append-only", () => {

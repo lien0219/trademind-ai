@@ -1,5 +1,5 @@
 import { Link } from '@umijs/max';
-import { Space, Table, Typography } from 'antd';
+import { Button, Space, Table, Typography } from 'antd';
 import { usePermission } from '@/hooks/usePermission';
 import { PERMISSIONS, type PermissionKey } from '@/utils/permission';
 import { tr, trFormat } from '@/i18n';
@@ -7,8 +7,7 @@ import { formatMarginBps, formatProfitAmount, type AllocationLine, type Analysis
 import { actions, expenseLabel, gapLabels } from './insightLabels';
 import { feeKeys, type FeeKey, type Signal } from './insights';
 
-const sources: Record<FeeKey, [PermissionKey, string]> = {
-  productCost: [PERMISSIONS.SUPPLIER_VIEW, '/procurement/suppliers'],
+const sources: Record<Exclude<FeeKey, 'productCost'>, [PermissionKey, string]> = {
   refund: [PERMISSIONS.SALES_RETURN_VIEW, '/orders/refund-executions'],
   platformFee: [PERMISSIONS.SETTLEMENT_VIEW, '/finance/settlement-reconciliation'],
   advertisingFee: [PERMISSIONS.ADVERTISING_FEE_VIEW, '/finance/advertising-fees'],
@@ -16,14 +15,18 @@ const sources: Record<FeeKey, [PermissionKey, string]> = {
   warehouseFee: [PERMISSIONS.WAREHOUSE_FEE_VIEW, '/finance/warehouse-fees'],
 };
 
-export function GapActions({ order }: { order: AnalysisOrder }) {
+export function GapActions({ order, onOrder }: { order: AnalysisOrder; onOrder: (id: string) => void }) {
   const { can } = usePermission();
   return <Space wrap>{order.gaps?.map((gap) => {
     const fee = feeKeys.find((key) => key === gap);
     if (!fee) return <Typography.Text key={gap}>{gapLabels[gap]?.() ?? tr('待核算')}</Typography.Text>;
+    // A current quote cannot repair a missing historical cost snapshot.
+    if (fee === 'productCost') return <Button key={gap} type="link" size="small"
+      onClick={() => onOrder(order.orderId)}>{actions[fee]()}</Button>;
     const [permission, path] = sources[fee];
-    const query = ['platformFee', 'advertisingFee'].includes(fee) ? `?orderNo=${encodeURIComponent(order.orderNo)}` : '';
-    return can(permission) ? <Link key={gap} to={path + query}>{actions[fee]()}</Link>
+    const target = fee === 'refund' ? order.orderId : order.orderNo;
+    const query = target?.trim() && `${fee === 'refund' ? 'orderId' : 'orderNo'}=${encodeURIComponent(target)}`;
+    return can(permission) && query ? <Link key={gap} to={`${path}?${query}`}>{actions[fee]()}</Link>
       : <Typography.Text key={gap}>{actions[fee]()}</Typography.Text>;
   })}</Space>;
 }

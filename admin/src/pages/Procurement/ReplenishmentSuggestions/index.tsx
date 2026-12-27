@@ -28,6 +28,8 @@ import { idempotentCommandKey, type IdempotentCommandKey } from '@/utils/idempot
 import { createTenantReadGuard } from '@/utils/tenantAsync';
 import { captureTenantContext, isTenantContextCurrent, isTenantSwitching, type TenantContextSnapshot } from '@/utils/tenantContext';
 import HealthSummary from './HealthSummary';
+import OperatingAdviceDrawer from './OperatingAdviceDrawer';
+import type { AdviceSnapshot } from './operatingAdvice';
 import StockAnalysisDrawer, { riskLabels, stockDays, stockRiskLabel } from './StockAnalysisDrawer';
 import CreateDraftModal from './CreateDraftModal';
 import { formatMinorAmount } from '../helpers';
@@ -66,10 +68,12 @@ export default function ReplenishmentSuggestionsPage() {
   const { state: query, setState: setQuery } = useUrlQueryState<Record<(typeof queryKeys)[number], string | undefined>>(queryKeys);
   const [keyword, setKeyword] = useState('');
   const [inspected, setInspected] = useState<ReplenishmentSuggestion>();
-  const [analysisAsOf, setAnalysisAsOf] = useState<string>();
+  const [snapshot, setSnapshot] = useState<AdviceSnapshot>();
+  const [showAdvice, setShowAdvice] = useState(false);
   const [exporting, setExporting] = useState(false);
   const canRead = can(PERMISSIONS.PROCUREMENT_VIEW);
   const canAnalyze = canRead && can(PERMISSIONS.INVENTORY_VIEW);
+  const canAdvise = canAnalyze && can(PERMISSIONS.ORDER_PROFIT_VIEW);
   const warehouseId = warehouses.find((warehouse) => warehouse.id === query.warehouseId)?.id ?? '';
   const status = query.status ?? '';
   const analysisDays: AnalysisDays | undefined = !canAnalyze || query.analysisDays === 'off' ? undefined
@@ -124,7 +128,8 @@ export default function ReplenishmentSuggestionsPage() {
     setSelectedRows([]);
     setInspected(undefined);
     setListError('');
-    setAnalysisAsOf(undefined);
+    setSnapshot(undefined);
+    setShowAdvice(false);
     if (!draftSubmittingRef.current) {
       setDraftModalOpen(false);
       draftScopeRef.current = undefined;
@@ -136,6 +141,7 @@ export default function ReplenishmentSuggestionsPage() {
   }, [suggestionsRead]);
 
   const invalidateSelection = () => {
+    setShowAdvice(false);
     setSelectedRows([]);
     setInspected(undefined);
     draftScopeRef.current = undefined;
@@ -343,8 +349,12 @@ export default function ReplenishmentSuggestionsPage() {
           </div>
         )}
         {analysisDays && warehouseId && !invalidAnalysis && (
-          <Button aria-pressed={healthEnabled} type={healthEnabled ? 'primary' : 'default'}
-            onClick={() => { invalidateSelection(); setShowHealth(!showHealth); }}>{tr('库存健康')}</Button>
+          <div className="tm-stock-analysis-filters__actions">
+            <Button aria-pressed={healthEnabled} type={healthEnabled ? 'primary' : 'default'}
+              onClick={() => { invalidateSelection(); setShowHealth(!showHealth); }}>{tr('库存健康')}</Button>
+            {canAdvise && <Button disabled={!snapshot?.rows.length || !snapshot.asOf || !!listError}
+              onClick={() => setShowAdvice(true)}>{tr('经营建议')}</Button>}
+          </div>
         )}
       </div>
       {healthEnabled && health?.scope === scope && !listError && (
@@ -381,6 +391,7 @@ export default function ReplenishmentSuggestionsPage() {
         locale={{ emptyText: warehouseId ? (listError || invalidAnalysis ? tr('补货建议暂不可用') : tr('暂无符合条件的规格')) : tr('请选择目标仓库') }}
         request={async (params) => {
           const isCurrent = suggestionsRead.begin();
+          setSnapshot(undefined);
           invalidateSelection();
           if (!warehouseId || !canRead || invalidAnalysis) return { data: [], total: 0, success: true };
           try {
@@ -396,7 +407,9 @@ export default function ReplenishmentSuggestionsPage() {
               if (!result.health) throw new Error(tr('补货建议暂不可用'));
               setHealth({ scope, data: result.health });
             }
-            setAnalysisAsOf(result.analysisAsOf);
+            if (analysisDays && result.list.length) {
+              setSnapshot({ rows: result.list, days: analysisDays, warehouseId, asOf: result.analysisAsOf ?? '' });
+            }
             setListError('');
             return { data: result.list ?? [], total: result.total ?? 0, success: true };
           } catch (error) {
@@ -406,8 +419,11 @@ export default function ReplenishmentSuggestionsPage() {
         }}
         pagination={{ defaultPageSize: 20, showSizeChanger: true }}
       />
+      {canAdvise && showAdvice && snapshot && snapshot.warehouseId === warehouseId && snapshot.days === analysisDays && (
+        <OperatingAdviceDrawer snapshot={snapshot} open={!inspected} onClose={() => setShowAdvice(false)} onInspect={setInspected} />
+      )}
       {canAnalyze && inspected && inspected.warehouseId === warehouseId && inspected.analysis?.days === analysisDays && (
-        <StockAnalysisDrawer row={inspected} asOf={analysisAsOf} onClose={() => setInspected(undefined)} />
+        <StockAnalysisDrawer row={inspected} asOf={snapshot?.asOf} onClose={() => setInspected(undefined)} />
       )}
       <CreateDraftModal
         open={draftModalOpen}

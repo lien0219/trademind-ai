@@ -129,7 +129,7 @@ func (r repository) listGroups(ctx context.Context, tenantID int64, scope Scope,
 	}
 	err := r.groupQuery(ctx, tenantID, scope, q).
 		Select(`settlement.reconciliation_id, settlement.shop_id,
-			MAX(COALESCE(shops.shop_name, '')) AS shop_name,
+			MAX(COALESCE(shops.shop_name, '')) AS shop_name, MAX(COALESCE(shops.platform, '')) AS shop_platform,
 			MAX(settlement.platform) AS platform, MAX(settlement.order_no) AS order_no`).
 		Joins("LEFT JOIN shops ON shops.id = settlement.shop_id AND shops.tenant_id = settlement.tenant_id AND shops.deleted_at IS NULL").
 		Group("settlement.reconciliation_id, settlement.shop_id").
@@ -147,7 +147,7 @@ func (r repository) getGroup(ctx context.Context, tenantID int64, scope Scope, i
 	err := r.groupQuery(ctx, tenantID, scope, q).
 		Where("settlement.reconciliation_id = ?", id).
 		Select(`settlement.reconciliation_id, settlement.shop_id,
-			MAX(COALESCE(shops.shop_name, '')) AS shop_name,
+			MAX(COALESCE(shops.shop_name, '')) AS shop_name, MAX(COALESCE(shops.platform, '')) AS shop_platform,
 			MAX(settlement.platform) AS platform, MAX(settlement.order_no) AS order_no`).
 		Joins("LEFT JOIN shops ON shops.id = settlement.shop_id AND shops.tenant_id = settlement.tenant_id AND shops.deleted_at IS NULL").
 		Group("settlement.reconciliation_id, settlement.shop_id").Take(&row).Error
@@ -164,7 +164,7 @@ func (r repository) groupsByIDs(ctx context.Context, tenantID int64, ids []uuid.
 	}
 	err := r.db.WithContext(ctx).Table("settlement_transactions AS settlement").
 		Select(`settlement.reconciliation_id, settlement.shop_id,
-			MAX(COALESCE(shops.shop_name, '')) AS shop_name,
+			MAX(COALESCE(shops.shop_name, '')) AS shop_name, MAX(COALESCE(shops.platform, '')) AS shop_platform,
 			MAX(settlement.platform) AS platform, MAX(settlement.order_no) AS order_no`).
 		Joins("LEFT JOIN shops ON shops.id = settlement.shop_id AND shops.tenant_id = settlement.tenant_id AND shops.deleted_at IS NULL").
 		Where("settlement.tenant_id = ? AND settlement.reconciliation_id IN ?", tenantID, ids).

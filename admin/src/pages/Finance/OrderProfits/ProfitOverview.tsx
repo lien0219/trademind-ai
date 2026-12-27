@@ -1,13 +1,16 @@
-import { useState } from 'react';
-import { Card, Col, Row, Select, Space, Table, Typography } from 'antd';
+import { Button, Card, Col, Row, Select, Space, Table, Typography } from 'antd';
 import { MetricCard } from '@/components/ui';
 import { tr, trFormat } from '@/i18n';
 import { formatMarginBps, formatProfitAmount, type CurrencyOverview, type ProfitGap, type ProfitPeriod } from '@/services/profitability';
 import { dailyChange, feeKeys, shareBps } from './insights';
 import { expenseLabel, gapLabels } from './insightLabels';
 
-export default function ProfitOverview({ data }: { data: CurrencyOverview[] }) {
-  const [selected, setSelected] = useState<string>();
+export default function ProfitOverview({ data, selected, onSelect, onGap }: {
+  selected?: string;
+  onSelect: (currency: string) => void;
+  data: CurrencyOverview[];
+  onGap: (currency: string, gap: ProfitGap) => void;
+}) {
   const summary = data.find((s) => s.currency === selected) ?? data[0];
   if (!summary) return null;
   const { currency, days, fees } = summary;
@@ -15,7 +18,7 @@ export default function ProfitOverview({ data }: { data: CurrencyOverview[] }) {
   const prior = new Map(days.map((d, i) => [d.date, days[i - 1]]));
   const peak = days.reduce((max, day) => Math.max(max, Math.abs(day.verifiedProfitMinor ?? 0)), 1);
   return <Card className="tm-profit-overview" title={tr('经营看板')} extra={
-    <Select aria-label={tr('报表币种')} value={currency} onChange={setSelected} options={data.map((s) => ({ value: s.currency, label: s.currency }))} />
+    <Select aria-label={tr('报表币种')} value={currency} onChange={onSelect} options={data.map((s) => ({ value: s.currency, label: s.currency }))} />
   }>
     <Row gutter={[12, 12]}>
       <Col xs={24} sm={12} xl={6}><MetricCard title={tr('已核实收入')} value={money(summary.verifiedRevenueMinor)}
@@ -39,7 +42,8 @@ export default function ProfitOverview({ data }: { data: CurrencyOverview[] }) {
     {!!Object.keys(summary.gapCounts).length && <Space wrap className="tm-profit-gap-counts">
       <Typography.Text strong>{tr('核算异常')}</Typography.Text>
       {(Object.keys(summary.gapCounts) as ProfitGap[]).map((key) => (
-        <Typography.Text key={key}>{gapLabels[key]?.() ?? tr('待核算')} · {summary.gapCounts[key]}</Typography.Text>
+        <Button key={key} type="link" size="small" disabled={!currency || !Object.hasOwn(gapLabels, key)}
+          onClick={() => onGap(currency, key)}>{gapLabels[key]?.() ?? tr('待核算')} · {summary.gapCounts[key]}</Button>
       ))}
     </Space>}
     <Table<ProfitPeriod> size="small" key={currency} rowKey={(r) => r.date ?? 'unknown'} dataSource={[...days].reverse()}

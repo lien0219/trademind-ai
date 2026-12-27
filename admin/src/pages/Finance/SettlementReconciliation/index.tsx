@@ -116,7 +116,7 @@ function nativeFile(fileList: UploadFile[]) {
 
 export default function SettlementReconciliationPage() {
   useLanguage();
-  const { can } = usePermission();
+  const { can, user } = usePermission();
   const canImport = can(PERMISSIONS.SETTLEMENT_IMPORT);
   const canExport = can(PERMISSIONS.SETTLEMENT_EXPORT);
   const actionRef = useRef<ActionType>();
@@ -497,6 +497,9 @@ export default function SettlementReconciliationPage() {
           </Descriptions>
           {detail.issues.length ? <Alert type={detail.status === 'blocked' ? 'error' : 'warning'} showIcon message={tr("对账差异")} description={detail.issues.map((issue) => issue.message).join('；')} /> : null}
           <OperationToolbar>
+            {user?.tenantId !== 0 && can(PERMISSIONS.RECEIVABLE_VIEW) && <Button onClick={() =>
+              history.push(`/finance/receivables?shopId=${encodeURIComponent(detail.shopId)}&drawer=receivable&id=${encodeURIComponent(detail.id)}`)
+            }>{tr('销售应收')}</Button>}
             {detail.orderId ? <Button icon={<LinkOutlined />} onClick={() => history.push(`/orders/${encodeURIComponent(detail.orderId!)}`)}>{tr('查看订单')} </Button> : null}
             {detail.orderId ? <Button icon={<LinkOutlined />} onClick={() => history.push(`/finance/order-profits?drawer=order-profit&id=${encodeURIComponent(detail.orderId!)}`)}>{tr('查看预估利润')} </Button> : null}
           </OperationToolbar>

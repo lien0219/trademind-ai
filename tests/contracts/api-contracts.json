@@ -527,6 +527,29 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/settlement-receivables",
+      "auth": true,
+      "requiredPermission": "settlement.receivable_view",
+      "additionalPermission": "settlement.view",
+      "query": ["shopId", "id", "mode"],
+      "requiredResponseFields": ["asOf", "total", "counts", "allStores", "forecast", "rows"],
+      "maxGroups": 5000,
+      "externalWrites": false
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/settlement-receivables/:id/entries",
+      "auth": true,
+      "requiredPermission": "settlement.receivable_record",
+      "additionalPermissions": ["settlement.view", "settlement.receivable_view"],
+      "shopScope": "operate/manage",
+      "requestBody": ["kind", "shopId", "currency", "amountMinor", "dueDate", "refundTreatment", "reference", "reverses", "expectedVersion", "idempotencyKey"],
+      "entryKinds": ["confirm", "review", "receipt", "reverse"],
+      "moneyEncoding": "minor-unit-string",
+      "externalWrites": false
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/settlement-reconciliation",
       "auth": true,
       "query": ["page", "pageSize", "orderNo", "platform", "shopId", "currency", "status", "start", "end", "format"],
@@ -1153,6 +1176,48 @@
       "responseData": "PurchaseOrderList",
       "requiredResponseFields": ["list", "total", "followUp"],
       "requiredPermission": "procurement.view"
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/procurement/payables",
+      "auth": true,
+      "requiredPermission": "procurement.payable_view",
+      "additionalPermission": "procurement.view",
+      "query": ["supplierId", "warehouseId", "mode"],
+      "requiredResponseFields": ["asOf", "total", "counts", "orders"],
+      "moneyEncoding": "minor-unit-string",
+      "maxOrders": 2000,
+      "modes": ["summary", "forecast"],
+      "externalWrites": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/procurement/supplier-statement",
+      "auth": true,
+      "requiredPermission": "procurement.payable_view",
+      "additionalPermissions": ["procurement.view", "supplier.view"],
+      "query": ["supplierId"],
+      "requiredResponseFields": ["supplierId", "asOf", "orders", "currencies", "unconfirmed", "blocked"]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/purchase-orders/:id/payable",
+      "auth": true,
+      "requiredPermission": "procurement.payable_view",
+      "additionalPermission": "procurement.view",
+      "nullableMoneyFields": ["receivedMinor", "returnedMinor", "paidMinor", "outstandingMinor", "creditMinor"],
+      "statuses": ["unconfirmed", "blocked", "open", "settled", "credit", "due_today", "overdue"]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/purchase-orders/:id/payable-entries",
+      "auth": true,
+      "requiredPermission": "procurement.payable_record",
+      "additionalPermissions": ["procurement.view", "procurement.payable_view"],
+      "requestBody": ["kind", "currency", "amountMinor", "dueDate", "reference", "reverses", "expectedVersion", "idempotencyKey"],
+      "entryKinds": ["confirm", "payment", "reverse"],
+      "moneyEncoding": "minor-unit-string",
+      "externalWrites": false
     },
     {
       "method": "GET",

@@ -34,7 +34,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import PermissionGuard from '@/components/PermissionGuard';
 import { EmptyState, ErrorAlert, TmPageContainer, TmPageHeaderExtra } from '@/components/ui';
 import { usePermission } from '@/hooks/usePermission';
-import { useUrlDrawerState } from '@/hooks/useUrlState';
+import { useUrlDrawerState, useUrlQueryState } from '@/hooks/useUrlState';
 import {
   confirmFreightFeeImport,
   createFreightFeeAdjustment,
@@ -81,6 +81,12 @@ function issueTable(rows: FreightValidationIssue[]) {
 }
 
 export default function FreightFeesPage() {
+  const { state } = useUrlQueryState<{ orderNo?: string }>(['orderNo']);
+  const orderNo = state.orderNo?.trim() || '';
+  return <FreightFeesWorkspace key={orderNo} initialOrderNo={orderNo} />;
+}
+
+function FreightFeesWorkspace({ initialOrderNo }: { initialOrderNo: string }) {
   useLanguage();
   const { can } = usePermission();
   const canImport = can(PERMISSIONS.FREIGHT_FEE_IMPORT);
@@ -96,7 +102,7 @@ export default function FreightFeesPage() {
   const [pageSize, setPageSize] = useState(20);
   const [total, setTotal] = useState(0);
   const [listRevision, setListRevision] = useState(0);
-  const [filters, setFilters] = useState({ orderNo: '', trackingNo: '', shopId: '', currency: '', status: '' });
+  const [filters, setFilters] = useState({ orderNo: initialOrderNo, trackingNo: '', shopId: '', currency: '', status: '' });
   const [draftFilters, setDraftFilters] = useState(filters);
   const [detail, setDetail] = useState<FreightChargeDetail>();
   const [detailLoading, setDetailLoading] = useState(false);

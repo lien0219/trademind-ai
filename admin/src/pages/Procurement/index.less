@@ -18,6 +18,14 @@
       min-width: 0;
     }
 
+    &__actions {
+      display: flex;
+      flex-wrap: wrap;
+      gap: 8px;
+
+      > button { flex: 1 1 auto; height: auto; white-space: normal; }
+    }
+
     &__period {
       display: grid;
       flex: 2 1 392px;
@@ -423,4 +431,82 @@
   gap: 20px;
   overflow-wrap: anywhere;
   font-variant-numeric: tabular-nums;
+}
+
+.tm-operating-advice {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  container-type: inline-size;
+  overflow-wrap: anywhere;
+
+  .ant-space-item { min-width: 0; max-width: 100%; }
+  .ant-tag { white-space: normal; margin-inline-end: 0; }
+
+  &__heading, &__links {
+    display: flex;
+    align-items: center;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+  }
+
+  &__heading { justify-content: space-between; }
+  &__links { margin-top: 12px; }
+  &__metrics {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    margin-block: 12px;
+    gap: 8px 12px;
+    color: var(--ant-color-text-secondary);
+    font-variant-numeric: tabular-nums;
+
+    strong { display: block; color: var(--ant-color-text); }
+  }
+}
+
+@container (max-width: 440px) {
+  .tm-operating-advice__metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+}
+
+.tm-payable {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  container-type: inline-size;
+
+  .ant-space-item { min-width: 0; max-width: 100%; }
+  .ant-tag, .ant-btn { white-space: normal; height: auto; }
+  .ant-btn { min-height: 40px; }
+  .ant-descriptions-view table { table-layout: fixed; }
+  .ant-input, .ant-input-affix-wrapper { min-width: 0; }
+  .ant-typography { margin-bottom: 0; }
+
+  &__line {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    flex-wrap: wrap;
+    gap: 8px 12px;
+    padding-block: 12px;
+    border-bottom: 1px solid var(--ant-color-border-secondary);
+    > * { min-width: 0; max-width: 100%; }
+  }
+  &__totals {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 12px;
+    padding: 16px;
+    border-radius: 8px;
+    background: var(--ant-color-fill-quaternary);
+    strong { display: block; margin-top: 4px; }
+  }
+}
+@container (max-width: 460px) {
+  .tm-payable__totals {
+    grid-template-columns: minmax(0, 1fr);
+    > div { display: flex; flex-wrap: wrap; justify-content: space-between; gap: 8px; }
+    strong { margin: 0; }
+  }
 }

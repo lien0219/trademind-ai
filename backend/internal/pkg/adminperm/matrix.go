@@ -34,6 +34,8 @@ const (
 	PermProcurementManage    = "procurement.manage"
 	PermProcurementApprove   = "procurement.approve"
 	PermProcurementReceive   = "procurement.receive"
+	PermPayableView          = "procurement.payable_view"
+	PermPayableRecord        = "procurement.payable_record"
 	PermProcurementReturn    = "procurement.return"
 	PermSalesReturnView      = "sales_return.view"
 	PermSalesReturnManage    = "sales_return.manage"
@@ -42,6 +44,8 @@ const (
 	PermSalesReturnRefund    = "sales_return.refund"
 	PermOrderProfitView      = "order_profit.view"
 	PermOrderProfitExport    = "order_profit.export"
+	PermReceivableView       = "settlement.receivable_view"
+	PermReceivableRecord     = "settlement.receivable_record"
 	PermSettlementView       = "settlement.view"
 	PermSettlementImport     = "settlement.import"
 	PermSettlementExport     = "settlement.export"
@@ -120,6 +124,8 @@ var allPermissions = []string{
 	PermProcurementManage,
 	PermProcurementApprove,
 	PermProcurementReceive,
+	PermPayableView,
+	PermPayableRecord,
 	PermProcurementReturn,
 	PermSalesReturnView,
 	PermSalesReturnManage,
@@ -128,6 +134,8 @@ var allPermissions = []string{
 	PermSalesReturnRefund,
 	PermOrderProfitView,
 	PermOrderProfitExport,
+	PermReceivableView,
+	PermReceivableRecord,
 	PermSettlementView,
 	PermSettlementImport,
 	PermSettlementExport,

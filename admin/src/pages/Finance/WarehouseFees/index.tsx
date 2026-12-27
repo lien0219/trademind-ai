@@ -40,7 +40,7 @@ import {
   TmProTable,
 } from '@/components/ui';
 import { usePermission } from '@/hooks/usePermission';
-import { useUrlDrawerState } from '@/hooks/useUrlState';
+import { useUrlDrawerState, useUrlQueryState } from '@/hooks/useUrlState';
 import { listInventoryWarehouses, type InventoryWarehouse } from '@/services/inventory';
 import { formatProfitAmount } from '@/services/profitability';
 import {
@@ -106,6 +106,12 @@ function rateLabel(row: WarehouseFeeRateCard) {
 
 
 export default function WarehouseFeesPage() {
+  const { state } = useUrlQueryState<{ orderNo?: string }>(['orderNo']);
+  const orderNo = state.orderNo?.trim() || '';
+  return <WarehouseFeesWorkspace key={orderNo} initialOrderNo={orderNo} />;
+}
+
+function WarehouseFeesWorkspace({ initialOrderNo }: { initialOrderNo: string }) {
   useLanguage();
   const { can } = usePermission();
   const canManage = can(PERMISSIONS.WAREHOUSE_FEE_MANAGE);
@@ -138,10 +144,10 @@ export default function WarehouseFeesPage() {
   const [adjustmentForm] = Form.useForm<AdjustmentFormValues>();
   const [warehouses, setWarehouses] = useState<InventoryWarehouse[]>([]);
   const [warehouseError, setWarehouseError] = useState('');
-  const [candidateOrderNo, setCandidateOrderNo] = useState('');
+  const [candidateOrderNo, setCandidateOrderNo] = useState(initialOrderNo);
   const [candidateWarehouseID, setCandidateWarehouseID] = useState<string>();
   const [candidateError, setCandidateError] = useState('');
-  const [ledgerOrderNo, setLedgerOrderNo] = useState('');
+  const [ledgerOrderNo, setLedgerOrderNo] = useState(initialOrderNo);
   const [ledgerWarehouseID, setLedgerWarehouseID] = useState<string>();
   const [ledgerError, setLedgerError] = useState('');
   const [previewOpen, setPreviewOpen] = useState(false);

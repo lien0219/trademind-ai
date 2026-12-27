@@ -155,7 +155,7 @@ export async function routeAdminApi(page: Page) {
       fulfillmentReconciliationResponse(path) ??
       orderProfitResponse(path, url.searchParams) ??
       fxReportResponse(path) ??
-      settlementResponse(path) ??
+      settlementResponse(path, url.searchParams) ??
       warehouseFeeResponse(path) ??
       advertisingFeeResponse(path) ??
       freightFeeResponse(path) ??

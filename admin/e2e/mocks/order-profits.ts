@@ -94,11 +94,14 @@ export const e2eOrderProfitDetail = {
 
 export function orderProfitResponse(path: string, query?: URLSearchParams) {
   if (path === '/api/v1/finance/profit-analysis') {
+    const fees = { productCost: 4000, freight: 1000, refund: 500, platformFee: 1000, advertisingFee: 300, warehouseFee: 190 };
     const verified = {
+      fees,
       orderId: E2E_ORDER_PROFIT_ORDER_ID, orderNo: e2eOrderProfit.orderNo, currency: 'CNY',
       verifiedRevenueMinor: 10000, verifiedProfitMinor: 3010, marginBps: 3010, grossMarginBps: 5789,
     };
     const loss = {
+      fees: { ...fees, productCost: 9200 },
       orderId: 'e2e-profit-loss', orderNo: 'SO-LOSS', currency: 'CNY',
       verifiedRevenueMinor: 10000, verifiedProfitMinor: -2190, marginBps: -2190, grossMarginBps: 315,
     };

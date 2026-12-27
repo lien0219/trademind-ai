@@ -159,6 +159,10 @@ AI 批次、商品图片批次与图片任务的读取需要 `product.view`，�
 | `GET` | `/api/v1/suppliers/:id/skus` | `supplier.view` | 查询供应商关联的本地商品规格及供应商货号、采购价、起订量和交期。 |
 | `POST` | `/api/v1/suppliers/:id/skus` | `supplier.manage` | 绑定本地 SKU；JSON：`productSkuId`、`supplierSkuCode`、`unitCostMinor`、`currency`、`minOrderQty`、`leadTimeDays`。 |
 | `GET` | `/api/v1/purchase-orders` | `procurement.view` | 采购跟单分页，支持 `page`、`pageSize`、`orderNo`、`supplierId`、`warehouseId`、`status`、`minWaitingDays`、`pendingSkuId`。 |
+| `GET` | `/api/v1/procurement/payables` | `procurement.view` + `procurement.payable_view` | 见 [统一应付工作台](#统一应付工作台)。可选 `supplierId`、`warehouseId`、`mode=summary`；全企业预测用 `mode=forecast`。 |
+| `GET` | `/api/v1/purchase-orders/:id/payable` | `procurement.view` + `procurement.payable_view` | 只读核对收货、退货与应付明细。 |
+| `POST` | `/api/v1/purchase-orders/:id/payable-entries` | 同上 + `procurement.payable_record` | 仅登记已核实事实，见 [采购应付](#采购应付与供应商对账)。 |
+| `GET` | `/api/v1/procurement/supplier-statement` | `supplier.view` + `procurement.view` + `procurement.payable_view` | 必填 `supplierId`，按币种汇总已确认余额。 |
 | `GET` | `/api/v1/procurement/supplier-performance` | `procurement.view` + `supplier.view` | 必填 `supplierId`；返回同租户供应商最近审批记录的分币种收货、退货、订单原额和同规格采购价变化。 |
 | `GET` | `/api/v1/procurement/replenishment-suggestions` | `procurement.view` | 安全库存/补货建议工作台；可选 [周转分析](#库存周转与交期参考) `analysisDays`、`risk`（另需 `inventory.view`）；必须提供 `warehouseId`，支持 `keyword`、`status=actionable|not_needed|blocked_inventory_mismatch|blocked_inventory_unmigrated|blocked_supplier_missing|blocked_supplier_selection`、`page`、`pageSize`；`format=csv` 导出当前筛选结果（最多 5000 行）。计算口径为 `warningStock - (available + inTransitTransfer + pendingPurchase)`；唯一有效供应商时按起订量向上取整，多个供应商时返回候选供人工选择。兼容投影按全局仓库可售合计对账；库存账不一致/未迁移或无供应商时返回阻断状态。GET 不产生写入。 |
 | `POST` | `/api/v1/purchase-orders` | `procurement.manage` | 幂等创建采购单；JSON：`idempotencyKey`、`supplierId`、`warehouseId`、`currency`、`remark`、`items[]`。明细含 `productSkuId`、可选 `supplierSkuId`、`quantity`、`unitCostMinor`。 |
@@ -180,6 +184,29 @@ AI 批次、商品图片批次与图片任务的读取需要 `product.view`，�
 
 金额字段均为整数最小货币单位。`400` 表示字段或租户资源无效，`404` 表示资源在当前租户不可见，`409` 表示 revision、状态、超收/超退、库存不足、库存账差异、职责分离或幂等冲突。采购工作台位于采购菜单下，库存账迁移与对账位于库存菜单下；这些 API 不触发真实平台库存同步，也不包含供应商退款或财务结算。
 
+### 统一应付工作台
+
+`GET /api/v1/procurement/payables` 仅接受非零租户，按可选 `supplierId`、`warehouseId`（非零 UUID）缩小范围。仅查询本企业 `received` 和 `closed` 单据，按单复用下节台账口径。未知参数、重复字段、非法 ID 或模式返回 400，权限不足 403。候选超过 2000 单返回 413，不能以部分结果替代全量。只读可重复读事务按 100 单分批读取，超时 12 秒。无付款、审批、修改库存或自动重试行为。
+
+- 结果 `asOf` 为 UTC 查询时刻，`total` 为全部候选单数。`counts` 提供 `overdue`、`dueToday`、`nextSeven`、`credit`、`unconfirmed`、`blocked` 六项单数。`mode=summary` 仅返回这些信息和空 `orders`，供运营待办使用；不发送金额、凭据编号或经办人。未有任务不代表所有应付款均已结清。
+- `mode=forecast` 仅用于未限定供应商或仓库的全企业汇总，不能与这两项筛选组合。返回空 `orders`、计数和分币种 `forecast`，见[销售应收与资金预测](#销售应收与资金预测)。默认明细与 `mode=summary` 不附加此字段。
+- 默认 `orders[]` 为逐单状态、金额、账龄、到期日、供应商与仓库 ID、`openingMinor` 和 `payments`，不含原凭据或写入版本。`payments` 是 UTC 登记月份到整数金额字符串的映射；有效期初加有效付款必须等于 `paidMinor`。未确认或凭据异常订单不计入金额；多付不抵扣别单。名称及商品标识按额外权限提供。`currency`、`view`、`status`、`payableMonth`、`payableGroup` 为 `/finance/payables` 页面参数，不传到后端。
+- 付款计划只看有未付余额的单据。今日以 UTC 自然日判定，未来 7 天和未来 30 天分别为明日起第 1–7、1–30 天，两段重叠不可相加。逾期与今日到期单列，30 天后从第 31 天起。账龄按末次收货日计，0–30、31–60、61–90、91 天及以上互斥，不能替代逾期天数。
+- 支出是当前仍生效的 `payment` 金额，按原登记月统计，**不是银行流水**。不计期初、冲正行或已被冲正的原付款；跨月冲正后原月重查会变化。退货只改变应付或多付，不等于收到供应商退款。仅当所有实际收货行均可追溯至同一可见商品时才归入商品；跨商品、缺失或不可见的单据列为未归属，不估算拆分。币种独立汇总，采购金额仍采用百分之一单位的整数字符串。
+
+### 采购应付与供应商对账
+
+仅非零租户。此处只登记本地采购货款，不含税费、运费、预付款分摊、跨单抵扣、跨币种换算、真实收付款、供应商退款、会计凭证或催款通知。所有 `*Minor` 为采购口径的非负整数**字符串**（每单位 100），不通过 JS 浮点数。录入时间 `createdAt` 不是外部实际转账时间。
+
+- 单据 `GET` 返回 `purchaseOrderId`、`purchaseOrderNo`、`supplierId`、`currency`、`status` 与可空的 `receivedMinor`、`returnedMinor`、`paidMinor`、`outstandingMinor`、`creditMinor`。`receipts[]`、`returns[]` 按单展示 `id`、`number`、`at`、`amountMinor`，金额使用原采购行单价和实际收货或已完成的原收货关联退货数量。未完成退货不抵扣。只接受 `received` 或有收货的 `closed` 订单，未收余量不入账。单据、行、时间、数量、版本或登记证据异常为 `blocked`，不展示部分金额；无有效期初为 `unconfirmed`，已付、未付、多付均 `null`。缺记录不当作欠款。
+- 设余额为收货原额 − 已完成退货抵扣 − 有效期初及后续已付合计。未付和多付分别取余额与相反数的非负部分。零为 `settled`，多付为 `credit`；未付按 UTC 自然日与 `dueDate` 比较，状态为 `open`、`due_today` 或 `overdue`。仅未付状态的 `ageDays`（自末次收货）和 `overdueDays`（超过约定日）有账龄意义。退货后多付不自动退款或冲抵其他订单。
+- 登记 `POST` 使用严格 JSON，上限 4096 字节。必传 `kind`、`currency`、`amountMinor`、`reference`、`expectedVersion`（最近一次单据 GET 的 `version`）、`idempotencyKey`（8–128 位字母数字或 `:_-`）。凭据编号 `reference` 为企业内唯一，首位字母或数字，后续允许字母、数字与 `._/-`，最长 64，统一转大写；只填内部凭据标识，不传银行账户、个人身份信息或密钥。
+  - `confirm`：仅尚未确认时登记已核实的期初已付总额，必须显式提供金额（未付为 `"0"`），不超过收货原额。另传必填 `dueDate`（`YYYY-MM-DD`，UTC）。
+  - `payment`：追加本次**已发生**的付款，正金额且不大于当前未付余额。不能为已结清或多付单登记付款。
+  - `reverse`：另传 `reverses`，仅能全额冲正最近仍有效记录 `reversibleId`，金额必须与原记录相同。逆序冲正到期初时恢复待确认。不得删除原记录或复用旧凭据号。
+- 成功返回新增记录（`id`、`sequence`、`actorId`、`kind`、`amountMinor`、`returnedMinor`、`reference`、`createdAt` 等）。同租户、同人、同单、同幂等键与相同规范化参数重放原结果，不再记账或审计；无效字段 400，权限不足 403，单据或供应商不可见 404，版本变化、超付、凭据重复、幂等冲突或顺序不符 409。结果不确定时先刷新核对。服务端在锁定采购单和关联退货后复算，记账和审计同事务提交。
+- 供应商对账单在只读一致快照中读取同租户 `received`、`closed` 采购单。`orders[]` 含逐单金额与状态；`currencies[]` 按原币列 `count`、`outstandingMinor`、`overdueMinor`（未付的子集）、`creditMinor`。`unconfirmed`、`blocked` 计数独立列出且不计入金额。超过 500 张候选单返回 413，不能用部分数据充当全部余额。
+
 ### 库存周转与交期参考
 
 库存健康：在下述 GET 请求附加 `health=1`，必须指定 `analysisDays`，不可与 CSV 合用；沿用采购和库存双权限。返回 `health.total`、`counts`（各风险的 SKU 数）、`excessUnits`（滞销及高覆盖可用件数）、`quoteMinor`（按当前唯一有效供应商报价估算，分币种的最小单位整数字符串）、`unpriced`（未纳入报价估算的规格数）。先按仓库、关键词、状态选取，再统计健康度，最后按风险和页码筛选明细。全部为 `short_history` 或 `ledger_gap` 时不显示滞销数量结论。估值非财务库存账，不创建采购草稿，不影响原建议哈希。关键词命中的原始候选上限 5000 个规格，超限返回 413；读取超时 15 秒。
@@ -191,6 +218,8 @@ AI 批次、商品图片批次与图片任务的读取需要 `product.view`，�
 - `dailyOutbound` = 出库件数 / 天数。`averageOnHand` = 各段在手量 × 持续时长之和 / 窗口时长，含预占及残次。`turnover` = 出库件数 / 平均在手量，分母为零时省略。日均出库、周转次数保留至 3 位小数，平均在手量至 2 位。
 - `coverageDays` = 当前可用量 / 日均出库；`projectedCoverageDays` 的分子再加待收采购和入仓在途调拨。计算用未舍入的日均值，覆盖天数向下取至 2 位小数。无出库不计算覆盖或交期，不以无限大或 0 替代。
 - 仅有一个供应商绑定且 `leadTimeDays` 在 1–3650 天时，`leadDemand` = 向上取整（出库件数 × 交期 / 周期天数）；`leadGap` = max(0, 交期需求 + 安全库存 − 可用 − 待收采购 − 在途调拨)。`referenceQuantity` 再按起订量的整数倍向上取整；起订量无效或结果超过 1,000,000 时省略。此情景假设全部在途和待收均及时到货，不是到货承诺。**不覆盖原预警库存缺口、建议采购量、建议哈希或草稿输入。**
+
+Admin 补货试算仅在浏览器计算，不是新 API 参数。要求库存记录可核实、正出库、唯一有效供应商，并以原始出库件数重新核对 `leadDemand`、`leadGap` 和 `referenceQuantity`。试算日均 = `outbound / days × (1 + 出库变化百分比 / 100)`，变化范围 −90% 至 +200%。现货耗尽日从 `analysisAsOf` 按可用库存和试算日均估计，不含到货；缺查询时间不推算日期。试算安全库存取原安全库存和缓冲天数（0–90）对应需求向上取整的较大值。交期需求同样向上取整，分别按全部按时到货与零到货重算缺口，均按起订量向上取整；超出原数量上限不展示结果。试算不改变原建议或写请求。
 
 每行仅有一个主风险，按以下顺序判断：
 
@@ -315,6 +344,28 @@ external_transaction_id,order_no,currency,order_gross_minor,platform_fee_minor,s
 
 `matched` 表示店铺、平台、币种、聚合交易总额和本地订单金额一致；未找到本地订单为 `pending`；订单金额、币种或平台不同为 `mismatch`；店铺/交易事实缺失、多币种或金额不安全为 `blocked`。Operator 可查看、导入和导出，Reviewer 可查看和导出，Readonly 只能查看。该能力不更新或删除已导入交易，不自动修复差异，不生成付款、收款、应收应付或会计凭证，不启动 Worker 或重试。
 
+## 销售应收与资金预测
+
+平台结算对账只说明本地订单和账单是否匹配，不证明款项已经或尚未到账。应收单独按对账组登记，不回填历史期初、不修改结算、退款或订单，也不发起转账。
+
+| 方法 | 路径 | 权限 | 说明 |
+| --- | --- | --- | --- |
+| `GET` | `/api/v1/settlement-receivables` | 非零租户、`settlement.view` + `settlement.receivable_view`，限可见店铺 | 可选 `shopId`、`id`（对账组 UUID）或 `mode=summary`。`id` 与汇总互斥。禁止重复、未知参数。不分页，超过 5000 组返回 413；单次可重复读快照，按 200 组分批，超时 15 秒。 |
+| `POST` | `/api/v1/settlement-receivables/:id/entries` | 同上 + `settlement.receivable_record`、有效操作人、非只读、店铺 operate/manage | 严格 JSON，最多 4096 字节。只追加本地记录，成功返回本条登记；操作日志同事务。 |
+
+**查询。** `asOf` 为 UTC 时间，`total` 为对账组数，`counts` 含 `unconfirmed/review/blocked/overdue/dueToday/excess` 六类互斥提醒，`forecast` 为原币到期计划，`allStores` 仅全企业未限定店铺和单号时为真。`rows` 默认含对账行、状态、金额、账龄和 `canRecord`，汇总时为空数组；单组才返回可用的 `version`、登记历史 `entries` 和可冲正的 `lastReceipt`。越权或与所选店铺不符的单组返回 404。平台、币种、单号、状态筛选在 `/finance/receivables` 本地完成，不改变全企业预测。
+
+- 店铺和本地订单须与结算平台、币种及金额匹配，订单有付款依据，结算净额非负。完成退货有正退款时，必须有匹配、成功的退款执行。现有售后金额存在固定百分之一展示口径，非两位小数币种有正退款时不猜测换算。证据不完整、冲突或时间异常时为 `blocked`，不得登记。
+- 首次为 `unconfirmed`，不假定历史未收。结算调整或退款等依据变化后，在资料可核对时转 `review`，保留原记录。上述三种状态的 `netMinor/receivedMinor/outstandingMinor/excessMinor` 均为 `null`；未确认或异常时 `openingMinor/installmentsMinor` 也为 `null`。新增金额字段为原币最小单位的十进制整数字符串，原有对账行金额仍为数值。
+- 已确认时 `receivedMinor` 为最近期初加未冲正的到账记录；未收和多收单独取正差，不跨单抵扣。状态为 `pending/partial/due_today/overdue/settled/excess`。有未收余额时 `ageDays` 自首笔结算 UTC 日起算，`overdueDays` 按约定到期日计算。
+
+**登记。** 必填 `kind`、`shopId`、`currency`、`amountMinor`（规范非负整数字符串，单笔及已收合计不超过 JS 安全整数）、`reference`（1–64 位，字母数字开头，可含 `._/-`，转大写后企业内唯一，只填内部凭据编号）、`expectedVersion`（详情返回的 64 位小写十六进制版本）、`idempotencyKey`（8–128 位字母数字或 `:_-`）。同操作人同键同请求重放返回原记录；版本过期、凭据重复或金额冲突返回 409。结果不明先重查，不自动重试。
+
+- `confirm`、`review` 明确填期初已收（含 `"0"`）和 `dueDate`（UTC `YYYY-MM-DD`），复核只替换期初与约定，不覆盖分次回款。无退款用 `refundTreatment=none`；有退款时 CSV 无法证明是否已扣，须选 `included`（已扣，不再减）或 `deduct`（未扣，从结算金额扣一次）。不得形成负应收。
+- `receipt` 登记实际到账，必须大于零且不超过未收；`reverse` 须带 `reverses`，只能全额冲正最后一笔仍有效的分次回款。两者不接受到期日或退款口径。
+
+**资金预测。** 管理员同时具备应收和采购应付读取权限时，合并 `mode=summary` 应收与 `mode=forecast` 应付。两次 GET 独立快照，必须同一 UTC 日、全企业范围且均成功，不保证同一时刻。各币 `forecast` 包含 `overdue`、`today`、`nextSeven`、`nextThirty` 整数字符串，后两者分别为明日起第 1–7、1–30 天，不能相加。应收按币种精度、采购按百分之一，对齐精度后逐币计算今日和含今日截至第 7/30 天的差额。运营待办只提示截至第 7 天的负差额。逾期、未核实、异常、多收多付不抵入预测，不含期初现金或其他收支，不代表银行余额。
+
 ## 仓库操作费台账 V1
 
 V1 只根据本地已完成履约和打包扫描复核事实登记每单出库基础费、按件拣货费和按包裹打包费。费率卡按租户、仓库和编码唯一，修改时提交 `expectedRevision` 并追加不可变修订；预览只读取费率修订和最新已履约波次，要求订单币种与费率币种一致，数据库零写入。确认必须原样提交费率修订、波次 revision、计算 hash 和稳定幂等键，服务端在事务内重新锁定并计算后，按订单保存唯一不可变费用快照。
@@ -386,6 +437,18 @@ V1 只导入本地广告费用 CSV，不连接广告平台。CSV 必须严格使
 - `mode=overview` 只返回按原币分组的 `overview` 和计算信息，`orders` 和四组明细为空数组。按订单时间（缺失则创建时间）的 UTC 日期分组，未知日期单列，不补空白日期。`days` 按日期升序；仅相邻自然日且利润都已知才计算日差额。界面日期筛选按浏览器当地日选取起止时刻，边界日可能不完整。
 - `completeBps` = 已核实订单数 / 总订单数 × 10000。`knownPendingRevenueMinor` 单列待核算订单的已知订单额，未知收入数为 `unknownRevenueCount`，不等于应收或实收。`fees` 仅合计已核实订单的六类费用，费用占比按已核实收入计算。`gapCounts`/`orders[].gaps` 可记录多个缺口，同一类别每单一次：收入、履约成本、物流、退款、平台、广告、仓库、付款、币种冲突、阻断及跨组归属等。不同类别不能相加作为待核算订单数。已核实整单也可能存在商品归属缺口。
 - 服务端生产接线使用只读可重复读事务，按 `(created_at, id)` 降序游标每批 500 单计算，同一事务读取订单和所有费用。单次限时 20 秒；明细组成员总数限 100000，试算候选明细行限 25000。超限或读取失败不交付部分金额。大范围请先看汇总，再缩小时间或店铺范围查单。
+
+- Admin 点击看板缺口后按原币重新请求明细，再按 `gaps` 过滤，仍适用明细上限；看板和明细是两次独立读取。运费、仓库费、平台结算和广告按 `orderNo` 查询，结果需核对店铺与订单，不能将搜索命中视为唯一归属。退款执行按 `orderId` 查询，商品成本查原订单快照。页面 URL 仅恢复筛选、视图与阈值，不代表已确认费用分摊。刷新前后单数只反映当前筛选范围，不等于已解决单数。
+- SKU 定价试算在浏览器使用同一次明细结果，不调用定价写接口。只接受订单均可直接归属、同币、正收入、件数合计为正且六项费用与原单及汇总利润相符的组。保留平台费正负号，不使用分摊金额。假设件数和费用总额不变，保本单价 = `ceil(六项费用合计 / verifiedUnits)`，目标单价 = `ceil(六项费用合计 × 100 / (verifiedUnits × (100 − 目标利润率百分数)))`，试算利润 = 目标单价 × 件数 − 六项费用合计。以原币最小单位计算，目标利润率取 0–99 的整数，历史均价四舍五入仅供展示。费用合计为负、凭据不齐或超出安全整数不出价；费用合计为零保留零保本价，不反推目标价。不是实际在售价格或平台费率报价。
+
+### 按仓库查看经营建议
+
+这是管理端的只读组合视图，不增加接口或报表参数。补货页已有仓库分析时，具备 `procurement.view`、`inventory.view`、`order_profit.view` 的用户可主动请求一次经营利润明细；仅点击对比时额外请求相邻的上一期。每次都指定仓库和时间，不请求分摊，不用分页结果拼凑完整报表。每期候选上限仍为 5000 单。两个报表和库存分别读取，不承诺同一数据库快照。
+
+- **范围**：库存按仓库的出库时间统计，利润按获授权店铺的下单时间（缺失时为创建时间）统计。以 `analysisAsOf` 截至微秒为右开边界，向前取 7、30 或 90 个 24 小时；利润接口的 `end` 为边界前一微秒（含）。不能将两种件数相减作为库存差异。
+- **证据**：按补货当前页 `productSkuId` 匹配利润报表规格键，按原币分别展示；仅使用已核实且通过定价试算同口径校验的订单组。单币种排名使用全期可见的合格规格，非补货当前页。至少五组时，原始件数前 20%（含并列）且至少三单为高销量。两期相同规格、相同币种都可核实时才显示件数增减；未知保持空缺，不能据此认定新品、增长趋势或停销。
+- **行动**：高销量亏损先核对费用和保本价；高销量盈利且存在已核实的交期缺口时优先试算补货。其他已核实缺口单独显示；依赖到货时先核对在途及待收。库存有余量的潜力款沿用商品表现口径。多币种不合并推算采购量。仅凭仓库确认的 90 天连续有货且无出库可提示滞销，不能由利润缺单推断。历史不足、库存账阻断等先复核。
+- **跳转**：利润页链接传仓库、时间、币种与 `productSkuId`，规格 ID 仅用于浏览器筛选 SKU 汇总和定价试算，不影响后端权限、候选上限、订单列表或 CSV。切换分析维度或清除规格标签后取消定位。试算不写回业务数据。
 
 ### 费用分摊试算
 
@@ -915,6 +978,14 @@ List endpoints return `{items, nextCursor, hasMore, limit}` and never expose off
 | `GET` | `/api/v1/dashboard/health` | 子系统健康 + 配置风险摘要 |
 
 看板漏斗保留兼容键 `readiness_pass`、`readinessPassedCount` 和 `publishable`，含义为上述基础资料完整数，不是平台发布检查通过数。`readinessBlocked` 为基础资料问题数。草稿质量计数查询出错时，总览与待办返回 500，不能将不可用解释为零异常。健康摘要仍按子模块降级。
+
+### 首页经营日报、周报与运营待办
+
+以下是 `/dashboard/product-operations` 的 Admin 页面参数，不增加后端 API。默认商品运营保留原筛选与刷新。`view=day|week|todos` 切换至其它视图，均只读，不定期重查或发送消息。
+
+- **日报和周报**：`reportDate=YYYY-MM-DD` 指定自然日或所在的周一至周日；默认今天。时区取企业设置，无设置时使用浏览器时区。仅发送 `platform`、`shopId` 及该周期的 `start`、`end` 到 `GET /api/v1/finance/profit-analysis?mode=overview`，按下单时间（缺失时用创建时间）统计，商品来源和商品更新时间不参与。完整周期的结束时间为下一自然日或周起点前一微秒；未结束的周期截至加载或刷新时刻，上一期取相同当地星期与时刻。仅手动对比时再查上一期。单期最多 30000 单候选，超过上限缩小范围；跳至明细仍受 5000 单限制。
+- **核算**：`overviewCurrency` 仅选择已返回的原币，切换不重查，不跨币种计算。校验 V6 版本、完整率、待核算收入、已核实利润率和六项费用守恒。差额仅比较同币种已核实金额；没有同币种凭据、缺失金额或不安全的差额显示空缺，不以 0 替代。经营数值不是会计利润，缺口类别不能相加。按缺口、亏损商品、潜力款、规格利润跳转时保留精确区间及店铺、平台、币种。
+- **运营待办**：显示当前权限内的积压情况，不沿用报表或商品筛选。由 `GET /api/v1/dashboard/product-operations` 的 `summary` 读取订单异常、库存预警、商品资料、客服和任务；`GET /api/v1/purchase-orders?page=1&pageSize=1` 的 `followUp` 提供全范围待审批与待收满 7 天的采购单数（非逾期判断）；当日 `mode=overview` 提供各原币待核算订单数。各来源分别加载，失败不补零，可单独重试。同一问题可能出现在多个分类，不计算总数。当前商品运营接口未提供每个汇总字段的读取健康度，零值不是全部业务健康的证明。
 
 ### AI 商品运营工作台（Phase A3.3）
 

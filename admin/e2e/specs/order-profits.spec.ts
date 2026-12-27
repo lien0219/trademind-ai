@@ -92,6 +92,28 @@ test.describe('@smoke order profit estimates', () => {
       await admin.writeGuard.expectRequestCount('unexpected', 0);
     });
 
+    test(`simulates SKU prices without applying them at ${viewport.width}x${viewport.height}`, async ({ admin, page }) => {
+      await page.setViewportSize(viewport);
+      const allocations: string[] = [];
+      page.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname.endsWith('/profit-analysis') && url.searchParams.has('allocation')) allocations.push(req.url());
+      });
+      await admin.goto('/finance/order-profits?view=analysis&profitDimension=sku&profitFocus=allocation');
+      await page.getByRole('button', { name: '定价试算' }).click();
+      const drawer = page.getByRole('dialog', { name: '定价试算' });
+      await expect(drawer).toContainText('CNY 60.95');
+      await expect(drawer).toContainText('CNY 76.19');
+      await expect(drawer).toContainText('核对明细后再试算');
+      await drawer.getByLabel('目标利润率').fill('50');
+      await drawer.getByLabel('目标利润率').blur();
+      await expect(drawer.getByText('CNY 121.90', { exact: true }).first()).toBeVisible();
+      await expectDrawerWithinViewport(page);
+      await expectNoRootOverflow(page);
+      expect(allocations).toEqual([]);
+      await admin.writeGuard.expectRequestCount('unexpected', 0);
+    });
+
     test(`renders profit facts at ${viewport.width}x${viewport.height}`, async ({
       admin,
       page,
@@ -125,6 +147,35 @@ test.describe('@smoke order profit estimates', () => {
       await admin.writeGuard.expectRequestCount('unexpected', 0);
     });
   }
+
+  test('drills into a currency gap and restores its review after opening the relevant ledger', async ({ admin, page }) => {
+    await admin.goto('/finance/order-profits?view=analysis&profitFocus=overview');
+    await page.getByRole('button', { name: '商品成本 · 1' }).click();
+    await expect(page).toHaveURL((url) => url.searchParams.get('profitGap') === 'productCost' && url.searchParams.get('currency') === 'CNY');
+    await page.getByRole('button', { name: '复核履约快照与供应商报价' }).click();
+    await expect(page.getByRole('dialog')).toContainText('SO-PENDING');
+    await page.keyboard.press('Escape');
+    await expect(page.getByRole('dialog')).toBeHidden();
+    await page.route('**/api/v1/finance/profit-analysis*', (route) => route.fulfill({ json: ok({
+      orders: [{ orderId: E2E_ORDER_PROFIT_ORDER_ID, orderNo: 'SO-A+B', currency: 'CNY',
+        gaps: ['freight', 'warehouseFee', 'refund'], verifiedProfitMinor: null, verifiedRevenueMinor: null }],
+      groups: { shop: [], platform: [], sku: [], product: [] }, calculatedAt: '2026-12-24T00:00:00Z',
+    }) }));
+    await admin.goto('/finance/order-profits?view=analysis&profitFocus=exceptions&profitGap=freight&currency=CNY');
+    for (const [label, path, key, value] of [
+      ['复核包裹覆盖与承运商账单', '/api/v1/freight-fees', 'orderNo', 'SO-A+B'],
+      ['复核仓库费率与调整记录', '/api/v1/warehouse-operation-fees/candidates', 'orderNo', 'SO-A+B'],
+      ['核对售后明细与退款执行', '/api/v1/refund-executions', 'orderId', E2E_ORDER_PROFIT_ORDER_ID],
+    ]) {
+      const request = page.waitForRequest((req) => req.method() === 'GET' && new URL(req.url()).pathname === path);
+      await page.getByRole('link', { name: label }).click();
+      expect(new URL((await request).url()).searchParams.get(key)).toBe(value);
+      await page.goBack();
+      await expect(page).toHaveURL((url) => url.searchParams.get('profitGap') === 'freight' && url.searchParams.get('currency') === 'CNY');
+      await expect(page.getByText('SO-A+B', { exact: true })).toBeVisible();
+    }
+    await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
 
   test('preserves missing, partial and zero values in estimates', async ({ admin, page }) => {
     const row = e2eOrderProfitDetail;

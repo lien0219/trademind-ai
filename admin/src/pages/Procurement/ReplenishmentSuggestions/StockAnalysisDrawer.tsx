@@ -1,10 +1,11 @@
 import { Link } from '@umijs/max';
-import { Alert, Descriptions, Space, Tag, Typography } from 'antd';
+import { Alert, Descriptions, Grid, Space, Tag, Typography } from 'antd';
 import AppDrawer from '@/components/AppDrawer';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { formatDateTime } from '@/utils/formatTime';
 import type { ReplenishmentSuggestion, StockRisk } from '@/services/procurement';
+import StockScenarioPanel from './StockScenarioPanel';
 
 export const riskLabels: Record<StockRisk, { label: () => string; color: string }> = {
   out_of_stock: { label: () => tr('可用库存为零'), color: 'red' },
@@ -35,6 +36,7 @@ type Props = {
 
 export default function StockAnalysisDrawer({ row, asOf, onClose }: Props) {
   useLanguage();
+  const columns = Grid.useBreakpoint().sm ? 2 : 1;
   const analysis = row.analysis;
   if (!analysis) return null;
   const sku = encodeURIComponent(row.productSkuId);
@@ -50,7 +52,7 @@ export default function StockAnalysisDrawer({ row, asOf, onClose }: Props) {
             <Tag color={riskLabels[analysis.risk]?.color}>{stockRiskLabel(analysis.risk)}</Tag>
           </Space>
         </div>
-        <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }}>
+        <Descriptions size="small" bordered column={columns}>
           <Descriptions.Item label={tr('可用库存')}>{row.availableStock}</Descriptions.Item>
           <Descriptions.Item label={tr('安全库存')}>{row.safetyStock}</Descriptions.Item>
           <Descriptions.Item label={tr('在途调拨')}>{row.inTransitTransfer}</Descriptions.Item>
@@ -65,7 +67,7 @@ export default function StockAnalysisDrawer({ row, asOf, onClose }: Props) {
             ? tr('缺少完整期初记录，可缩短分析周期。') : tr('库存流水与账面记录无法核对，暂不计算周转。')} />
         ) : (
           <>
-            <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }}
+            <Descriptions size="small" bordered column={columns}
               title={trFormat('近 {count} 天', { count: analysis.days })}>
               <Descriptions.Item label={tr('订单出库')}>{analysis.outbound}</Descriptions.Item>
               <Descriptions.Item label={tr('日均出库')}>{analysis.dailyOutbound ?? '—'}</Descriptions.Item>
@@ -77,7 +79,7 @@ export default function StockAnalysisDrawer({ row, asOf, onClose }: Props) {
               <Descriptions.Item label={tr('全部到货后覆盖')}>{stockDays(analysis.projectedCoverageDays)}</Descriptions.Item>
             </Descriptions>
             {analysis.leadTimeDays != null ? (
-              <Descriptions size="small" bordered column={{ xs: 1, sm: 2 }} title={row.supplierOptions?.[0]?.supplierName}>
+              <Descriptions size="small" bordered column={columns} title={row.supplierOptions?.[0]?.supplierName}>
                 <Descriptions.Item label={tr('交期')}>{stockDays(analysis.leadTimeDays)}</Descriptions.Item>
                 <Descriptions.Item label={tr('交期需求')}>{analysis.leadDemand ?? '—'}</Descriptions.Item>
                 <Descriptions.Item label={tr('交期缺口')}>{analysis.leadGap ?? '—'}</Descriptions.Item>
@@ -91,6 +93,7 @@ export default function StockAnalysisDrawer({ row, asOf, onClose }: Props) {
             )}
           </>
         )}
+        <StockScenarioPanel row={row} asOf={asOf} columns={columns} />
         <Space wrap>
           <Link to={`/inventory/overview?productSkuId=${sku}&warehouseId=${wh}`}>{tr('库存中心')}</Link>
           <Link to={`/inventory/deductions?productSkuId=${sku}`}>{tr('扣减记录')}</Link>

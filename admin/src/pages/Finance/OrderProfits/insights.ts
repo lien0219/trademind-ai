@@ -1,7 +1,8 @@
-import type { AnalysisOrder, ProfitFees, ProfitGroup } from '@/services/profitability';
-import { isLossProduct } from '@/services/profitability';
+import type { AnalysisOrder, ProfitFees } from '@/services/profitability';
+import { feeKeys } from '@/utils/skuEvidence';
 
-export const feeKeys = ['productCost', 'freight', 'refund', 'platformFee', 'advertisingFee', 'warehouseFee'] as const;
+export { feeKeys };
+export { productPerformance, type Performance } from '@/utils/profitPerformance';
 export type FeeKey = keyof ProfitFees;
 export type Signal = { fee: FeeKey; share: number; median: number; sample: number };
 
@@ -45,30 +46,6 @@ export function expenseSignals(orders: AnalysisOrder[]) {
     }
   }
   return { signals, eligible };
-}
-
-export type Performance = 'hot' | 'potential' | 'loss' | 'pending' | 'regular';
-export function productPerformance(rows: ProfitGroup[]) {
-  const samples = new Map<string, number[]>();
-  for (const row of rows) {
-    if (row.pendingCount || row.verifiedProfitMinor == null || !row.verifiedUnits) continue;
-    const sample = samples.get(row.currency) ?? [];
-    sample.push(row.verifiedUnits);
-    samples.set(row.currency, sample);
-  }
-  const thresholds = new Map<string, number>();
-  for (const [currency, units] of samples) {
-    units.sort((a, b) => b - a);
-    if (units.length >= 5) thresholds.set(currency, units[Math.ceil(units.length / 5) - 1]);
-  }
-  return (row: ProfitGroup): Performance => {
-    if (row.pendingCount || row.verifiedProfitMinor == null) return 'pending';
-    if (isLossProduct(row)) return 'loss';
-    const threshold = thresholds.get(row.currency);
-    if (row.verifiedProfitMinor > 0 && threshold != null && (row.verifiedUnits ?? 0) >= threshold && row.verifiedCount >= 3) return 'hot';
-    if (row.verifiedCount >= 2 && row.marginBps != null && row.marginBps >= 2000) return 'potential';
-    return 'regular';
-  };
 }
 
 export function dailyChange(date: string | undefined, previous: string | undefined, amount: number | null, prior: number | null) {

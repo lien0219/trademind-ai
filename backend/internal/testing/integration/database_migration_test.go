@@ -387,6 +387,7 @@ func TestAutoMigrateAgainstIsolatedPostgres(t *testing.T) {
 		"production_control_audit_events",
 		"purchase_returns",
 		"purchase_return_items",
+		"purchase_payable_entries",
 		"purchase_return_actions",
 		"sales_returns",
 		"refund_executions",
@@ -395,6 +396,7 @@ func TestAutoMigrateAgainstIsolatedPostgres(t *testing.T) {
 		"sales_return_actions",
 		"sales_return_inventory_effects",
 		"settlement_imports",
+		"settlement_receipt_entries",
 		"settlement_transactions",
 		"order_item_cost_snapshots",
 		"warehouse_fee_rate_cards",
@@ -433,6 +435,12 @@ func TestAutoMigrateAgainstIsolatedPostgres(t *testing.T) {
 	require.False(t, db.Migrator().HasColumn(&inventory.InventorySyncTask{}, "publication_sk_uid"))
 	require.True(t, db.Migrator().HasIndex(&procurement.PurchaseReturn{}, "ux_purchase_return_idempotency"))
 	require.True(t, db.Migrator().HasIndex(&procurement.PurchaseReturnItem{}, "ux_purchase_return_receipt_item"))
+	for _, index := range []string{"ux_receipt_seq", "ux_receipt_command", "ux_receipt_reference"} {
+		require.True(t, db.Migrator().HasIndex(&settlement.ReceiptEntry{}, index))
+	}
+	for _, index := range []string{"ux_payable_sequence", "ux_payable_key", "ux_payable_reference"} {
+		require.True(t, db.Migrator().HasIndex(&procurement.PayableEntry{}, index))
+	}
 	require.True(t, db.Migrator().HasIndex(&procurement.PurchaseReturnAction{}, "ux_purchase_return_action_event"))
 	require.True(t, db.Migrator().HasIndex(&procurement.PurchaseReturnAction{}, "ux_purchase_return_action_key"))
 	require.True(t, db.Migrator().HasIndex(&salesreturn.SalesReturn{}, "ux_sales_return_idempotency"))

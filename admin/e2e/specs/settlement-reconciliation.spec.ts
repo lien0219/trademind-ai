@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/admin.fixture';
 import { e2eUser } from '../mocks/auth';
 import { ok } from '../mocks/envelope';
-import { E2E_SETTLEMENT_ID } from '../mocks/settlement';
+import { E2E_SETTLEMENT_ID, e2eReceivable, e2eReceivableReport } from '../mocks/settlement';
 import {
   expectDrawerWithinViewport,
   expectHeaderContentAligned,
@@ -149,5 +149,126 @@ test.describe('@smoke settlement reconciliation', () => {
     await expect(page.getByRole('dialog')).toContainText('SETTLEMENT-E2E-0001');
     await expect(page).toHaveURL(/drawer=settlement-reconciliation/);
     await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
+});
+
+test.describe('@smoke sales receivables', () => {
+  const ledger = '/finance/receivables';
+  const direct = `${ledger}?drawer=receivable&id=${E2E_SETTLEMENT_ID}`;
+  const entries = new RegExp(`^/api/v1/settlement-receivables/${E2E_SETTLEMENT_ID}/entries$`);
+
+  for (const viewport of viewports) {
+    test(`keeps the ledger and evidence within ${viewport.width}x${viewport.height}`, async ({ admin, page }) => {
+      await page.setViewportSize(viewport);
+      await admin.goto(ledger);
+      const order = page.getByRole('button', { name: e2eReceivable.orderNo });
+      await expect(order).toBeVisible();
+      await expectNoRootOverflow(page);
+      await order.click();
+      const drawer = page.getByRole('dialog', { name: '回款明细' });
+      await expect(drawer).toContainText('OPEN-001');
+      await expect(drawer).toContainText('CNY 80.00');
+      await expectDrawerWithinViewport(page);
+      await expectNoRootOverflow(page);
+      await drawer.getByRole('link', { name: '结算对账详情' }).click();
+      await expect(page.getByRole('dialog')).toContainText('SETTLEMENT-E2E-0001');
+      await page.getByRole('button', { name: '销售应收' }).click();
+      await expect(drawer).toContainText('OPEN-001');
+      await expect(page).toHaveURL(/shopId=e2e-shop-douyin/);
+    });
+  }
+
+  test('blocks excess, cancels locally and sends exactly one versioned receipt on double click', async ({ admin, page }) => {
+    const receipt = { kind: 'receipt', reconciliationId: E2E_SETTLEMENT_ID, id: 'entry-2', currency: 'CNY', reference: 'RX-123', amountMinor: '2005' };
+    admin.writeGuard.allow({ operation: 'receipt', method: 'POST', path: entries, response: ok(receipt) });
+    await admin.goto(direct);
+    const open = page.getByRole('button', { name: '登记平台回款' });
+    const modal = page.getByRole('dialog', { name: '登记平台回款' });
+    const submit = modal.getByRole('button', { name: '确认登记' });
+    const fill = async (value: string) => {
+      await open.click();
+      await modal.getByLabel('本次到账金额').fill(value);
+      await modal.getByLabel('凭据编号').fill('rx-123');
+      await modal.getByRole('checkbox').check();
+    };
+    await fill('80.01');
+    await expect(submit).toBeDisabled();
+    await modal.getByRole('button', { name: /取\s*消/ }).click();
+    await expect(modal).toBeHidden();
+    await admin.writeGuard.expectRequestCount('receipt', 0);
+    await fill('20.05');
+    await expect(submit).toBeEnabled();
+    await submit.evaluate((node) => { (node as HTMLButtonElement).click(); (node as HTMLButtonElement).click(); });
+    await expect(modal).toBeHidden();
+    await admin.writeGuard.expectRequestCount('receipt', 1);
+    expect(admin.writeGuard.calls('receipt')[0].postDataJSON).toEqual({ kind: 'receipt', currency: 'CNY', amountMinor: '2005',
+      shopId: e2eReceivable.shopId, reference: 'RX-123', expectedVersion: e2eReceivable.version, idempotencyKey: expect.stringMatching(/^receipt-/) });
+  });
+
+  test('requires an explicit refund treatment and does not repeat an ambiguous write', async ({ admin, page }) => {
+    const row = { ...e2eReceivable, entries: [], state: 'unconfirmed', refundMinor: '500', dueDate: undefined, openingMinor: null,
+      installmentsMinor: null, netMinor: null, receivedMinor: null, outstandingMinor: null, excessMinor: null };
+    await page.route('**/api/v1/settlement-receivables*', (route) => route.request().method() !== 'GET' ? route.fallback() :
+      route.fulfill({ json: ok({ ...e2eReceivableReport, rows: [row], forecast: {}, counts: { ...e2eReceivableReport.counts, unconfirmed: 1 } }) }));
+    admin.writeGuard.allow({ operation: 'open', method: 'POST', path: entries, response: ok({}) });
+    await admin.goto(direct);
+    await page.getByRole('button', { name: '确认销售应收' }).click();
+    const modal = page.getByRole('dialog', { name: '确认销售应收' });
+    const submit = modal.getByRole('button', { name: '确认登记' });
+    await modal.getByLabel('期初已收金额').fill('0');
+    await modal.getByLabel('约定到期日（UTC）').fill('2026-09-11');
+    await modal.getByLabel('凭据编号').fill('opening-1');
+    await modal.getByRole('checkbox').check();
+    await expect(submit).toBeDisabled();
+    await modal.getByRole('combobox', { name: '退款口径' }).click();
+    await page.locator('.ant-select-dropdown:visible').getByText('结算金额未扣退款', { exact: true }).click();
+    await expect(modal).toContainText('CNY 85.00');
+    await modal.getByRole('checkbox').check();
+    await submit.click();
+    await expect(modal).toContainText('登记结果未确认');
+    await expect(submit).toBeDisabled();
+    await admin.writeGuard.expectRequestCount('open', 1);
+    expect(admin.writeGuard.calls('open')[0].postDataJSON).toMatchObject({ kind: 'confirm', refundTreatment: 'deduct', amountMinor: '0' });
+  });
+
+  test('opens the per-currency shortfall without treating overdue amounts as expected payments', async ({ admin, page }) => {
+    await admin.goto('/dashboard/product-operations?view=todos');
+    await page.getByRole('link', { name: 'CNY 13.96' }).click();
+    await expect(page).toHaveURL(/receivables\?view=forecast/);
+    await expect(page.getByText('CNY -13.96', { exact: true })).toHaveCount(2);
+    await expect(page.getByText('USD -93.96', { exact: true })).toHaveCount(3);
+    await expect(page.getByText(/未计入 1 笔/)).toBeVisible();
+    await expectNoRootOverflow(page);
+  });
+
+  test('keeps evidence read-only without a grant to record or compare enterprise totals', async ({ admin, page }) => {
+    await page.route('**/api/v1/auth/profile', (route) => route.fulfill({ json: ok({ ...e2eUser, role: 'readonly',
+      permissions: ['settlement.view', 'settlement.receivable_view'] }) }));
+    await admin.goto(direct);
+    await expect(page.getByRole('dialog', { name: '回款明细' })).toContainText('OPEN-001');
+    await expect(page.getByRole('button', { name: '登记平台回款' })).toHaveCount(0);
+    await expect(page.getByRole('button', { name: '复核销售应收' })).toHaveCount(0);
+    await expect(page.getByRole('tab', { name: '资金预测' })).toHaveCount(0);
+  });
+
+  test('distinguishes inconsistent data, no matches and no permission', async ({ admin, page }) => {
+    let reads = 0;
+    let broken = true;
+    await page.route('**/api/v1/settlement-receivables*', (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      reads++;
+      return route.fulfill({ json: ok({ ...e2eReceivableReport, total: broken ? 1 : 0, forecast: {},
+        rows: broken ? [{ ...e2eReceivable, outstandingMinor: '1' }] : [] }) });
+    });
+    await admin.goto(ledger);
+    await expect(page.getByText('应收台账加载失败')).toBeVisible();
+    broken = false;
+    await admin.goto(ledger);
+    await expect(page.getByText('暂无符合条件的订单')).toBeVisible();
+    const before = reads;
+    await page.route('**/api/v1/auth/profile', (route) => route.fulfill({ json: ok({ ...e2eUser, role: 'readonly', permissions: ['settlement.view'] }) }));
+    await admin.goto(direct);
+    await expect(page.getByText('无权限', { exact: true })).toBeVisible();
+    expect(reads).toBe(before);
   });
 });

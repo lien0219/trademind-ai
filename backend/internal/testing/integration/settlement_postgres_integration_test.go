@@ -4,12 +4,15 @@ package integration
 
 import (
 	"context"
+	"errors"
 	"sync"
 	"testing"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/database"
+	"github.com/trademind-ai/trademind/backend/internal/modules/order"
 	"github.com/trademind-ai/trademind/backend/internal/modules/settlement"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/testing/postgrestest"
@@ -109,4 +112,42 @@ func TestSettlementPostgresConcurrentImportConstraints(t *testing.T) {
 	require.NoError(t, err)
 	require.EqualValues(t, 1, list.Total)
 	require.Len(t, list.List, 1)
+
+	t.Run("only one competing receipt can consume a revision", func(t *testing.T) {
+		for _, idx := range []string{"ux_receipt_seq", "ux_receipt_command", "ux_receipt_reference"} {
+			require.True(t, db.Migrator().HasIndex(&settlement.ReceiptEntry{}, idx))
+		}
+		local := order.Order{TenantID: tenantID, ShopID: &shopRow.ID, Platform: "manual", OrderNo: "SO-PG-1", Status: "paid", PaymentStatus: "paid", Currency: "CNY", TotalAmount: 100}
+		require.NoError(t, db.Create(&local).Error)
+		svc := &settlement.Service{DB: db, Clock: func() time.Time { return time.Date(2026, 12, 26, 12, 0, 0, 0, time.UTC) }}
+		read := func() settlement.Receivable {
+			result, err := svc.Receivables(t.Context(), tenantID, settlement.Scope{}, settlement.ReceivableQuery{ID: list.List[0].ID})
+			require.NoError(t, err)
+			return result.Rows[0]
+		}
+		row := read()
+		require.Equal(t, "unconfirmed", row.State)
+		actor := uuid.New()
+		write := func(cmd settlement.ReceiptCommand) error {
+			_, err := svc.RecordReceipt(t.Context(), tenantID, settlement.Scope{}, list.List[0].ID, actor, cmd, func(*gorm.DB, *settlement.ReceiptEntry) error { return nil })
+			return err
+		}
+		require.NoError(t, write(settlement.ReceiptCommand{Kind: "confirm", Currency: "CNY", ShopID: shopRow.ID, Reference: "OPEN", AmountMinor: "0", DueDate: "2026-12-27", RefundTreatment: "none", ExpectedVersion: row.Version, IdempotencyKey: "opening-pg"}))
+		row = read()
+		require.Equal(t, int64(9300), *row.Outstanding)
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		for _, ref := range []string{"PAYMENT-1", "PAYMENT-2"} {
+			go func(ref string) {
+				<-start
+				results <- write(settlement.ReceiptCommand{Kind: "receipt", Currency: "CNY", ShopID: shopRow.ID, Reference: ref, AmountMinor: "3000", ExpectedVersion: row.Version, IdempotencyKey: ref})
+			}(ref)
+		}
+		close(start)
+		first, second := <-results, <-results
+		require.True(t, first == nil && errors.Is(second, settlement.ErrConflict) || second == nil && errors.Is(first, settlement.ErrConflict), "unexpected results: %v, %v", first, second)
+		updated := read()
+		require.Len(t, updated.Entries, 2)
+		require.Equal(t, int64(6300), *updated.Outstanding)
+	})
 }

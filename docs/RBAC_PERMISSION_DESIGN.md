@@ -59,6 +59,8 @@ Profile 导出：`GET /api/v1/auth/profile` → `permissions[]`
 | `procurement.manage` | 是 | 是 | 否 | 否 | 可选 |
 | `procurement.approve` | 是 | 否 | 否 | 是 | 可选 |
 | `procurement.receive` | 是 | 是 | 否 | 否 | 可选 |
+| `procurement.payable_view` | 是 | 否 | 否 | 否 | 可选 |
+| `procurement.payable_record` | 是 | 否 | 否 | 否 | 可选 |
 | `procurement.return` | 是 | 是 | 否 | 否 | 可选 |
 | `sales_return.view` | 是 | 是 | 是 | 是 | 可选 |
 | `sales_return.manage` | 是 | 是 | 否 | 否 | 可选 |
@@ -68,6 +70,8 @@ Profile 导出：`GET /api/v1/auth/profile` → `permissions[]`
 | `order_profit.view` | 是 | 是 | 是 | 否 | 可选 |
 | `order_profit.export` | 是 | 是 | 否 | 否 | 可选 |
 | `settlement.view` | 是 | 是 | 是 | 是 | 可选 |
+| `settlement.receivable_view` | 是 | 否 | 否 | 否 | 可选 |
+| `settlement.receivable_record` | 是 | 否 | 否 | 否 | 可选 |
 | `settlement.import` | 是 | 是 | 否 | 否 | 可选 |
 | `settlement.export` | 是 | 是 | 否 | 是 | 可选 |
 | `warehouse_fee.view` | 是 | 是 | 是 | 是 | 可选 |
@@ -142,7 +146,12 @@ Profile 导出：`GET /api/v1/auth/profile` → `permissions[]`
 | `/collect/browser-profiles` | `product.view` / `product.write`，profile 同租户 | 列表与逐项操作校验租户；旧数据仅按可信创建人回填归属 |
 | `/collect/rules`、规则 AI、采集入口 | 商品读/写权限、当前租户；店铺操作再校验店铺范围 | 未授权请求在调用采集端或 Provider 前拒绝 |
 | AI Prompt、文件 | 对应读写能力；资源租户和店铺范围 | 无权限不能靠直接 URL 绕过页面控制 |
+| 运营总览报表与待办 | 总览 `product.view`，日报、周报及待核算数据另需 `order_profit.view`，采购跟单另需 `procurement.view` | 待办按目标页权限过滤，店铺列表要求 `store.view`。无权不发起对应财务或采购请求；各接口以服务端租户、店铺范围和角色鉴权为准。只读链接不授予写入或导出权限。 |
 | 补货建议与库存周转 | 基础列表与 CSV 需 `procurement.view`；指定分析周期还需 `inventory.view` | 仅读当前企业、指定启用仓的规格汇总，不返回订单行或客户信息。无库存查看权限时仅显示基础建议。草稿仍单独要求 `procurement.manage` 并人工确认。 |
+| 补货页经营建议 | 同时要求 `procurement.view`、`inventory.view`、`order_profit.view` | 缺任一权限不展示入口、不请求利润。库存沿用仓库范围，利润按服务端当前租户与获授权店铺范围独立查询；没有可见订单不推定零销量。只读可复核，不增加导出、改价或采购权限。 |
+| 销售应收 / 平台回款 | 非零租户 `settlement.view` + `settlement.receivable_view`，店铺 view；登记另需 `settlement.receivable_record`、有效操作人、非只读和店铺 operate/manage | 导入、导出或普通对账权限不含应收。确认、复核、到账与冲正均为本地审计登记。自定义角色按授权店铺读取。企业资金预测仅管理员同时具备两侧查看权限时展示，运营待办另需 `product.view`。不授权任何资金交易。 |
+| 统一采购应付与运营提醒 | 非零租户 `procurement.view` + `procurement.payable_view`；待办页另外需要 `product.view` | 只读汇总和明细同权，未授权不显示入口、不读取数据。供应商名称及对账链接需 `supplier.view`，仓名需 `warehouse.view`。商品归属需 `product.view` 和商品店铺范围；不满足时金额仍在企业采购范围内，但不披露商品标识、名称。工作台不授予登记或付款权限。 |
+| 采购应付 / 供应商对账 | 非零租户、`procurement.view` + `procurement.payable_view`；对账单还需 `supplier.view`，登记还需 `procurement.payable_record`、有效操作人且非只读 | 内置管理员默认获得，其他内置角色无；自定义角色明确授予。采购审批、收货或退货权限不授予应付登记。按请求身份与当前租户取数，费用记录和成功操作日志同事务；登记仅反映已核对凭据，不授权银行付款。 |
 | 采购跟单与供应商表现 | 采购单列表 `procurement.view`；单供应商表现同时要求 `supplier.view`、`procurement.view` | 取当前企业的供应商、订单、收货与退货，跨租户供应商详情 404。只读查询不返回供应商联系方式，不执行采购或库存操作。 |
 | 本地 SKU 定价 | `product.view` 试算、`product.write` 确认，限本租户及已授权商品 | 预览版本不能代替权限；只读禁止写入，明确选择中有不可见记录时整批拒绝 |
 | 批量商品文案 | `product.view` 检查/读取；非只读 `ai_text.apply` 创建、修改、重试与复核 | 子项按父批次归属过滤；整批商品都必须可见。空店铺授权与管理员全范围严格区分 |

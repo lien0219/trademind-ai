@@ -11,6 +11,9 @@ import {
   E2E_SUPPLIER_ID,
   E2E_SUPPLIER_SKU_ID,
   E2E_WAREHOUSE_ID,
+  e2ePayableRegister,
+  e2eConfirmedPayable,
+  e2ePayable,
   e2eProductSkuHit,
   e2ePurchaseOrder,
   e2ePurchaseReturn,
@@ -75,6 +78,14 @@ test.describe('@smoke procurement workspace', () => {
           const analysis = page.getByRole('dialog', { name: '库存周转分析' });
           await expect(analysis).toContainText('交期参考量');
           await expect(analysis.getByText('16', { exact: true })).toBeVisible();
+          await analysis.getByText('补货试算', { exact: true }).click();
+          await analysis.getByLabel('缓冲天数').fill('3');
+          await analysis.getByLabel('缓冲天数').blur();
+          await expect(analysis.getByText('20', { exact: true })).toHaveCount(2);
+          await expectDrawerWithinViewport(page);
+          await expectNoRootOverflow(page);
+          await analysis.getByText('补货试算', { exact: true }).click();
+          await expect(analysis.getByText('16', { exact: true })).toBeVisible();
           await expect(analysis.getByRole('link', { name: '库存中心' })).toHaveAttribute('href', `/inventory/overview?productSkuId=${E2E_PRODUCT_SKU_ID}&warehouseId=${E2E_WAREHOUSE_ID}`);
           await expectDrawerWithinViewport(page);
           await expectNoRootOverflow(page);
@@ -83,12 +94,232 @@ test.describe('@smoke procurement workspace', () => {
           await page.getByRole('checkbox', { name: '选择 BLUE-01' }).check();
           await page.getByRole('button', { name: '创建采购草稿（1）' }).click();
           await expectModalWithinViewport(page);
+          await expect(page.getByLabel('采购数量 1')).toHaveValue('8');
           await page.getByRole('dialog', { name: '从补货建议创建采购草稿' }).getByRole('button', { name: /取\s*消/ }).click();
         }
       }
       await admin.writeGuard.expectRequestCount('unexpected', 0);
     });
   }
+
+  for (const viewport of viewports) {
+    test(`joins visible profit and warehouse advice without writes at ${viewport.width}x${viewport.height}`, async ({ admin, page }) => {
+      await page.setViewportSize(viewport);
+      const reports: URLSearchParams[] = [];
+      page.on('request', (req) => {
+        const url = new URL(req.url());
+        if (url.pathname === '/api/v1/finance/profit-analysis') reports.push(url.searchParams);
+      });
+      await admin.goto(`/procurement/replenishment-suggestions?warehouseId=${E2E_WAREHOUSE_ID}`);
+      const entry = page.getByRole('button', { name: '经营建议', exact: true });
+      await expect(entry).toBeEnabled();
+      expect(reports).toHaveLength(0);
+      await entry.click();
+      const drawer = page.getByRole('dialog', { name: '本页经营建议' });
+      await expect(drawer).toContainText('CNY 30.10');
+      await expect(drawer).toContainText('比较按时到货与未到货的补货量。');
+      expect(reports).toHaveLength(1);
+      expect(Object.fromEntries(reports[0])).toEqual({ warehouseId: E2E_WAREHOUSE_ID,
+        start: '2026-11-24T00:00:00.000000Z', end: '2026-12-23T23:59:59.999999Z' });
+      await drawer.getByRole('button', { name: '对比上期' }).click();
+      await expect(drawer).toContainText('件数持平');
+      expect(reports).toHaveLength(2);
+      expect(reports[1].get('end')).toBe('2026-11-23T23:59:59.999999Z');
+      await expectDrawerWithinViewport(page);
+      await expectNoRootOverflow(page);
+      await drawer.getByRole('button', { name: '库存周转分析' }).click();
+      const stock = page.getByRole('dialog', { name: '库存周转分析' });
+      await stock.getByText('补货试算').click();
+      await expect(stock).toContainText('试算安全库存');
+      await page.keyboard.press('Escape');
+      await expect(drawer).toBeVisible();
+      await expect(drawer).toContainText('件数持平');
+      expect(reports).toHaveLength(2);
+      await drawer.getByRole('link', { name: '经营利润分析' }).click();
+      await expect(page).toHaveURL((url) => url.searchParams.get('productSkuId') === E2E_PRODUCT_SKU_ID &&
+        url.searchParams.get('currency') === 'CNY' && url.searchParams.get('warehouseId') === E2E_WAREHOUSE_ID);
+      await page.getByRole('button', { name: '定价试算' }).click();
+      const pricing = page.getByRole('dialog', { name: '定价试算' });
+      await expect(pricing).toContainText('BLUE-01');
+      await expect(pricing).not.toContainText('RED-01');
+      await expectNoRootOverflow(page);
+      await admin.writeGuard.expectRequestCount('unexpected', 0);
+    });
+  }
+
+  test('keeps profit requests out of inventory-only sessions', async ({ admin, page }) => {
+    await page.route('**/api/v1/auth/profile', (route) => route.fulfill({ json: ok({ ...e2eUser, role: 'readonly',
+      permissions: ['warehouse.view', 'procurement.view', 'inventory.view'] }) }));
+    const requests: string[] = [];
+    page.on('request', (req) => { if (req.url().includes('/finance/profit-analysis')) requests.push(req.url()); });
+    await admin.goto(`/procurement/replenishment-suggestions?warehouseId=${E2E_WAREHOUSE_ID}`);
+    await expect(page.getByText('BLUE-01', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '经营建议' })).toHaveCount(0);
+    expect(requests).toHaveLength(0);
+    await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
+
+  test('does not turn missing or failed report data into clearance or purchase advice', async ({ admin, page }) => {
+    let requests = 0;
+    await page.route('**/api/v1/finance/profit-analysis*', (route) => {
+      requests++;
+      return route.fulfill({ json: ok({ orders: [], groups: { sku: [] },
+        formulaVersion: requests === 1 ? 'unknown' : 'order_profit_estimate_v6' }) });
+    });
+    await admin.goto(`/procurement/replenishment-suggestions?warehouseId=${E2E_WAREHOUSE_ID}`);
+    await page.getByRole('button', { name: '经营建议', exact: true }).click();
+    const drawer = page.getByRole('dialog', { name: '本页经营建议' });
+    await expect(drawer).toContainText('经营利润加载失败');
+    await expect(drawer).not.toContainText('滞销积压');
+    await drawer.getByRole('button', { name: /重\s*试/ }).click();
+    await expect(drawer).toContainText('待核对');
+    await expect(drawer.getByRole('link', { name: '经营利润分析' })).toHaveCount(0);
+    expect(requests).toBe(2);
+    await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
+
+  for (const viewport of viewports) {
+    test(`reviews payable planning and spending at ${viewport.width} without posting entries`, async ({ admin, page }) => {
+      const requests: string[] = [];
+      page.on('request', (request) => {
+        if (new URL(request.url()).pathname === '/api/v1/procurement/payables') requests.push(request.method());
+      });
+      await page.setViewportSize(viewport);
+      await admin.goto('/finance/payables');
+      const workspace = page.locator('.tm-ap-workspace');
+      await expect(workspace.getByText('CNY 187.92', { exact: true })).toBeVisible();
+      await expect(workspace).toContainText('未计入：待确认 1 单');
+      await expectHeaderContentAligned(page);
+      await expectNoRootOverflow(page);
+      await page.getByRole('tab', { name: '付款计划' }).click();
+      await page.getByRole('button', { name: /未来 7 天/ }).click();
+      await expect(page.getByRole('link', { name: 'PO-NEXT' })).toBeVisible();
+      await expect(page.getByRole('link', { name: 'PO-TODAY' })).toHaveCount(0);
+      await expectNoRootOverflow(page);
+      await page.getByRole('tab', { name: '账龄分析' }).click();
+      await page.getByRole('button', { name: /61–90 天/ }).click();
+      await expect(page.getByRole('link', { name: 'PO-TODAY' })).toBeVisible();
+      await expectNoRootOverflow(page);
+      await page.getByRole('tab', { name: '采购支出' }).click();
+      await expect(workspace).toContainText('CNY 10.00');
+      await expect(workspace).toContainText('USD 5.00');
+      await workspace.getByText('登记月份', { exact: true }).first().click();
+      await page.getByText('商品', { exact: true }).last().click();
+      await expect(workspace.getByText('未归属', { exact: true })).toBeVisible();
+      await workspace.getByRole('button', { name: '查订单' }).first().click();
+      await expect(page.getByRole('link', { name: 'PO-NEXT' })).toBeVisible();
+      await expectNoRootOverflow(page);
+      expect(requests).toEqual(['GET']);
+      await admin.writeGuard.expectNoUnexpectedWrites();
+    });
+
+    test(`reviews supplier balances and cancels a payment at ${viewport.width}`, async ({ admin, page }) => {
+      await page.setViewportSize(viewport);
+      await page.route(`**/api/v1/purchase-orders/${E2E_PURCHASE_ORDER_ID}`, (route) => route.fulfill({ json: ok(e2eReceivedPurchaseOrder) }));
+      await admin.goto('/procurement/suppliers');
+      await page.getByRole('button', { name: '供应商对账单', exact: true }).click();
+      const statement = page.getByRole('dialog', { name: '供应商对账单' });
+      await expect(statement).toContainText('CNY 93.96');
+      await statement.getByRole('checkbox', { name: '仅看今日到期及逾期' }).check();
+      await expectDrawerWithinViewport(page);
+      await expectNoRootOverflow(page);
+      await statement.getByRole('link', { name: 'PO-E2E-0001' }).click();
+      const ledger = page.getByRole('dialog', { name: '采购应付', exact: true });
+      await expect(ledger).toContainText('CNY 93.96');
+      await expect(ledger).toContainText('BOOK-001');
+      await expect(ledger.getByRole('link', { name: /PR-E2E-0001/ })).toHaveAttribute('href', `/procurement/purchase-returns/${E2E_PURCHASE_RETURN_ID}`);
+      await expectDrawerWithinViewport(page);
+      await expectNoRootOverflow(page);
+      await ledger.getByRole('button', { name: '登记采购付款' }).click();
+      const payment = page.getByRole('dialog', { name: '登记采购付款' });
+      await payment.getByLabel('本次已付金额').fill('93.97');
+      await payment.getByLabel('凭据编号').fill('PAY-01');
+      await payment.getByRole('checkbox').check();
+      await expect(payment.getByRole('button', { name: '确认登记' })).toBeDisabled();
+      await expectModalWithinViewport(page);
+      await expectNoRootOverflow(page);
+      await payment.getByRole('button', { name: /取\s*消/ }).click();
+      await admin.writeGuard.expectNoUnexpectedWrites();
+    });
+  }
+
+  test('opens the exact overdue order from the operations queue and never requests a payment', async ({ admin, page }) => {
+    const modes: (string | null)[] = [];
+    page.on('request', (req) => {
+      const url = new URL(req.url());
+      if (url.pathname === '/api/v1/procurement/payables') modes.push(url.searchParams.get('mode'));
+    });
+    await page.route(`**/api/v1/purchase-orders/${E2E_PURCHASE_ORDER_ID}`, (route) => route.fulfill({ json: ok(e2eReceivedPurchaseOrder) }));
+    await admin.goto('/dashboard/product-operations?view=todos');
+    await page.getByRole('link', { name: /采购付款逾期/ }).click();
+    await expect(page).toHaveURL(/payables\?status=overdue/);
+    await page.getByRole('link', { name: 'PO-E2E-0001' }).click();
+    await expect(page.getByRole('dialog', { name: '采购应付', exact: true })).toContainText('BOOK-001');
+    expect(modes).toEqual(['forecast', null]);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
+  test('rejects an inconsistent payable scope and distinguishes a valid empty result', async ({ admin, page }) => {
+    let broken = true;
+    await page.route('**/api/v1/procurement/payables*', (route) => route.fulfill({ json: ok(broken ? e2ePayableRegister : {
+      total: 0, orders: [], asOf: e2ePayableRegister.asOf, counts: { overdue: 0, dueToday: 0, nextSeven: 0, unconfirmed: 0, blocked: 0, credit: 0 },
+    }) }));
+    await admin.goto('/finance/payables?warehouseId=other');
+    await expect(page.getByText('应付台账加载失败')).toBeVisible();
+    await expect(page.getByText('CNY 187.92')).toHaveCount(0);
+    broken = false;
+    await page.locator('.tm-ap-workspace').getByRole('button', { name: /刷\s*新/ }).click();
+    await expect(page.getByText('暂无符合条件的采购单')).toBeVisible();
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
+  test('records an explicitly verified opening once without treating history as unpaid', async ({ admin, page }) => {
+    let saved = false;
+    await page.route(`**/api/v1/purchase-orders/${E2E_PURCHASE_ORDER_ID}`, (route) => route.fulfill({ json: ok(e2eReceivedPurchaseOrder) }));
+    await page.route(`**/api/v1/purchase-orders/${E2E_PURCHASE_ORDER_ID}/payable`, (route) => route.fulfill({ json: ok(saved ? e2eConfirmedPayable : e2ePayable) }));
+    admin.writeGuard.allow({ operation: 'confirm-payable', method: 'POST', path: /\/purchase-orders\/[^/]+\/payable-entries$/,
+      response: () => { saved = true; return ok(e2eConfirmedPayable.entries[0]); } });
+    await admin.goto(`/procurement/purchase-orders/${E2E_PURCHASE_ORDER_ID}`);
+    await page.getByRole('button', { name: '采购应付', exact: true }).click();
+    const drawer = page.getByRole('dialog', { name: '采购应付', exact: true });
+    await expect(drawer).toContainText('期初已付金额待确认，不计入欠款。');
+    await expect(drawer).not.toContainText('CNY 0.00');
+    await drawer.getByRole('button', { name: '确认采购应付' }).click();
+    const dialog = page.getByRole('dialog', { name: '确认采购应付' });
+    await dialog.getByLabel('期初已付金额').fill('10');
+    await dialog.getByLabel('约定到期日（UTC）').fill('2026-08-31');
+    await dialog.getByLabel('凭据编号').fill('book-001');
+    const submit = dialog.getByRole('button', { name: '确认登记' });
+    await expect(submit).toBeDisabled();
+    await dialog.getByRole('checkbox').check();
+    await submit.evaluate((button) => { (button as HTMLButtonElement).click(); (button as HTMLButtonElement).click(); });
+    await expect(drawer).toContainText('CNY 93.96');
+    await admin.writeGuard.expectRequestCount('confirm-payable', 1);
+    expect(admin.writeGuard.calls('confirm-payable')[0].postDataJSON).toEqual({ kind: 'confirm', currency: 'CNY',
+      reference: 'BOOK-001', amountMinor: '1000', dueDate: '2026-08-31', expectedVersion: e2ePayable.version,
+      idempotencyKey: expect.stringMatching(/^admin-payable-/) });
+  });
+
+  test('ignores payable deep links for users without the dedicated permission', async ({ admin, page }) => {
+    await page.route('**/api/v1/auth/profile', (route) => route.fulfill({ json: ok({ ...e2eUser, role: 'readonly',
+      permissions: ['supplier.view', 'procurement.view', 'warehouse.view'] }) }));
+    await page.route(`**/api/v1/purchase-orders/${E2E_PURCHASE_ORDER_ID}`, (route) => route.fulfill({ json: ok(e2eReceivedPurchaseOrder) }));
+    const reads: string[] = [];
+    page.on('request', (req) => {
+      const path = new URL(req.url()).pathname;
+      if (path.endsWith('/payable') || path.endsWith('/supplier-statement') || path === '/api/v1/procurement/payables') reads.push(path);
+    });
+    await admin.goto(`/procurement/purchase-orders/${E2E_PURCHASE_ORDER_ID}?drawer=payable&id=${E2E_PURCHASE_ORDER_ID}`);
+    await expect(page.getByText('采购单信息', { exact: true })).toBeVisible();
+    await expect(page.getByRole('button', { name: '采购应付' })).toHaveCount(0);
+    await admin.goto(`/procurement/suppliers?drawer=supplier-statement&id=${E2E_SUPPLIER_ID}`);
+    await expect(page.getByRole('button', { name: '供应商表现' })).toBeVisible();
+    await expect(page.getByRole('button', { name: '供应商对账单' })).toHaveCount(0);
+    await admin.goto('/finance/payables');
+    await expect(page.getByText('无权限', { exact: true })).toBeVisible();
+    expect(reads).toEqual([]);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
 
   test('creates a warehouse only after explicit confirmation', async ({ admin, page }) => {
     admin.writeGuard.allow({
@@ -237,6 +468,7 @@ test.describe('@smoke procurement workspace', () => {
     const drawer = page.getByRole('dialog', { name: '库存周转分析' });
     await expect(drawer).toContainText('缺少完整期初记录，可缩短分析周期。');
     await expect(drawer.getByText('订单出库')).toHaveCount(0);
+    await expect(drawer.getByText('补货试算')).toHaveCount(0);
     await page.keyboard.press('Escape');
     await expect(drawer).toBeHidden();
     await page.getByRole('checkbox', { name: '选择 BLUE-01' }).check();

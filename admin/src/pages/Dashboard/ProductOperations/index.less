@@ -1,0 +1,97 @@
+.tm-operations-views {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+
+  .ant-btn { height: auto; min-height: 40px; white-space: normal; }
+}
+
+.tm-period-report, .tm-operations-queue {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 16px;
+  min-width: 0;
+  font-variant-numeric: tabular-nums;
+  overflow-wrap: anywhere;
+
+  .ant-space-item { min-width: 0; max-width: 100%; }
+  .ant-card-head-title { white-space: normal; overflow-wrap: anywhere; }
+  .ant-card-extra { max-width: 50%; text-align: end; }
+  .ant-result { padding: 24px 16px; }
+}
+
+.tm-report-heading {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+  align-items: center;
+  justify-content: space-between;
+
+  .ant-space-compact { max-width: 100%; }
+  .ant-picker { width: 148px; min-width: 0; }
+  .ant-select { min-width: 100px; max-width: 100%; }
+}
+
+.tm-report-filters {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  min-width: 0;
+  .ant-select { width: 160px; }
+}
+
+.tm-report-metrics, .tm-report-sections, .tm-report-fees, .tm-queue-groups {
+  display: grid;
+  gap: 16px;
+  grid-template-columns: repeat(4, minmax(0, 1fr));
+}
+
+.tm-report-sections { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tm-report-fees {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 156px), 1fr));
+  strong { display: block; margin-top: 4px; }
+}
+.tm-report-review { display: grid; grid-template-columns: minmax(0, 1fr); gap: 12px; }
+.tm-queue-groups {
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 320px), 1fr));
+  align-items: start;
+}
+@media (min-width: 700px) and (max-width: 1199px) {
+  .tm-queue-groups > :last-child:nth-child(3) { grid-column: 1 / -1; }
+}
+.tm-queue-item {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto auto;
+  align-items: center;
+  gap: 12px;
+  min-height: 48px;
+  padding: 8px;
+  border-radius: 6px;
+  color: var(--ant-color-text);
+  &:hover, &:focus-visible { background: var(--ant-color-fill-tertiary); }
+  &--urgent strong { color: var(--ant-color-error); }
+  &--follow strong { color: var(--ant-color-warning-text); }
+  .anticon { color: var(--ant-color-text-secondary); }
+}
+
+@media (max-width: 1199px) {
+  .tm-report-metrics { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tm-report-sections { grid-template-columns: minmax(0, 1fr); }
+}
+@media (max-width: 575px) {
+  .tm-operations-views { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tm-report-filters {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    width: 100%;
+    .ant-space-compact { grid-column: 1 / -1; }
+    .ant-picker { flex: 1; }
+    .ant-select { width: 100%; }
+    > .ant-btn { grid-column: 1 / -1; }
+  }
+  .tm-report-fees { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  .tm-report-metrics {
+    gap: 8px;
+    .tm-metric-card__value { font-size: 18px; }
+  }
+}

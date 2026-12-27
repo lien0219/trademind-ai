@@ -58,6 +58,7 @@ const { RangePicker } = DatePicker;
 
 const QUERY_KEYS = [
   'view',
+  'productSkuId',
   'page',
   'pageSize',
   'orderNo',

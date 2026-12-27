@@ -4,6 +4,31 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+### Sales receivables and expected cash flows
+
+- Added a store-scoped, append-only receipt ledger with explicit opening balances, refund treatment, due dates, installment reversals and review after source changes. The migration creates `settlement_receipt_entries` without confirming historical amounts.
+- Added per-currency cash projections and seven-day shortfall links for administrators with access to both ledgers. Projections exclude overdue and unverified amounts and do not initiate payments or represent bank balances.
+
+### Payables workspace
+
+- Finance now groups outstanding balances by currency and provides due-date planning, aging, and drill-downs for effective payment entries. Opening amounts and reversed payments are excluded from spending. Mixed or inaccessible product assignments remain unallocated.
+- Operations now links to overdue, due-today, upcoming, overpaid, unconfirmed and blocked orders. Both surfaces reuse existing read permissions; no new payment command or migration was added for this view.
+
+### Purchase payables and supplier statements
+
+- Added an append-only, tenant-scoped ledger for explicitly confirmed opening balances, externally made payments and reversals. Supplier statements separate outstanding, overdue and overpaid amounts by currency and exclude unconfirmed or inconsistent orders. The feature does not initiate payments.
+- The additive `purchase_payable_entries` migration does not backfill historical orders. Both new permissions default to administrators only.
+
+### Operations dashboard
+
+- Added on-demand daily and weekly reports with currency-specific comparisons and links to unverified orders. A separate prioritized queue links to outstanding operational and purchasing tasks. The default product dashboard no longer labels failed collections as today's total.
+
+### Operating decisions
+
+- Review SKU performance and stock risk on the current warehouse page. Compare adjacent periods on demand and open the matching SKU in profit analysis; incomplete or mixed-currency evidence does not trigger purchasing.
+- Open currency-specific profit gaps and follow orders into freight, warehouse and refund records. Reviewers can return to their filters without restoring fee-allocation consent.
+- Compare read-only SKU break-even and target prices, and simulate warehouse replenishment with or without inbound stock. Neither simulation changes prices, inventory or purchase drafts.
+
 ### Operating profit analysis
 
 - Added currency-specific daily dashboards, exception review, explicit line-level fee simulations, product rankings and local nearest-neighbor diagnostics. Warehouse health groups inventory risks and separates unpriced units from current supplier estimates. Larger report summaries use consistent batched reads.

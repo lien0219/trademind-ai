@@ -454,6 +454,16 @@ export default [
         component: './Finance/CurrencyReport',
       },
       {
+        path: '/finance/receivables',
+        name: '销售应收',
+        component: './Finance/Receivables',
+      },
+      {
+        path: '/finance/payables',
+        name: '采购应付',
+        component: './Procurement/Payables',
+      },
+      {
         path: '/finance/settlement-reconciliation',
         name: '平台结算对账',
         component: './Finance/SettlementReconciliation',

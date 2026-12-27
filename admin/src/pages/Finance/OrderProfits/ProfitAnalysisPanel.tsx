@@ -4,7 +4,8 @@ import type { ProColumns } from '@ant-design/pro-components';
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { ErrorAlert, TmProTable } from '@/components/ui';
 import { platformDisplayLabel } from '@/constants/platformLabels';
-import { tr } from '@/i18n';
+import { tr, trFormat } from '@/i18n';
+import { useUrlQueryState } from '@/hooks/useUrlState';
 import {
   formatMarginBps, formatProfitAmount, isLossProduct, isLowGrossMargin, queryProfitAnalysis,
   type AnalysisOrder, type OrderProfitListParams, type ProfitAnalysis, type ProfitDimension, type ProfitGroup, type ProfitGap,
@@ -16,14 +17,14 @@ import ProfitOverview from './ProfitOverview';
 import { AllocationDetails, Diagnosis, GapActions } from './OrderEvidence';
 import { expenseSignals, productPerformance, type Performance } from './insights';
 import { gapLabels, performanceLabels } from './insightLabels';
+import { profitViewKeys, readProfitView, type ProfitViewQuery, type Focus } from './profitView';
+import PriceScenarioDrawer from './PriceScenarioDrawer';
 
 type Props = {
   filters: ReactNode;
   params: OrderProfitListParams;
   onOrder: (id: string) => void;
 };
-
-type Focus = 'all' | 'loss' | 'low' | 'pending' | 'exceptions' | 'diagnosis' | 'allocation';
 
 function pendingLabel(reason?: string) {
   switch (reason) {
@@ -51,14 +52,10 @@ function profitCell(row: ProfitGroup | AnalysisOrder) {
 export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props) {
   const narrow = !Grid.useBreakpoint().md;
   const [filtersOpen, setFiltersOpen] = useState(false);
-  const [dimension, setDimension] = useState<ProfitDimension>('shop');
-  const [focus, setFocus] = useState<Focus>('all');
-  const [overview, setOverview] = useState(false);
-  const [gap, setGap] = useState<ProfitGap>();
-  const [performance, setPerformance] = useState<Performance>();
-  const [sort, setSort] = useState<'profit' | 'units' | 'loss'>('loss');
+  const { state: view, setState: setView } = useUrlQueryState<ProfitViewQuery>(profitViewKeys);
+  const [pricing, setPricing] = useState(false);
+  const [prior, setPrior] = useState<{ key: string; count: number }>();
   const [confirmedScope, setConfirmedScope] = useState<string>();
-  const [threshold, setThreshold] = useState(10);
   const [selected, setSelected] = useState<ProfitGroup>();
   const [report, setReport] = useState<ProfitAnalysis>();
   const [error, setError] = useState('');
@@ -67,16 +64,15 @@ export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props)
   const { orderNo, platform, shopId, warehouseId, currency, status, start, end } = params;
   const scope = JSON.stringify([orderNo, platform, shopId, warehouseId, currency, status, start, end]);
   const filterCount = [orderNo, platform, shopId, warehouseId, currency, status, start || end].filter(Boolean).length;
+  const { overview, dimension, focus, gap, performance, sort, threshold } = readProfitView(view, confirmedScope === scope);
   const allocation = confirmedScope === scope && !overview;
   useEffect(() => {
-    if (confirmedScope && confirmedScope !== scope) {
-      setConfirmedScope(undefined);
-      if (focus === 'allocation') setFocus('all');
-    }
-  }, [scope, confirmedScope, focus]);
+    if (confirmedScope && (confirmedScope !== scope || overview)) setConfirmedScope(undefined);
+  }, [scope, confirmedScope, overview]);
   useEffect(() => {
     const current = guard.begin();
     setReport(undefined);
+    setPricing(false);
     setSelected(undefined);
     setError('');
     void queryProfitAnalysis({ orderNo, platform, shopId, warehouseId, currency, status, start, end,
@@ -110,15 +106,17 @@ export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props)
   const projections = orders.filter((r) => r.allocation?.length || r.allocationIssue);
   const { signals, eligible } = useMemo(() => expenseSignals(report?.orders ?? []), [report]);
   const products = dimension === 'product' || dimension === 'sku';
+  const skuFilter = dimension === 'sku' && focus === 'all' ? view.productSkuId : undefined;
   const classify = useMemo(() => productPerformance(report?.groups[dimension] ?? []), [dimension, report]);
   const groups = useMemo(() => (focus === 'loss' ? loss : report?.groups[dimension] ?? [])
+    .filter((row) => !skuFilter || row.key === skuFilter)
     .filter((row) => !products || focus === 'loss' || !performance || classify(row) === performance)
     .sort((a, b) => {
       if (a.currency !== b.currency) return a.currency.localeCompare(b.currency);
       if (sort === 'units') return (b.verifiedUnits ?? 0) - (a.verifiedUnits ?? 0);
       if (a.verifiedProfitMinor == null || b.verifiedProfitMinor == null) return Number(a.verifiedProfitMinor == null) - Number(b.verifiedProfitMinor == null);
       return (a.verifiedProfitMinor - b.verifiedProfitMinor) * (sort === 'loss' ? 1 : -1);
-    }), [focus, report, loss, products, performance, classify, dimension, sort]);
+    }), [focus, report, loss, products, performance, classify, dimension, sort, skuFilter]);
   const members = new Set(selected?.orderIds);
   const unattributed = new Set(selected?.unattributedOrderIds);
   const orderRows = selected ? orders.filter((row) => members.has(row.orderId))
@@ -127,10 +125,16 @@ export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props)
         : focus === 'allocation' ? projections : pending;
   const showOrders = !!selected || !['all', 'loss'].includes(focus);
   const changeFocus = (next: Focus) => {
-    setGap(undefined);
-    setPerformance(undefined);
-    if (next === 'loss') { setDimension('product'); setSort('loss'); }
-    setFocus(focus === next ? 'all' : next);
+    setView({ profitFocus: focus === next || next === 'all' ? undefined : next,
+      profitGap: undefined, profitPerformance: undefined, productSkuId: undefined,
+      ...(next === 'loss' ? { profitDimension: 'product', profitSort: undefined } : {}),
+    }, { replace: true });
+  };
+  const reviewKey = focus === 'exceptions' || focus === 'pending' ? JSON.stringify([scope, focus, gap]) : undefined;
+  useEffect(() => { setPrior(undefined); }, [reviewKey]);
+  const reload = () => {
+    setPrior(report && reviewKey ? { key: reviewKey, count: orderRows.length } : undefined);
+    setRefresh((n) => n + 1);
   };
   const label = (row: ProfitGroup) => {
     if (!row.key) return tr('未归属');
@@ -179,7 +183,7 @@ export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props)
     ) },
   ];
   if (focus === 'exceptions' || focus === 'pending') orderColumns.splice(3, 0, {
-    title: tr('核对项目'), width: 300, render: (_, row) => <GapActions order={row} />,
+    title: tr('核对项目'), width: 300, render: (_, row) => <GapActions order={row} onOrder={onOrder} />,
   });
   if (focus === 'diagnosis') orderColumns.splice(3, 0, {
     title: tr('异常费用占比'), width: 320, render: (_, row) => <Diagnosis signals={signals.get(row.orderId) ?? []} />,
@@ -195,7 +199,7 @@ export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props)
       {(!narrow || filtersOpen) && filters}
       <Space wrap>
         <Button type={overview ? 'primary' : 'default'} aria-pressed={overview} onClick={() => {
-          setOverview(!overview); setFocus('all'); setSelected(undefined); setConfirmedScope(undefined);
+          changeFocus('overview'); setSelected(undefined); setConfirmedScope(undefined);
         }}>{overview ? tr('返回明细') : tr('经营看板')}</Button>
         {overview ? null : selected ? <>
           <Button icon={<ArrowLeftOutlined />} onClick={() => setSelected(undefined)}>{tr('返回汇总')}</Button>
@@ -206,7 +210,9 @@ export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props)
             aria-label={tr('分析维度')}
             options={(Object.keys(dimensions) as ProfitDimension[]).map((value) => ({ value, label: dimensions[value] }))}
             value={focus === 'all' ? dimension : undefined}
-            onChange={(event) => { setDimension(event.target.value); setPerformance(undefined); setFocus('all'); }}
+            onChange={(event) => setView({
+              profitDimension: event.target.value, profitFocus: undefined, profitPerformance: undefined, profitGap: undefined, productSkuId: undefined,
+            }, { replace: true })}
           />
           {([
             ['loss', tr('亏损商品'), loss.length],
@@ -222,31 +228,40 @@ export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props)
           ))}
           {allocation ? <>
             <Button aria-pressed={focus === 'allocation'} type={focus === 'allocation' ? 'primary' : 'default'} onClick={() => changeFocus('allocation')}>{tr('分摊明细')} ({projections.length})</Button>
-            <Button onClick={() => { setConfirmedScope(undefined); setFocus('all'); }}>{tr('退出试算')}</Button>
+            <Button onClick={() => { setConfirmedScope(undefined); changeFocus('all'); }}>{tr('退出试算')}</Button>
           </> : <Popconfirm title={tr('确认按件数分摊运费和仓库费，按销售额分摊平台费和广告费？')}
             styles={{ root: { maxWidth: 'min(420px, calc(100vw - 32px))' } }}
             description={tr('退款按原单明细归属。仅试算，不计入已核实利润。')}
-            onConfirm={() => { setConfirmedScope(scope); setFocus('allocation'); setPerformance(undefined); }}>
+            onConfirm={() => { setConfirmedScope(scope); changeFocus('allocation'); }}>
             <Button disabled={!report}>{tr('费用分摊')}</Button>
           </Popconfirm>}
           {focus === 'exceptions' && <Select aria-label={tr('核对项目')} style={{ width: 192 }} allowClear placeholder={tr('核对项目')}
-            value={gap} onChange={setGap} options={(Object.keys(gapLabels) as ProfitGap[]).map((key) => ({ value: key,
+            value={gap} onChange={(value) => setView({ profitGap: value }, { replace: true })} options={(Object.keys(gapLabels) as ProfitGap[]).map((key) => ({ value: key,
               label: `${gapLabels[key]()} (${gapCounts[key] ?? 0})` }))} />}
-          {focus === 'all' && <Select aria-label={tr('排序')} value={sort} onChange={setSort} style={{ width: 154 }} options={[
+          {focus === 'all' && <Select aria-label={tr('排序')} value={sort} onChange={(value) => setView({ profitSort: value }, { replace: true })} style={{ width: 154 }} options={[
             { value: 'loss', label: tr('利润从低到高') }, { value: 'profit', label: tr('利润从高到低') }, { value: 'units', label: tr('件数从高到低') },
           ]} />}
-          {focus === 'all' && products && <Select aria-label={tr('经营表现')} allowClear value={performance} onChange={setPerformance}
+          {focus === 'all' && products && <Select aria-label={tr('经营表现')} allowClear value={performance} onChange={(value) => setView({ profitPerformance: value }, { replace: true })}
             placeholder={tr('经营表现')} style={{ width: 146 }} options={(Object.keys(performanceLabels) as Performance[]).map((key) => ({ value: key, label: performanceLabels[key]() }))} />}
+          {skuFilter && <Tag closable className="tm-profit-sku-filter" onClose={() => setView({ productSkuId: undefined }, { replace: true })}>
+            {tr('规格')} · {report?.groups.sku.find((row) => row.key === skuFilter)?.label || skuFilter}
+          </Tag>}
+          {focus === 'all' && dimension === 'sku' && <Button disabled={!groups.length} onClick={() => setPricing(true)}>
+            {tr('定价试算')}
+          </Button>}
           {focus === 'low' && <Space>
             <label htmlFor="profit-threshold">{tr('毛利率低于')}</label>
             <InputNumber id="profit-threshold" min={1} max={100} precision={0} value={threshold}
-              onChange={(value) => { if (value != null) setThreshold(value); }} />%
+              onChange={(value) => { if (value != null) setView({ grossThreshold: value }, { replace: true }); }} />%
           </Space>}
         </>}
-        <Button icon={<ReloadOutlined />} aria-label={tr('重新加载')} onClick={() => setRefresh((n) => n + 1)} />
+        <Button icon={<ReloadOutlined />} aria-label={tr('重新加载')} onClick={reload} />
       </Space>
       {allocation && <Typography.Text type="warning">{tr('退款按原单明细归属。仅试算，不计入已核实利润。')} · V1</Typography.Text>}
       {focus === 'diagnosis' && <Typography.Text type="secondary">{tr('本地近邻检测：同币种至少 12 笔已核实正收入订单，异常仅供复核。')}</Typography.Text>}
+      {report && prior && prior.key === reviewKey && <Typography.Text>
+        {trFormat('刷新前 {before} 单，当前 {after} 单', { before: prior.count, after: orderRows.length })}
+      </Typography.Text>}
       {report && <Typography.Text type="secondary">{tr('计算时间')} {formatDateTime(report.calculatedAt)}</Typography.Text>}
     </div>
   );
@@ -258,14 +273,21 @@ export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props)
   return <>
     <Alert showIcon type="info" message={tr('已核实仅指履约成本快照、运费实账和各项费用齐全，非会计实际利润。')}
       description={overview ? tr('看板最多汇总 30000 单，按 UTC 日期分组。') : focus === 'low' ? tr('毛利率按扣除退款后的收入减商品成本计算，净收入为零时不参与筛选。')
-        : (dimension === 'product' || dimension === 'sku') && focus !== 'pending'
+        : products && (focus === 'all' || focus === 'loss')
           ? tr('跨组订单仅计入各组待核算。亏损商品只含全部订单已核实的商品。') : undefined} />
     {error && <ErrorAlert title={error} />}
+    {pricing && report && focus === 'all' && dimension === 'sku' && (
+      <PriceScenarioDrawer groups={groups} orders={orders} onClose={() => setPricing(false)} />
+    )}
     {overview ? <>
       {controls}
       {!report && !error && <Spin aria-label={tr('加载中')} />}
       {report && !report.overview?.length && <Typography.Text>{tr('暂无符合条件的订单')}</Typography.Text>}
-      {report && <ProfitOverview data={report.overview ?? []} />}
+      {report && <ProfitOverview data={report.overview ?? []} selected={view.overviewCurrency}
+        onSelect={(value) => setView({ overviewCurrency: value }, { replace: true })}
+        onGap={(code, reason) => setView({
+          currency: code, profitFocus: 'exceptions', profitGap: reason, profitPerformance: undefined, page: undefined,
+        })} />}
     </> : showOrders ? (
       <TmProTable<AnalysisOrder> {...tableProps} key={`${focus}-${selected?.key}`} rowKey="orderId" columns={orderColumns} dataSource={orderRows}
         expandable={allocation ? { rowExpandable: (row) => !!row.allocation?.length || !!row.allocationIssue,

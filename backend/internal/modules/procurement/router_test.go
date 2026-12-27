@@ -11,6 +11,10 @@ func TestRegisterExposesPurchaseOrderWorkflowRoutes(t *testing.T) {
 	engine := gin.New()
 	Register(engine.Group("/api/v1"), &Handler{})
 	want := map[string]bool{
+		"GET /api/v1/procurement/payables":                         false,
+		"GET /api/v1/procurement/supplier-statement":               false,
+		"GET /api/v1/purchase-orders/:id/payable":                  false,
+		"POST /api/v1/purchase-orders/:id/payable-entries":         false,
 		"GET /api/v1/procurement/supplier-performance":             false,
 		"GET /api/v1/purchase-orders":                              false,
 		"GET /api/v1/procurement/replenishment-suggestions":        false,

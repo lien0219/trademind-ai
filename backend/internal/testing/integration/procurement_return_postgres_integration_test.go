@@ -14,12 +14,14 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/database"
 	"github.com/trademind-ai/trademind/backend/internal/modules/idempotency"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
+	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/procurement"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/supplier"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehouse"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/model"
 	"github.com/trademind-ai/trademind/backend/internal/testing/postgrestest"
+	"gorm.io/gorm"
 )
 
 func TestPurchaseReturnPostgresSerializesReturnAllocation(t *testing.T) {
@@ -123,6 +125,59 @@ func TestPurchaseReturnPostgresSerializesReturnAllocation(t *testing.T) {
 	require.Len(t, list.List, 1)
 	require.Equal(t, 5, list.List[0].Progress.Received)
 	require.Zero(t, list.List[0].Progress.Outstanding)
+
+	t.Run("payable version serializes competing payment records", func(t *testing.T) {
+		account, err := service.Payable(ctx, tenantID, orderRow.ID)
+		require.NoError(t, err)
+		require.Equal(t, "unconfirmed", account.Status)
+		require.Equal(t, int64(300), *account.Returned)
+		actor := uuid.New()
+		audit := func(tx *gorm.DB, entry *procurement.PayableEntry) error {
+			return (&operationlog.Service{DB: db}).WriteTxContext(ctx, tx, operationlog.WriteOpts{
+				TenantID: tenantID, AdminUserID: &actor, AdminRole: "admin", Action: "procurement.payable." + entry.Kind,
+				Resource: "purchase_order", ResourceID: orderRow.ID.String(), Status: "success",
+			})
+		}
+		_, err = service.RecordPayable(ctx, tenantID, orderRow.ID, actor, procurement.PayableCommand{
+			Kind: "confirm", Currency: "CNY", AmountMinor: "0", DueDate: "2030-01-01", Reference: "OPENING", IdempotencyKey: "open-book-pg", ExpectedVersion: account.Version,
+		}, audit)
+		require.NoError(t, err)
+		account, err = service.Payable(ctx, tenantID, orderRow.ID)
+		require.NoError(t, err)
+		require.Equal(t, int64(200), *account.Outstanding)
+		version := account.Version
+		start := make(chan struct{})
+		results := make(chan error, 2)
+		for _, key := range []string{"payable-pg-A", "payable-pg-B"} {
+			go func(key string) {
+				<-start
+				_, err := service.RecordPayable(ctx, tenantID, orderRow.ID, actor, procurement.PayableCommand{
+					Kind: "payment", Currency: "CNY", AmountMinor: "150", Reference: key, IdempotencyKey: key, ExpectedVersion: version,
+				}, audit)
+				results <- err
+			}(key)
+		}
+		close(start)
+		successes := 0
+		for i := 0; i < 2; i++ {
+			if err := <-results; err == nil {
+				successes++
+			} else {
+				require.ErrorIs(t, err, procurement.ErrPayableConflict)
+			}
+		}
+		require.Equal(t, 1, successes)
+		account, err = service.Payable(ctx, tenantID, orderRow.ID)
+		require.NoError(t, err)
+		require.Equal(t, int64(50), *account.Outstanding)
+		register, err := service.PayableRegister(ctx, tenantID, procurement.PayableRegisterQuery{Products: true, SupplierID: supplierRow.ID})
+		require.NoError(t, err)
+		require.Len(t, register.Orders, 1)
+		require.Equal(t, account.Outstanding, register.Orders[0].Outstanding)
+		require.Equal(t, productRow.ID, *register.Orders[0].ProductID)
+		require.Equal(t, "150", register.Orders[0].Payments[account.Entries[1].CreatedAt.UTC().Format("2006-01")])
+		require.Len(t, account.Entries, 2)
+	})
 
 }
 

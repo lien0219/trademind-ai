@@ -13,6 +13,27 @@ const opsMenu = [{
 }];
 
 describe('permission filtered menus', () => {
+  it('keeps receivable access separate from settlement imports, payables and tenant zero', () => {
+    const path = '/finance/receivables';
+    const role = 'r_0123456789abcdef01234567';
+    const grants = ['settlement.view', 'settlement.receivable_view'];
+    expect(canAccessPath(path, role, grants)).toBe(true);
+    expect(canAccessPath(path, role, grants, true, 0)).toBe(false);
+    for (const grant of grants) expect(canAccessPath(path, role, [grant])).toBe(false);
+    expect(canAccessPath(path, role, ['settlement.view', 'settlement.import', 'procurement.payable_view'])).toBe(false);
+  });
+
+  it('requires both procurement and payable access, without granting unrelated finance views', () => {
+    const path = '/finance/payables';
+    const role = 'r_0123456789abcdef01234567';
+    const grants = ['procurement.payable_view', 'procurement.view'];
+    expect(canAccessPath('/finance', role, grants)).toBe(true);
+    expect(canAccessPath(path, role, grants)).toBe(true);
+    expect(canAccessPath(path, role, grants, true, 0)).toBe(false);
+    expect(canAccessPath('/finance/order-profits', role, grants)).toBe(false);
+    for (const grant of grants) expect(canAccessPath(path, role, [grant])).toBe(false);
+  });
+
   it('translates hidden detail breadcrumbs while preserving their route metadata', () => {
     const detail = { path: '/customer/conversations/:id', name: 'AI 客服工作台', hideInMenu: true };
     try {
