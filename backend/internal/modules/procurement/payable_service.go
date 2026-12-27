@@ -11,6 +11,7 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/supplier"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/cashplan"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -217,6 +218,9 @@ func (s *Service) RecordPayable(ctx context.Context, tenantID int64, id, actor u
 	if tenantID <= 0 || id == uuid.Nil || actor == uuid.Nil || audit == nil {
 		return nil, ErrInvalidInput
 	}
+	if !cashplan.ValidOccurrence(in.OccurredOn, in.Kind == "payment", time.Now().UTC()) {
+		return nil, ErrInvalidInput
+	}
 	amount, err := in.amount()
 	if err != nil {
 		return nil, err
@@ -257,11 +261,12 @@ func (s *Service) RecordPayable(ctx context.Context, tenantID int64, id, actor u
 		}
 		out = PayableEntry{
 			TenantID: tenantID, PurchaseOrderID: id, SupplierID: po.SupplierID, Currency: row.Currency,
-			Sequence: len(row.Entries) + 1, Kind: in.Kind, AmountMinor: amount, DueDate: in.DueDate,
+			Sequence: len(row.Entries) + 1, Kind: in.Kind, AmountMinor: amount, OccurredOn: in.OccurredOn, DueDate: in.DueDate,
 			Reference: in.Reference, Reverses: in.Reverses, ActorID: actor, IdempotencyKey: in.IdempotencyKey,
 			RequestHash: hash, ExpectedVersion: in.ExpectedVersion, BasisHash: row.basis, ReturnedMinor: *row.Returned,
 		}
 		out.ID = uuid.New()
+		out.CreatedAt = now
 		if !row.replay(append(row.Entries, out), now) {
 			return ErrPayableConflict
 		}

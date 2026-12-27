@@ -4,6 +4,11 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+### Operating cash flow
+
+- Added actual dates to receipt and payment evidence without backfilling older entries. Finance can now trace period movements and review due balances, aging and collection or payment cycles by currency. Daily and weekly reports separate cash from profit.
+- Added manual enterprise forecasts with an append-only local history and source-level variance review. Upgrade both ledgers and the new `cash_forecast_snapshots` table before using the new Admin. No external transfers or background jobs.
+
 ### Sales receivables and expected cash flows
 
 - Added a store-scoped, append-only receipt ledger with explicit opening balances, refund treatment, due dates, installment reversals and review after source changes. The migration creates `settlement_receipt_entries` without confirming historical amounts.

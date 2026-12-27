@@ -90,6 +90,10 @@ describe("TradeMind API contract registry", () => {
         "POST /api/v1/advertising-fees/:id/adjustments/:adjustmentId/reverse",
         "POST /api/v1/settlement-imports/preview",
         "POST /api/v1/settlement-imports",
+        "GET /api/v1/finance/cash-flow",
+        "GET /api/v1/finance/cash-flow/snapshots",
+        "GET /api/v1/finance/cash-flow/snapshots/:id",
+        "POST /api/v1/finance/cash-flow/snapshots",
         "GET /api/v1/settlement-receivables",
         "POST /api/v1/settlement-receivables/:id/entries",
         "GET /api/v1/settlement-reconciliation",
@@ -200,6 +204,18 @@ describe("TradeMind API contract registry", () => {
     expect(routes).toHaveLength(expectedRoutes.size);
   });
 
+  it("requires both original ledgers for enterprise cash forecasts and rejects client amounts by contract", () => {
+    const find = (key: string) => contracts.endpoints.find((item) => routeKey(item) === key);
+    expect(find("GET /api/v1/finance/cash-flow")).toMatchObject({
+      sourcePermissions: { in: ["settlement.view", "settlement.receivable_view"], out: ["procurement.view", "procurement.payable_view"] },
+      maxGroups: 5000, maxOrders: 2000, externalWrites: false,
+    });
+    expect(find("POST /api/v1/finance/cash-flow/snapshots")).toMatchObject({
+      tenantAdmin: true, requiredPermission: "settlement.receivable_record", additionalPermissions: expect.arrayContaining(["procurement.payable_record"]),
+      requestBody: ["currency", "days", "idempotencyKey"], appendOnly: true, externalWrites: false,
+    });
+  });
+
   it("separates local payable evidence from procurement and external payment permissions", () => {
     const endpoint = (key: string) => contracts.endpoints.find((item) => routeKey(item) === key);
     expect(endpoint("GET /api/v1/procurement/payables")).toMatchObject({
@@ -217,7 +233,7 @@ describe("TradeMind API contract registry", () => {
     expect(endpoint("POST /api/v1/purchase-orders/:id/payable-entries")).toMatchObject({
       requiredPermission: "procurement.payable_record", additionalPermissions: ["procurement.view", "procurement.payable_view"],
       entryKinds: ["confirm", "payment", "reverse"], moneyEncoding: "minor-unit-string", externalWrites: false,
-      requestBody: ["kind", "currency", "amountMinor", "dueDate", "reference", "reverses", "expectedVersion", "idempotencyKey"],
+      requestBody: ["kind", "currency", "amountMinor", "occurredOn", "dueDate", "reference", "reverses", "expectedVersion", "idempotencyKey"],
     });
   });
 
@@ -957,7 +973,7 @@ describe("TradeMind API contract registry", () => {
     expect(endpoint("POST /api/v1/settlement-receivables/:id/entries")).toMatchObject({
       requiredPermission: "settlement.receivable_record", additionalPermissions: ["settlement.view", "settlement.receivable_view"],
       shopScope: "operate/manage", moneyEncoding: "minor-unit-string", externalWrites: false,
-      requestBody: ["kind", "shopId", "currency", "amountMinor", "dueDate", "refundTreatment", "reference", "reverses", "expectedVersion", "idempotencyKey"],
+      requestBody: ["kind", "shopId", "currency", "amountMinor", "occurredOn", "dueDate", "refundTreatment", "reference", "reverses", "expectedVersion", "idempotencyKey"],
       entryKinds: ["confirm", "review", "receipt", "reverse"],
     });
     expect(endpoint("GET /api/v1/procurement/payables")).toMatchObject({ modes: ["summary", "forecast"] });

@@ -10,6 +10,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/cashplan"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/model"
 )
 
@@ -48,6 +49,7 @@ type PayableEntry struct {
 	ExpectedVersion string     `gorm:"size:64;not null" json:"-"`
 	BasisHash       string     `gorm:"size:64;not null" json:"-"`
 	ReturnedMinor   int64      `gorm:"not null" json:"returnedMinor,string"`
+	OccurredOn      string     `gorm:"size:10" json:"occurredOn,omitempty"`
 }
 
 func (PayableEntry) TableName() string { return "purchase_payable_entries" }
@@ -61,6 +63,7 @@ type PayableCommand struct {
 	Reverses        *uuid.UUID `json:"reverses"`
 	ExpectedVersion string     `json:"expectedVersion"`
 	IdempotencyKey  string     `json:"idempotencyKey"`
+	OccurredOn      string     `json:"occurredOn,omitempty"`
 }
 
 type PayableSource struct {
@@ -195,8 +198,8 @@ func payableSources(po *PurchaseOrder, receipts []GoodsReceipt, returns []Purcha
 // The stored command remains checkable even after a later supplier return.
 func (e PayableEntry) validCommand() bool {
 	cmd := PayableCommand{Kind: e.Kind, Currency: e.Currency, AmountMinor: strconv.FormatInt(e.AmountMinor, 10),
-		DueDate: e.DueDate, Reference: e.Reference, Reverses: e.Reverses, IdempotencyKey: e.IdempotencyKey, ExpectedVersion: e.ExpectedVersion}
-	if _, err := cmd.amount(); err != nil {
+		OccurredOn: e.OccurredOn, DueDate: e.DueDate, Reference: e.Reference, Reverses: e.Reverses, IdempotencyKey: e.IdempotencyKey, ExpectedVersion: e.ExpectedVersion}
+	if _, err := cmd.amount(); err != nil || !cashplan.ValidOccurrence(e.OccurredOn, e.Kind == payablePayment, e.CreatedAt) {
 		return false
 	}
 	return e.RequestHash != "" && e.RequestHash == payableHash(e.TenantID, e.PurchaseOrderID, e.ActorID, cmd)

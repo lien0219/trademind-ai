@@ -234,6 +234,7 @@ export const OPERATION_LOG_ACTION_LABEL: Record<string, string> = {
   'inventory.order_deduct.sync_enqueue_failed': '订单扣减后同步入队失败',
   'inventory.order_restore.sync_enqueue_failed': '订单恢复后同步入队失败',
   'procurement.purchase_order.create_from_replenishment': '从补货建议创建采购草稿',
+  'finance.cash_forecast.create': '保存资金预测',
   'settlement.receivable.confirm': '确认销售应收',
   'settlement.receivable.review': '复核销售应收',
   'settlement.receivable.receipt': '登记平台回款',

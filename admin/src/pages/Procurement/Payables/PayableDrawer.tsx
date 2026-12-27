@@ -75,7 +75,8 @@ export default function PayableDrawer({ order, onClose }: { order: PurchaseOrder
             <Typography.Title level={5}>{tr('登记记录')}</Typography.Title>
             {[...row.entries].reverse().map((entry) => <div className="tm-payable__line" key={entry.id}>
               <div>{actions[entry.kind]()} · {entry.reference}
-                {entry.reverses && <span> → {row.entries?.find((e) => e.id === entry.reverses)?.reference}</span>}
+                {entry.kind === 'payment' && <div>{tr('实际发生日（UTC）')} · {entry.occurredOn ?? '—'}</div>}
+              {entry.reverses && <span> → {row.entries?.find((e) => e.id === entry.reverses)?.reference}</span>}
                 <div><Typography.Text type="secondary">{formatDateTime(entry.createdAt)} · {trFormat('经办人 {id}', { id: entry.actorId })}</Typography.Text></div>
               </div>
               <strong>{entry.kind === 'reverse' ? '− ' : ''}{money(entry.amountMinor)}</strong>

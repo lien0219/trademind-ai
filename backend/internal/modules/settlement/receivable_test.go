@@ -88,8 +88,19 @@ func TestReceivableLedger(t *testing.T) {
 	_, err = write(payment)
 	require.ErrorIs(t, err, ErrConflict)
 	payment.AmountMinor = "5000"
+	payment.OccurredOn = "2026-12-27"
+	_, err = write(payment)
+	require.ErrorIs(t, err, ErrInvalidInput)
+	payment.OccurredOn = "2026-12-02"
 	partial, err := write(payment)
 	require.NoError(t, err)
+	require.Equal(t, "2026-12-02", read().Entries[1].OccurredOn)
+	same, err := write(payment)
+	require.NoError(t, err)
+	require.Equal(t, partial.ID, same.ID)
+	payment.OccurredOn = "2026-12-03"
+	_, err = write(payment)
+	require.ErrorIs(t, err, ErrConflict)
 	payment.Reference = "REC-02"
 	payment.IdempotencyKey = "receipt-02"
 	payment.AmountMinor = "3000"
@@ -127,6 +138,11 @@ func TestReceivableLedger(t *testing.T) {
 	row = read()
 	require.Equal(t, "excess", row.State)
 	require.Equal(t, int64(1000), *row.Excess)
+	facts := receiptDocument(row)
+	require.Len(t, facts.Movements, 2)
+	require.Equal(t, "2026-12-02", facts.Movements[0].OccurredOn)
+	require.Empty(t, facts.Movements[0].Reversal)
+	require.Equal(t, "UNDO-01", facts.Movements[1].Reversal)
 	report, err := svc.Receivables(ctx, 41, Scope{}, ReceivableQuery{Summary: true})
 	require.NoError(t, err)
 	require.Empty(t, report.Rows)
@@ -259,4 +275,18 @@ func TestReceivableHTTP(t *testing.T) {
 	var count int64
 	require.NoError(t, db.Model(&operationlog.OperationLog{}).Where("tenant_id=? AND action=?", 41, "settlement.receivable.confirm").Count(&count).Error)
 	require.Equal(t, int64(1), count)
+}
+
+func TestReceiptV1EncodingUnchanged(t *testing.T) {
+	cmd := ReceiptCommand{Kind: "receipt", AmountMinor: "1"}
+	raw, err := json.Marshal(cmd)
+	require.NoError(t, err)
+	require.Equal(t, `{"kind":"receipt","shopId":"00000000-0000-0000-0000-000000000000","amountMinor":"1","currency":"","reference":"","dueDate":"","refundTreatment":"","reverses":null,"expectedVersion":"","idempotencyKey":""}`, string(raw))
+	old := ReceiptEntry{Kind: "receipt"}
+	raw, err = json.Marshal(old)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "occurredOn")
+	changed := old
+	changed.OccurredOn = "2026-01-01"
+	require.NotEqual(t, receiptDigest("basis", []ReceiptEntry{old}), receiptDigest("basis", []ReceiptEntry{changed}))
 }

@@ -300,6 +300,32 @@ test.describe('@smoke procurement workspace', () => {
       idempotencyKey: expect.stringMatching(/^admin-payable-/) });
   });
 
+  test('requires the actual payment date without pre-filling, rejects future dates and preserves evidence', async ({ admin, page }) => {
+    await page.setViewportSize({ width: 375, height: 812 });
+    await page.route(`**/api/v1/purchase-orders/${E2E_PURCHASE_ORDER_ID}`, (route) => route.fulfill({ json: ok(e2eReceivedPurchaseOrder) }));
+    admin.writeGuard.allow({ operation: 'record-payment', method: 'POST', path: /\/purchase-orders\/[^/]+\/payable-entries$/,
+      response: ok({ id: 'paid', kind: 'payment', currency: 'CNY', reference: 'PAID-01', amountMinor: '100', occurredOn: '2026-08-23', purchaseOrderId: E2E_PURCHASE_ORDER_ID }) });
+    await admin.goto(`/procurement/purchase-orders/${E2E_PURCHASE_ORDER_ID}?drawer=payable&id=${E2E_PURCHASE_ORDER_ID}`);
+    await page.getByRole('button', { name: '登记采购付款' }).click();
+    const modal = page.getByRole('dialog', { name: '登记采购付款' });
+    const date = modal.getByLabel('实际发生日（UTC）');
+    const submit = modal.getByRole('button', { name: '确认登记' });
+    await expect(date).toHaveValue('');
+    await modal.getByLabel('本次已付金额').fill('1');
+    await modal.getByLabel('凭据编号').fill('paid-01');
+    await date.fill('2999-01-01');
+    await modal.getByRole('checkbox').check();
+    await expect(submit).toBeDisabled();
+    await date.fill('2026-08-23');
+    await expect(submit).toBeDisabled();
+    await expectNoRootOverflow(page);
+    await modal.getByRole('checkbox').check();
+    await submit.click();
+    await expect(modal).toBeHidden();
+    await admin.writeGuard.expectRequestCount('record-payment', 1);
+    expect(admin.writeGuard.calls('record-payment')[0].postDataJSON).toMatchObject({ kind: 'payment', amountMinor: '100', occurredOn: '2026-08-23', expectedVersion: e2eConfirmedPayable.version });
+  });
+
   test('ignores payable deep links for users without the dedicated permission', async ({ admin, page }) => {
     await page.route('**/api/v1/auth/profile', (route) => route.fulfill({ json: ok({ ...e2eUser, role: 'readonly',
       permissions: ['supplier.view', 'procurement.view', 'warehouse.view'] }) }));

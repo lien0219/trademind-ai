@@ -181,88 +181,101 @@ func (s *Service) PayableRegister(ctx context.Context, tenantID int64, q Payable
 		out.Forecast = &cashplan.Plan{}
 	}
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var ids []uuid.UUID
-		base := tx.Model(&PurchaseOrder{}).Where("tenant_id=? AND status IN ?", tenantID, []string{StatusClosed, StatusReceived})
-		if q.SupplierID != uuid.Nil {
-			base = base.Where("supplier_id=?", q.SupplierID)
-		}
-		if q.WarehouseID != uuid.Nil {
-			base = base.Where("warehouse_id=?", q.WarehouseID)
-		}
-		if err := base.Order("id").Limit(registerLimit+1).Pluck("id", &ids).Error; err != nil {
-			return err
-		}
-		if len(ids) > registerLimit {
-			return errRegisterLimit
-		}
-		out.Total = len(ids)
-		out.AsOf = time.Now().UTC()
-		for offset := 0; offset < len(ids); offset += 100 {
-			batch := ids[offset:min(offset+100, len(ids))]
-			var orders []PurchaseOrder
-			if err := tx.Where("tenant_id=? AND id IN ?", tenantID, batch).Order("id").Preload("Items", "tenant_id=?", tenantID).Find(&orders).Error; err != nil {
-				return err
+		return walkRegister(tx, tenantID, q, out, time.Time{}, "", func(row Payable, po PurchaseOrder, vendor, warehouse string, products map[uuid.UUID]registerProduct) {
+			out.count(row)
+			if q.Forecast && row.Outstanding != nil {
+				out.Forecast.Add(out.AsOf, row.Currency, row.DueDate, *row.Outstanding)
 			}
-			if len(orders) != len(batch) {
-				return ErrPayableConflict
+			if q.Summary {
+				return
 			}
-			rows, err := readPayables(tx, tenantID, orders, false, out.AsOf)
-			if err != nil {
-				return err
+			result := registerRow(row, po)
+			if q.SupplierNames {
+				result.SupplierName = vendor
 			}
-			vendorIDs, warehouseIDs := make([]uuid.UUID, len(orders)), make([]uuid.UUID, len(orders))
-			for i, po := range orders {
-				vendorIDs[i] = po.SupplierID
-				warehouseIDs[i] = po.WarehouseID
-			}
-			vendors, err := registerNames(tx, "suppliers", tenantID, vendorIDs)
-			if err != nil {
-				return err
-			}
-			var warehouses map[uuid.UUID]string
-			if !q.Summary && q.WarehouseNames {
-				warehouses, err = registerNames(tx, "warehouses", tenantID, warehouseIDs)
-				if err != nil {
-					return err
+			result.WarehouseName = warehouse
+			if len(result.Payments) > 0 {
+				if product := singleReceivedProduct(po, products); product != nil {
+					result.ProductID = &product.ProductID
+					result.ProductTitle = product.Title
 				}
 			}
-			var products map[uuid.UUID]registerProduct
-			if !q.Summary && q.Products {
-				products, err = registerProducts(tx, tenantID, orders, q.ProductStores)
-				if err != nil {
-					return err
-				}
-			}
-			for i, row := range rows {
-				_, vendorFound := vendors[row.SupplierID]
-				if !vendorFound || !validRegistrationTimes(row.Entries, out.AsOf) {
-					row = Payable{PurchaseOrderID: row.PurchaseOrderID, PurchaseOrderNo: row.PurchaseOrderNo, SupplierID: row.SupplierID, Currency: row.Currency, Status: "blocked"}
-				}
-				out.count(row)
-				if q.Forecast && row.Outstanding != nil {
-					out.Forecast.Add(out.AsOf, row.Currency, row.DueDate, *row.Outstanding)
-				}
-				if q.Summary {
-					continue
-				}
-				result := registerRow(row, orders[i])
-				if q.SupplierNames {
-					result.SupplierName = vendors[row.SupplierID]
-				}
-				result.WarehouseName = warehouses[result.WarehouseID]
-				if len(result.Payments) > 0 {
-					if product := singleReceivedProduct(orders[i], products); product != nil {
-						result.ProductID = &product.ProductID
-						result.ProductTitle = product.Title
-					}
-				}
-				out.Orders = append(out.Orders, result)
-			}
-		}
-		return nil
+			out.Orders = append(out.Orders, result)
+		})
 	}, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
 		return nil, err
 	}
 	return out, nil
+}
+
+// Both the existing register and the cash report visit exactly the same verified rows.
+func walkRegister(tx *gorm.DB, tenantID int64, q PayableRegisterQuery, out *PayableRegister, asOf time.Time, currency string, visit func(Payable, PurchaseOrder, string, string, map[uuid.UUID]registerProduct)) error {
+	var ids []uuid.UUID
+	base := tx.Model(&PurchaseOrder{}).Where("tenant_id=? AND status IN ?", tenantID, []string{StatusClosed, StatusReceived})
+	if q.SupplierID != uuid.Nil {
+		base = base.Where("supplier_id=?", q.SupplierID)
+	}
+	if q.WarehouseID != uuid.Nil {
+		base = base.Where("warehouse_id=?", q.WarehouseID)
+	}
+	if currency != "" {
+		base = base.Where("currency=?", currency)
+	}
+	if err := base.Order("id").Limit(registerLimit+1).Pluck("id", &ids).Error; err != nil {
+		return err
+	}
+	if len(ids) > registerLimit {
+		return errRegisterLimit
+	}
+	if out != nil {
+		out.Total = len(ids)
+		out.AsOf = time.Now().UTC()
+		asOf = out.AsOf
+	}
+	for offset := 0; offset < len(ids); offset += 100 {
+		batch := ids[offset:min(offset+100, len(ids))]
+		var orders []PurchaseOrder
+		if err := tx.Where("tenant_id=? AND id IN ?", tenantID, batch).Order("id").Preload("Items", "tenant_id=?", tenantID).Find(&orders).Error; err != nil {
+			return err
+		}
+		if len(orders) != len(batch) {
+			return ErrPayableConflict
+		}
+		rows, err := readPayables(tx, tenantID, orders, false, asOf)
+		if err != nil {
+			return err
+		}
+		vendorIDs, warehouseIDs := make([]uuid.UUID, len(orders)), make([]uuid.UUID, len(orders))
+		for i, po := range orders {
+			vendorIDs[i] = po.SupplierID
+			warehouseIDs[i] = po.WarehouseID
+		}
+		vendors, err := registerNames(tx, "suppliers", tenantID, vendorIDs)
+		if err != nil {
+			return err
+		}
+		var warehouses map[uuid.UUID]string
+		if !q.Summary && q.WarehouseNames {
+			warehouses, err = registerNames(tx, "warehouses", tenantID, warehouseIDs)
+			if err != nil {
+				return err
+			}
+		}
+		var products map[uuid.UUID]registerProduct
+		if !q.Summary && q.Products {
+			products, err = registerProducts(tx, tenantID, orders, q.ProductStores)
+			if err != nil {
+				return err
+			}
+		}
+		for i, row := range rows {
+			_, vendorFound := vendors[row.SupplierID]
+			if !vendorFound || !validRegistrationTimes(row.Entries, asOf) {
+				row = Payable{PurchaseOrderID: row.PurchaseOrderID, PurchaseOrderNo: row.PurchaseOrderNo, SupplierID: row.SupplierID, Currency: row.Currency, Status: "blocked"}
+			}
+			visit(row, orders[i], vendors[row.SupplierID], warehouses[orders[i].WarehouseID], products)
+		}
+	}
+	return nil
 }

@@ -149,6 +149,8 @@ Profile 导出：`GET /api/v1/auth/profile` → `permissions[]`
 | 运营总览报表与待办 | 总览 `product.view`，日报、周报及待核算数据另需 `order_profit.view`，采购跟单另需 `procurement.view` | 待办按目标页权限过滤，店铺列表要求 `store.view`。无权不发起对应财务或采购请求；各接口以服务端租户、店铺范围和角色鉴权为准。只读链接不授予写入或导出权限。 |
 | 补货建议与库存周转 | 基础列表与 CSV 需 `procurement.view`；指定分析周期还需 `inventory.view` | 仅读当前企业、指定启用仓的规格汇总，不返回订单行或客户信息。无库存查看权限时仅显示基础建议。草稿仍单独要求 `procurement.manage` 并人工确认。 |
 | 补货页经营建议 | 同时要求 `procurement.view`、`inventory.view`、`order_profit.view` | 缺任一权限不展示入口、不请求利润。库存沿用仓库范围，利润按服务端当前租户与获授权店铺范围独立查询；没有可见订单不推定零销量。只读可复核，不增加导出、改价或采购权限。 |
+| 经营现金流 | 非零租户；收款必须 `settlement.view` + `settlement.receivable_view`，按店铺 view；付款只对同时有 `procurement.view` + `procurement.payable_view` 的企业管理员开放 | 受限用户只能看授权回款，不向其开放企业付款。按供应商、收货仓过滤及标识分别需 `supplier.view`、`warehouse.view`；订单详情仍需 `order.view`。只有双侧完整企业范围才可比较。无新增查看或导出授权。 |
+| 预测复盘 / 保存资金预测 | 企业管理员、双侧四项查看权限、供应商与仓库查看权限；保存另需有效操作人、非只读、`settlement.receivable_record` + `procurement.payable_record` | 本地追加快照，操作日志 `finance.cash_forecast.create` 同事务；无外部支付权限。按当前租户复查，历史快照不能转授店铺或企业权限。 |
 | 销售应收 / 平台回款 | 非零租户 `settlement.view` + `settlement.receivable_view`，店铺 view；登记另需 `settlement.receivable_record`、有效操作人、非只读和店铺 operate/manage | 导入、导出或普通对账权限不含应收。确认、复核、到账与冲正均为本地审计登记。自定义角色按授权店铺读取。企业资金预测仅管理员同时具备两侧查看权限时展示，运营待办另需 `product.view`。不授权任何资金交易。 |
 | 统一采购应付与运营提醒 | 非零租户 `procurement.view` + `procurement.payable_view`；待办页另外需要 `product.view` | 只读汇总和明细同权，未授权不显示入口、不读取数据。供应商名称及对账链接需 `supplier.view`，仓名需 `warehouse.view`。商品归属需 `product.view` 和商品店铺范围；不满足时金额仍在企业采购范围内，但不披露商品标识、名称。工作台不授予登记或付款权限。 |
 | 采购应付 / 供应商对账 | 非零租户、`procurement.view` + `procurement.payable_view`；对账单还需 `supplier.view`，登记还需 `procurement.payable_record`、有效操作人且非只读 | 内置管理员默认获得，其他内置角色无；自定义角色明确授予。采购审批、收货或退货权限不授予应付登记。按请求身份与当前租户取数，费用记录和成功操作日志同事务；登记仅反映已核对凭据，不授权银行付款。 |

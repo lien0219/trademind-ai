@@ -179,7 +179,7 @@ test.describe('@smoke sales receivables', () => {
   }
 
   test('blocks excess, cancels locally and sends exactly one versioned receipt on double click', async ({ admin, page }) => {
-    const receipt = { kind: 'receipt', reconciliationId: E2E_SETTLEMENT_ID, id: 'entry-2', currency: 'CNY', reference: 'RX-123', amountMinor: '2005' };
+    const receipt = { kind: 'receipt', occurredOn: '2025-01-02', reconciliationId: E2E_SETTLEMENT_ID, id: 'entry-2', currency: 'CNY', reference: 'RX-123', amountMinor: '2005' };
     admin.writeGuard.allow({ operation: 'receipt', method: 'POST', path: entries, response: ok(receipt) });
     await admin.goto(direct);
     const open = page.getByRole('button', { name: '登记平台回款' });
@@ -189,6 +189,8 @@ test.describe('@smoke sales receivables', () => {
       await open.click();
       await modal.getByLabel('本次到账金额').fill(value);
       await modal.getByLabel('凭据编号').fill('rx-123');
+      await expect(submit).toBeDisabled();
+      await modal.getByLabel('实际发生日（UTC）').fill('2025-01-02');
       await modal.getByRole('checkbox').check();
     };
     await fill('80.01');
@@ -202,7 +204,7 @@ test.describe('@smoke sales receivables', () => {
     await expect(modal).toBeHidden();
     await admin.writeGuard.expectRequestCount('receipt', 1);
     expect(admin.writeGuard.calls('receipt')[0].postDataJSON).toEqual({ kind: 'receipt', currency: 'CNY', amountMinor: '2005',
-      shopId: e2eReceivable.shopId, reference: 'RX-123', expectedVersion: e2eReceivable.version, idempotencyKey: expect.stringMatching(/^receipt-/) });
+      shopId: e2eReceivable.shopId, occurredOn: '2025-01-02', reference: 'RX-123', expectedVersion: e2eReceivable.version, idempotencyKey: expect.stringMatching(/^receipt-/) });
   });
 
   test('requires an explicit refund treatment and does not repeat an ambiguous write', async ({ admin, page }) => {
@@ -233,7 +235,8 @@ test.describe('@smoke sales receivables', () => {
 
   test('opens the per-currency shortfall without treating overdue amounts as expected payments', async ({ admin, page }) => {
     await admin.goto('/dashboard/product-operations?view=todos');
-    await page.getByRole('link', { name: 'CNY 13.96' }).click();
+    await expect(page.getByRole('link', { name: '今日及未来 30 天 · CNY 13.96' })).toHaveAttribute('href', /view=due30/);
+    await page.getByRole('link', { name: 'CNY 13.96', exact: true }).click();
     await expect(page).toHaveURL(/receivables\?view=forecast/);
     await expect(page.getByText('CNY -13.96', { exact: true })).toHaveCount(2);
     await expect(page.getByText('USD -93.96', { exact: true })).toHaveCount(3);

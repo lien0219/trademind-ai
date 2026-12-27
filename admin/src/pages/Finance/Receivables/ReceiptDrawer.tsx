@@ -51,6 +51,7 @@ export default function ReceiptDrawer({ id, shopId, onClose, onChange }: {
         </Descriptions>
         <Space wrap>
           <Link to={`/finance/settlement-reconciliation?drawer=settlement-reconciliation&id=${encodeURIComponent(id)}`}>{tr('结算对账详情')}</Link>
+          {row.orderId && can(PERMISSIONS.ORDER_VIEW) && <Link to={`/orders/${encodeURIComponent(row.orderId)}`}>{tr('订单详情')}</Link>}
           {row.orderId && can(PERMISSIONS.SALES_RETURN_VIEW) && <Link to={`/orders/refund-executions?orderId=${encodeURIComponent(row.orderId)}`}>{tr('退款执行')}</Link>}
         </Space>
         {canRecord && <Space wrap>
@@ -64,6 +65,7 @@ export default function ReceiptDrawer({ id, shopId, onClose, onChange }: {
           <Typography.Title level={5}>{tr('登记记录')}</Typography.Title>
           {[...row.entries].reverse().map((entry) => <div className="tm-ar-entry" key={entry.id}>
             <div>{actions[entry.kind]()} · {entry.reference}
+              {entry.kind === 'receipt' && <div>{tr('实际发生日（UTC）')} · {entry.occurredOn ?? '—'}</div>}
               {entry.reverses && <span> → {row.entries?.find((item) => item.id === entry.reverses)?.reference}</span>}
               <div><Typography.Text type="secondary">{formatDateTime(entry.createdAt)} · {entry.actorId}</Typography.Text></div>
               {entry.dueDate && <div>{entry.dueDate} · {tr('确认应收')} {money(entry.netMinor, row.currency)}

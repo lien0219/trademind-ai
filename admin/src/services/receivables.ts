@@ -5,7 +5,7 @@ import type { SettlementReconciliation } from './settlement';
 export type ReceiptKind = 'confirm' | 'review' | 'receipt' | 'reverse';
 export type ReceiptCommand = {
   shopId: string; kind: ReceiptKind; amountMinor: string; currency: string; reference: string;
-  expectedVersion: string; idempotencyKey: string; dueDate?: string;
+  expectedVersion: string; idempotencyKey: string; occurredOn?: string; dueDate?: string;
   refundTreatment?: 'none' | 'included' | 'deduct'; reverses?: string;
 };
 export type ReceiptEntry = Omit<ReceiptCommand, 'shopId' | 'expectedVersion' | 'idempotencyKey'> & {

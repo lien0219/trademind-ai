@@ -297,6 +297,9 @@ func (s *Service) RecordReceipt(ctx context.Context, tenant int64, scope Scope, 
 	if tenant <= 0 || actor == uuid.Nil || id == uuid.Nil || audit == nil {
 		return nil, ErrInvalidInput
 	}
+	if !cashplan.ValidOccurrence(in.OccurredOn, in.Kind == "receipt", s.now()) {
+		return nil, ErrInvalidInput
+	}
 	amount, err := in.amount()
 	if err != nil {
 		return nil, err
@@ -358,7 +361,7 @@ func (s *Service) RecordReceipt(ctx context.Context, tenant int64, scope Scope, 
 			net = *r.Net
 		}
 		result = ReceiptEntry{TenantID: tenant, ShopID: r.ShopID, ReconciliationID: id, OrderID: *r.OrderID, Sequence: len(r.Entries) + 1,
-			ActorID: actor, Kind: in.Kind, AmountMinor: amount, Currency: r.Currency, Reference: in.Reference, DueDate: in.DueDate,
+			ActorID: actor, Kind: in.Kind, AmountMinor: amount, Currency: r.Currency, Reference: in.Reference, OccurredOn: in.OccurredOn, DueDate: in.DueDate,
 			RefundTreatment: in.RefundTreatment, Reverses: in.Reverses, Net: net, Basis: r.basis, ExpectedVersion: in.ExpectedVersion, IdempotencyKey: in.IdempotencyKey,
 			CommandHash: receiptDigest(tenant, id, actor, in, r.basis, net)}
 		result.ID = uuid.New()

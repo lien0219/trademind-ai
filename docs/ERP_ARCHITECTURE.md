@@ -10,6 +10,7 @@ TradeMind 在保留 AI 商品运营和现有多平台协同能力的基础上，
 - 供应商主数据：供应商资料与本地 SKU 的供应商货号、采购价、币种、起订量和交期绑定。
 - 采购订单：草稿、待审批、已审批、部分收货、全部收货、关闭、取消状态。
 - 库存周转与交期参考：库存模块按租户、目标仓和规格检查流水连续性、余额版本与订单库存效果，只公开窗口汇总。采购模块在只读快照内关联待收采购、在途调拨与供应商资料；默认按当前页核验，筛选风险时在分页前按批核验。近 7/30/90 天的订单出库与销售退货、退款回补分列；缺证不推算。交期参考不参与建议哈希、采购数量或审批。详见 [口径与限制](api.md#库存周转与交期参考)。
+- 经营现金流：`internal/api` 注入 `settlement.ReceiptFacts` 和 `procurement.PaymentFacts`，通过 `pkg/cashplan` 只读投影解耦。`cashflow` 统一开启 PostgreSQL 可重复读事务与 UTC 截止时刻，原领域在同一事务内分批回放并核实金额和逆序冲正。跨来源不复用两次 HTTP 查询拼接的结果，不依赖利润模块。仅管理员明确确认才允许本地追加预测及成功审计；没有定时任务、对外写入或账务过账。详见[经营现金流](api.md#经营现金流)。
 - 销售应收：`settlement` 读取已有结算、订单、退货和退款执行事实，只有人工确认后才计入应收。`settlement_receipt_entries` 只追加，店铺锁与原导入共用，按租户约束凭据号、幂等键和组内序号；复核不覆盖回款，成功操作同事务审计。应收和采购应付独立读取，`pkg/cashplan` 仅按 UTC 日期和币种汇总，Admin 对齐金额精度，不构成银行余额或支付指令。见 [口径与限制](api.md#销售应收与资金预测)。
 - 统一应付工作台：`procurement` 在租户只读快照中分批复用 `readPayables` 与台账回放，提供跨供应商的到期与账龄明细和按 UTC 月登记的有效付款。计划基于已确认余额，没有支付调度；不依据采购订单总额、历史期初或商品推测分摊支出。见 [工作台口径](api.md#统一应付工作台)。
 - 本地采购应付：`procurement` 通过 `purchase_payable_entries` 追加期初确认、已付记录与冲正。核对实际收货、已完成退货、原采购行价、已付证据及审批时间。只有人工确认期初后才计入供应商对账单。没有写入库存、修改历史采购单、结算第三方账单或触发真实支付的能力。见 [核算边界](api.md#采购应付与供应商对账)。
@@ -58,6 +59,7 @@ TradeMind 在保留 AI 商品运营和现有多平台协同能力的基础上，
 | `salesreturn` | 销售售后状态机、原扣减额度、审批/收货分权、售后库存 effect、退款执行和平台资金事实复核 | order 只读事实、warehouse 校验接口、inventory 销售退货收货接口、平台售后只读事实 |
 | `inventory` | 仓库余额、可用/可售读模型、库存流水和兼容投影写入与对账 | product、warehouse、shared/database |
 | `order` | 订单生命周期、仓内履约编排和不可变订单项成本快照 | inventory 事务接口、supplier 成本只读契约、warehouse/logistics、shared/database |
+| `cashflow` | 当前有效现金收支、周期、到期预测与本地快照复盘 | cashplan 只读事实提供者、adminperm、operationlog、GORM |
 | `settlement` | 本地账单预览、不可变平台结算交易与订单费用对账、人工应收及回款台账 | shop/order/salesreturn 只读事实、operationlog、cashplan、shared/database |
 | `warehousefee` | 版本化仓库操作费率、零写入预览、不可变订单费用快照和追加式调整/冲正 | order 导出的已履约/打包复核只读事实、warehouse 有效性校验、shared/database |
 | `advertisingfee` | 本地广告费用预览、不可变日费用与订单归属、追加式调整/冲正 | shop 时区和 order 支付只读事实、shared/database |

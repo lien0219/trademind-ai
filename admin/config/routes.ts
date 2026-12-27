@@ -454,6 +454,11 @@ export default [
         component: './Finance/CurrencyReport',
       },
       {
+        path: '/finance/cash-flow',
+        name: '经营现金流',
+        component: './Finance/CashFlow',
+      },
+      {
         path: '/finance/receivables',
         name: '销售应收',
         component: './Finance/Receivables',

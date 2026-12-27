@@ -1,0 +1,34 @@
+.tm-cash {
+  min-width: 0;
+  overflow-wrap: anywhere;
+  font-variant-numeric: tabular-nums;
+  .ant-tabs-nav { margin-bottom: 0; }
+  .ant-space, .ant-space-item, .ant-select, .ant-collapse-header-text, .ant-collapse-content-box { min-width: 0; max-width: 100%; }
+  .ant-table-cell { overflow-wrap: anywhere; word-break: break-word; }
+  .ant-btn-link { max-width: 100%; height: auto; padding: 3px 0; white-space: normal; }
+  .tm-cash-filters, .cash-stats, .cash-metrics, .cash-grid, .cash-mobile { display: grid; align-items: center; gap: 12px; min-width: 0; }
+  .tm-cash-filters { grid-template-columns: repeat(auto-fit, minmax(min(100%, 155px), 1fr)); }
+  .cash-stats, .cash-metrics { grid-template-columns: repeat(auto-fit, minmax(min(100%, 225px), 1fr)); margin-block: 12px; }
+  .cash-grid { grid-template-columns: minmax(0, 1.35fr) minmax(0, 1fr); align-items: start; gap: 24px; }
+  .cash-grid + .cash-grid { margin-top: 16px; }
+  .cash-grid section, .cash-mobile > *, .cash-line > * { min-width: 0; }
+  .cash-metrics button, .cash-bars button { border: none; background: transparent; color: inherit; font: inherit; cursor: pointer; overflow-wrap: anywhere; }
+  .cash-metrics button, .cash-stats > div { display: grid; gap: 4px; height: 100%; padding: 12px; text-align: right; background: var(--ant-color-fill-quaternary, rgba(128,128,128,.06)); border-radius: 8px; }
+  .cash-metrics strong { font-size: clamp(19px, 1.55vw, 28px); }
+  .cash-bars { max-height: 256px; overflow: auto; margin-top: 8px; }
+  .cash-bars button { display: grid; width: 100%; grid-template-columns: 86px minmax(40px, 1fr) minmax(90px, 32%); gap: 6px; padding-block: 6px; text-align: right; align-items: center; }
+  .cash-bars button:hover, .cash-metrics button:hover { background: rgba(128,128,128,.13); }
+  .cash-bars-track i { display: block; height: 5px; background: currentColor; margin-block: 2px; border-radius: 2px; }
+  .cash-in { color: var(--ant-color-success-text, #22936a); }
+  .cash-out { color: var(--ant-color-warning-text, #bf7514); }
+  .cash-net { color: var(--ant-color-primary-text, #387be4); }
+  .cash-negative { color: var(--ant-color-error-text, #cf4444); }
+  .cash-line { display: flex; justify-content: space-between; flex-wrap: wrap; align-items: center; gap: 8px; padding-block: 6px; }
+  .cash-line > :last-child { text-align: right; }
+  @media (max-width: 1024px) { .cash-grid { grid-template-columns: minmax(0, 1fr); } }
+  @media (max-width: 576px) {
+    .tm-cash-filters { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .tm-cash-filters input { min-width: 0; width: 100%; padding-inline: 4px; }
+    .cash-bars button { font-size: 12px; grid-template-columns: 72px 1fr 84px; }
+  }
+}

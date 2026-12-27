@@ -62,10 +62,21 @@ func TestPayableReconciliationAndReversal(t *testing.T) {
 	_, err = fx.Service.RecordPayable(ctx, 1, orderID, actor, pay, audit)
 	require.ErrorIs(t, err, ErrPayableConflict)
 	pay.AmountMinor = "8500"
+	pay.OccurredOn = time.Now().UTC().AddDate(0, 0, 1).Format(time.DateOnly)
+	_, err = fx.Service.RecordPayable(ctx, 1, orderID, actor, pay, audit)
+	require.ErrorIs(t, err, ErrInvalidInput)
+	pay.OccurredOn = time.Now().UTC().Format(time.DateOnly)
 	entry, err := fx.Service.RecordPayable(ctx, 1, orderID, actor, pay, audit)
 	require.NoError(t, err)
 	current = read()
 	require.Equal(t, int64(3500), *current.Outstanding)
+	require.Equal(t, pay.OccurredOn, current.Entries[1].OccurredOn)
+	retry, err := fx.Service.RecordPayable(ctx, 1, orderID, actor, pay, audit)
+	require.NoError(t, err)
+	require.Equal(t, entry.ID, retry.ID)
+	pay.OccurredOn = ""
+	_, err = fx.Service.RecordPayable(ctx, 1, orderID, actor, pay, audit)
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
 	pay.ExpectedVersion = current.Version
 	pay.IdempotencyKey = "payment-02"
 	pay.AmountMinor = "500"
@@ -87,6 +98,11 @@ func TestPayableReconciliationAndReversal(t *testing.T) {
 	current = read()
 	require.Equal(t, "credit", current.Status)
 	require.Equal(t, int64(1500), *current.Credit)
+	facts := paymentDocument(*current)
+	require.Len(t, facts.Movements, 1)
+	require.Equal(t, "out", facts.Direction)
+	require.NotEmpty(t, facts.CreditSince)
+	require.Equal(t, int64(8500), facts.Movements[0].Amount)
 	statement, err = fx.Service.SupplierStatement(ctx, 1, fx.Supplier.ID)
 	require.NoError(t, err)
 	require.Len(t, statement.Currencies, 1)
@@ -218,4 +234,17 @@ func TestPayableInstallmentsCloseExactlyOnce(t *testing.T) {
 	require.ErrorIs(t, err, ErrPayableConflict)
 	_, err = fx.Service.SupplierStatement(ctx, 2, fx.Supplier.ID)
 	require.ErrorIs(t, err, errSupplierAbsent)
+}
+
+func TestPayableV1EncodingUnchanged(t *testing.T) {
+	raw, err := json.Marshal(PayableCommand{Kind: "payment", AmountMinor: "1"})
+	require.NoError(t, err)
+	require.Equal(t, `{"kind":"payment","amountMinor":"1","currency":"","dueDate":"","reference":"","reverses":null,"expectedVersion":"","idempotencyKey":""}`, string(raw))
+	old := PayableEntry{Kind: "payment"}
+	raw, err = json.Marshal(old)
+	require.NoError(t, err)
+	require.NotContains(t, string(raw), "occurredOn")
+	changed := old
+	changed.OccurredOn = "2026-01-01"
+	require.NotEqual(t, payableHash("basis", nil, []PayableEntry{old}), payableHash("basis", nil, []PayableEntry{changed}))
 }

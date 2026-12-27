@@ -14,6 +14,8 @@ export default function ReceiptModal({ row, kind, close }: Props) {
   const [due, setDue] = useState('');
   const [treatment, setTreatment] = useState<ReceiptCommand['refundTreatment']>(row.refundMinor === '0' ? 'none' : undefined);
   const [reference, setReference] = useState('');
+  const [occurredOn, setOccurredOn] = useState('');
+  const today = new Date().toISOString().slice(0, 10);
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -33,7 +35,8 @@ export default function ReceiptModal({ row, kind, close }: Props) {
       : minor !== '0' && (kind === 'reverse' ? !!target : received <= net));
   const ref = reference.trim().toUpperCase();
   const validRef = /^[A-Z0-9][A-Z0-9._/-]{0,63}$/.test(ref);
-  const ready = valid && validRef && (!terms || (treatment && due >= '1900-01-01' && /^\d{4}-\d\d-\d\d$/.test(due))) && confirmed && !failed;
+  const ready = valid && validRef && (!terms || (treatment && due >= '1900-01-01' && /^\d{4}-\d\d-\d\d$/.test(due))) &&
+    (kind !== 'receipt' || (/^\d{4}-\d\d-\d\d$/.test(occurredOn) && occurredOn >= '1900-01-01' && occurredOn <= today)) && confirmed && !failed;
   const submit = async () => {
     if (!ready || !current() || lock.current || !row.version || !row.canRecord || minor == null) return;
     lock.current = true;
@@ -41,14 +44,14 @@ export default function ReceiptModal({ row, kind, close }: Props) {
     try {
       const body: ReceiptCommand = {
         kind, shopId: row.shopId, amountMinor: minor, reference: ref, currency, expectedVersion: row.version,
-        dueDate: terms ? due : undefined, refundTreatment: terms ? treatment : undefined, reverses: target?.id,
+        occurredOn: kind === 'receipt' ? occurredOn : undefined, dueDate: terms ? due : undefined, refundTreatment: terms ? treatment : undefined, reverses: target?.id,
         idempotencyKey: `receipt-${globalThis.crypto?.randomUUID?.() ?? `${Date.now()}-${Math.random().toString(36).slice(2)}`}`,
       };
       const result = await recordReceipt(row.id, body);
       if (!current()) return;
       if (result?.id && result.reconciliationId === row.id && result.kind === kind && result.reference === ref &&
           result.amountMinor === minor && result.currency === currency && result.reverses === body.reverses &&
-          result.refundTreatment === body.refundTreatment && result.dueDate === body.dueDate) close(true);
+          result.refundTreatment === body.refundTreatment && result.occurredOn === body.occurredOn && result.dueDate === body.dueDate) close(true);
       else setFailed(true);
     } catch {
       if (current()) setFailed(true);
@@ -78,6 +81,10 @@ export default function ReceiptModal({ row, kind, close }: Props) {
         {terms && <Form.Item required htmlFor="receipt-due" label={tr('约定到期日（UTC）')}>
           <Input type="date" min="1900-01-01" max="9999-12-31" id="receipt-due" value={due}
             onChange={(e) => { setDue(e.target.value); setConfirmed(false); }} />
+        </Form.Item>}
+        {kind === 'receipt' && <Form.Item required htmlFor="receipt-occurred" label={tr('实际发生日（UTC）')}>
+          <Input id="receipt-occurred" type="date" min="1900-01-01" max={today} value={occurredOn}
+            onChange={(event) => { setConfirmed(false); setOccurredOn(event.target.value); }} />
         </Form.Item>}
         <Form.Item required htmlFor="receipt-ref" label={tr('凭据编号')} validateStatus={reference && !validRef ? 'error' : undefined}
           extra={tr('企业内唯一，仅填字母、数字或 . _ / -，不填银行账号。')}>

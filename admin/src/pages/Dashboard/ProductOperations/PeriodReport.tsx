@@ -1,3 +1,4 @@
+import CashPeriod from './CashPeriod';
 import { LeftOutlined, ReloadOutlined, RightOutlined } from '@ant-design/icons';
 import { Link } from '@umijs/max';
 import { Button, Card, DatePicker, Result, Select, Skeleton, Space, Typography } from 'antd';
@@ -139,6 +140,7 @@ export default function PeriodReport({ period }: { period: Period }) {
       </div>
     </Card>
     {shops.failed && <ErrorAlert title={tr('店铺列表加载失败')} actionHint={<Button onClick={shops.retry}>{tr('重试')}</Button>} />}
+    <CashPeriod key={JSON.stringify([asOf, date, platform, shopId])} start={first} end={last} platform={platform} shopId={shopId} />
     <Summary key={JSON.stringify([asOf, date, zone, platform, shopId])} {...scopes} currency={overviewCurrency}
       onCurrency={(value) => setState({ overviewCurrency: value }, { replace: true })} />
   </section>;

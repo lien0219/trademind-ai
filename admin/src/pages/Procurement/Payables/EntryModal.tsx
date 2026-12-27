@@ -15,6 +15,8 @@ export default function EntryModal({ row, kind, onCancel, onReload }: Props) {
   const [amount, setAmount] = useState('');
   const [reference, setReference] = useState('');
   const [dueDate, setDueDate] = useState('');
+  const [occurredOn, setOccurredOn] = useState('');
+  const today = new Date().toISOString().slice(0, 10);
   const [confirmed, setConfirmed] = useState(false);
   const [saving, setSaving] = useState(false);
   const [failed, setFailed] = useState(false);
@@ -35,11 +37,12 @@ export default function EntryModal({ row, kind, onCancel, onReload }: Props) {
       + (kind === 'reverse' ? BigInt(minor) : -BigInt(minor)) : undefined;
   const ref = reference.trim().toUpperCase();
   const validRef = /^[A-Z0-9][A-Z0-9._/-]{0,63}$/.test(ref);
-  const canSubmit = validAmount && validRef && (kind !== 'confirm' || /^\d{4}-\d\d-\d\d$/.test(dueDate)) && confirmed && !failed;
+  const canSubmit = validAmount && validRef && (kind !== 'confirm' || /^\d{4}-\d\d-\d\d$/.test(dueDate)) &&
+    (kind !== 'payment' || (/^\d{4}-\d\d-\d\d$/.test(occurredOn) && occurredOn >= '1900-01-01' && occurredOn <= today)) && confirmed && !failed;
   const submit = async () => {
     if (!canSubmit || !current() || lock.current || !row.version || minor == null) return;
     const body = { kind, amountMinor: minor, reference: ref, currency: row.currency,
-      dueDate: kind === 'confirm' ? dueDate : undefined, reverses: target?.id, expectedVersion: row.version };
+      occurredOn: kind === 'payment' ? occurredOn : undefined, dueDate: kind === 'confirm' ? dueDate : undefined, reverses: target?.id, expectedVersion: row.version };
     lock.current = true;
     setSaving(true);
     try {
@@ -48,7 +51,7 @@ export default function EntryModal({ row, kind, onCancel, onReload }: Props) {
       if (!current()) return;
       if (result?.purchaseOrderId !== row.purchaseOrderId || !result.id || result.kind !== kind ||
           result.reference !== ref || result.amountMinor !== minor || result.currency !== row.currency ||
-          result.dueDate !== body.dueDate || result.reverses !== body.reverses) {
+          result.occurredOn !== body.occurredOn || result.dueDate !== body.dueDate || result.reverses !== body.reverses) {
         setFailed(true);
         return;
       }
@@ -83,6 +86,10 @@ export default function EntryModal({ row, kind, onCancel, onReload }: Props) {
         {kind === 'confirm' && <Form.Item required label={tr('约定到期日（UTC）')} htmlFor="payable-due">
           <Input id="payable-due" type="date" min="1900-01-01" max="9999-12-31" value={dueDate}
             onChange={(event) => { setConfirmed(false); setDueDate(event.target.value); }} />
+        </Form.Item>}
+        {kind === 'payment' && <Form.Item required htmlFor="payment-occurred" label={tr('实际发生日（UTC）')}>
+          <Input id="payment-occurred" type="date" min="1900-01-01" max={today} value={occurredOn}
+            onChange={(event) => { setConfirmed(false); setOccurredOn(event.target.value); }} />
         </Form.Item>}
         <Form.Item required label={tr('凭据编号')} htmlFor="payable-reference"
           extra={tr('企业内唯一，仅填字母、数字或 . _ / -，不填银行账号。')} validateStatus={reference && !validRef ? 'error' : undefined}>

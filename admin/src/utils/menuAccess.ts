@@ -1,7 +1,7 @@
 import { tr } from '@/i18n';
 import type { MenuDataItem } from '@umijs/route-utils';
 import {
-  hasPermission,
+  hasPermission, normalizeRole,
   PERMISSIONS,
   type PermissionKey,
 } from '@/utils/permission';
@@ -10,6 +10,7 @@ import {
 export const ROUTE_PERMISSIONS: Record<string, PermissionKey | PermissionKey[]> = {
   '/finance': [PERMISSIONS.ORDER_PROFIT_VIEW, PERMISSIONS.SETTLEMENT_VIEW, PERMISSIONS.WAREHOUSE_FEE_VIEW, PERMISSIONS.ADVERTISING_FEE_VIEW, PERMISSIONS.FREIGHT_FEE_VIEW],
   '/finance/order-profits': PERMISSIONS.ORDER_PROFIT_VIEW,
+  '/finance/cash-flow': [PERMISSIONS.RECEIVABLE_VIEW, PERMISSIONS.PAYABLE_VIEW],
   '/finance/receivables': PERMISSIONS.RECEIVABLE_VIEW,
   '/finance/payables': PERMISSIONS.PAYABLE_VIEW,
   '/finance/settlement-reconciliation': PERMISSIONS.SETTLEMENT_VIEW,
@@ -137,6 +138,10 @@ function canAccessRoute(
   if (path === '/ops/platform-runtime' || path?.startsWith('/ops/platform-runtime/')) return false;
   if (path?.startsWith('/settings/') && path !== '/settings/users') return false;
   if (path?.startsWith('/platform')) return false;
+  if (path?.startsWith('/finance/cash-flow')) {
+    return (hasPermission(role, PERMISSIONS.SETTLEMENT_VIEW, profilePerms) && hasPermission(role, PERMISSIONS.RECEIVABLE_VIEW, profilePerms)) ||
+      (normalizeRole(role) === 'admin' && hasPermission(role, PERMISSIONS.PROCUREMENT_VIEW, profilePerms) && hasPermission(role, PERMISSIONS.PAYABLE_VIEW, profilePerms));
+  }
   if (path?.startsWith('/finance/receivables')) {
     return hasPermission(role, PERMISSIONS.SETTLEMENT_VIEW, profilePerms) && hasPermission(role, PERMISSIONS.RECEIVABLE_VIEW, profilePerms);
   }

@@ -33,6 +33,7 @@ type ReceiptEntry struct {
 	ExpectedVersion  string     `gorm:"size:64;not null" json:"-"`
 	IdempotencyKey   string     `gorm:"size:128;not null;uniqueIndex:ux_receipt_command" json:"-"`
 	CommandHash      string     `gorm:"size:64;not null" json:"-"`
+	OccurredOn       string     `gorm:"size:10" json:"occurredOn,omitempty"`
 }
 
 func (ReceiptEntry) TableName() string { return "settlement_receipt_entries" }
@@ -48,6 +49,7 @@ type ReceiptCommand struct {
 	Reverses        *uuid.UUID `json:"reverses"`
 	ExpectedVersion string     `json:"expectedVersion"`
 	IdempotencyKey  string     `json:"idempotencyKey"`
+	OccurredOn      string     `json:"occurredOn,omitempty"`
 }
 
 type Receivable struct {
@@ -147,9 +149,9 @@ func (c ReceiptCommand) amount() (int64, error) {
 
 func (e ReceiptEntry) valid() bool {
 	cmd := ReceiptCommand{Kind: e.Kind, ShopID: e.ShopID, AmountMinor: strconv.FormatInt(e.AmountMinor, 10), Currency: e.Currency, Reference: e.Reference,
-		DueDate: e.DueDate, RefundTreatment: e.RefundTreatment, Reverses: e.Reverses, ExpectedVersion: e.ExpectedVersion, IdempotencyKey: e.IdempotencyKey}
+		OccurredOn: e.OccurredOn, DueDate: e.DueDate, RefundTreatment: e.RefundTreatment, Reverses: e.Reverses, ExpectedVersion: e.ExpectedVersion, IdempotencyKey: e.IdempotencyKey}
 	_, err := cmd.amount()
-	return err == nil && e.ID != uuid.Nil && e.ActorID != uuid.Nil && receiptVersion.MatchString(e.Basis) && e.Net >= 0 && jsonSafeInteger(e.Net) &&
+	return err == nil && cashplan.ValidOccurrence(e.OccurredOn, e.Kind == "receipt", e.CreatedAt) && e.ID != uuid.Nil && e.ActorID != uuid.Nil && receiptVersion.MatchString(e.Basis) && e.Net >= 0 && jsonSafeInteger(e.Net) &&
 		e.CommandHash == receiptDigest(e.TenantID, e.ReconciliationID, e.ActorID, cmd, e.Basis, e.Net)
 }
 

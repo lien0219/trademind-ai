@@ -13,6 +13,16 @@ const opsMenu = [{
 }];
 
 describe('permission filtered menus', () => {
+  it('requires original cash permissions and keeps tenant zero and limited purchases out', () => {
+    const path = '/finance/cash-flow';
+    const role = 'r_0123456789abcdef01234567';
+    const grants = ['settlement.view', 'settlement.receivable_view'];
+    expect(canAccessPath(path, role, grants, false, 1)).toBe(true);
+    expect(canAccessPath(path, role, grants, false, 0)).toBe(false);
+    expect(canAccessPath(path, role, ['procurement.view', 'procurement.payable_view'], false, 1)).toBe(false);
+    for (const grant of grants) expect(canAccessPath(path, role, [grant], false, 1)).toBe(false);
+  });
+
   it('keeps receivable access separate from settlement imports, payables and tenant zero', () => {
     const path = '/finance/receivables';
     const role = 'r_0123456789abcdef01234567';

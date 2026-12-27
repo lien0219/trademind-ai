@@ -7,8 +7,7 @@ import { usePermission } from '@/hooks/usePermission';
 import { readRegionalPreferences, tr } from '@/i18n';
 import { queryProductOperationDashboard } from '@/services/dashboard';
 import { getReceivables } from '@/services/receivables';
-import { comparePlans, formatCash } from '@/utils/cashPlan';
-import { currencyMinorExponent } from '@/services/profitability';
+import { amount, range, readCash } from '@/services/cashFlowReport';
 import { getPayableRegister } from '@/services/payables';
 import { listPurchaseOrders } from '@/services/procurement';
 import { formatDateTime } from '@/utils/formatTime';
@@ -19,6 +18,7 @@ import { dashboardTasks, financeTasks, groupTasks, payableTasks, priorityLabels,
 import { readSummary, reportPeriod } from './reportSummary';
 import { useDashboardRead } from './useDashboardRead';
 
+const readAlerts = () => readCash({ ...range('today'), view: 'summary' });
 const readReceivables = async () => {
   const report = await getReceivables({ mode: 'summary' });
   return { report, tasks: receivableTasks(report) };
@@ -64,12 +64,21 @@ export default function OperationsQueue() {
     { ...receipts, data: receipts.data?.tasks, label: tr('应收台账加载失败') },
     { ...finance, label: tr('经营利润加载失败') },
   ];
-  const loading = sources.some((source) => source.loading);
+  const cash = useDashboardRead(readAlerts, user?.tenantId !== 0 && (canReadReceipts || (role === 'admin' && can(PERMISSIONS.PROCUREMENT_VIEW) && can(PERMISSIONS.PAYABLE_VIEW))));
+  const loading = cash.loading || sources.some((source) => source.loading);
   const failed = sources.filter((source) => source.failed);
   const tasks = sources.flatMap((source) => source.data ?? []);
-  const plan = canCompare && payables.data && receipts.data
-    ? comparePlans(receipts.data.report, payables.data.report, currencyMinorExponent) : undefined;
-  const gaps = plan?.filter((item) => item.nextSeven.difference < 0n) ?? [];
+  const alerts = cash.data?.currencies.flatMap((s) => {
+    const links = [];
+    const missing = (s.incoming?.missing ?? 0) + (s.outgoing?.missing ?? 0);
+    const url = `/finance/cash-flow?currency=${s.currency}&tab=details`;
+    if (s.incoming && s.incoming.aging[6] !== '0') links.push(<Link key={`late:${url}`} to={`${url}&direction=in&view=long`}>{tr('逾期超过 90 天')} · {amount(s.incoming.aging[6], s.currency)}</Link>);
+    if (s.outgoing && s.outgoing.seven !== '0') links.push(<Link key={`due:${url}`} to={`${url}&direction=out&view=due7`}>{tr('采购付款')} · {tr('今日及未来 7 天')} · {amount(s.outgoing.seven, s.currency)}</Link>);
+    if (missing) links.push(<Link key={url} to={`${url}&view=missing`}>{tr('缺少实际发生日')} · {s.currency} · {missing}</Link>);
+    if (canCompare && s.seven.net?.startsWith('-')) links.push(<span key={`7:${url}`}>{tr('已确认收支缺口（今日及未来 7 天）')} · <Link to="/finance/receivables?view=forecast">{amount(s.seven.net.slice(1), s.currency)}</Link></span>);
+    if (canCompare && s.thirty.net?.startsWith('-')) links.push(<Link key={`30:${url}`} to={`${url}&view=due30`}>{tr('今日及未来 30 天')} · {amount(s.thirty.net.slice(1), s.currency)}</Link>);
+    return links;
+  }) ?? [];
   const groups = groupTasks(tasks, showEmpty);
   return <section className="tm-operations-queue">
     <div className="tm-report-heading">
@@ -77,6 +86,7 @@ export default function OperationsQueue() {
         <Checkbox checked={showEmpty} onChange={(event) => setShowEmpty(event.target.checked)}>{tr('显示零项')}</Checkbox>
         <Button icon={<ReloadOutlined />} loading={loading} onClick={() => {
           setAsOf(Date.now());
+          cash.retry();
           for (const source of sources) source.retry();
         }}>{tr('刷新')}</Button>
       </Space>
@@ -85,18 +95,12 @@ export default function OperationsQueue() {
         <Typography.Text type="secondary">{formatDateTime(asOf)}</Typography.Text>
       </Space>
     </div>
-    {canCompare && !loading && !receipts.failed && !payables.failed && !plan && <ErrorAlert title={tr('资金预测不可用，请核对权限和查询范围。')} />}
-    {!!gaps.length && <Card size="small" title={tr('已确认收支缺口（今日及未来 7 天）')}>
-      <Space wrap size="large">{gaps.map((item) => (
-        <Link key={item.currency} to="/finance/receivables?view=forecast">
-          {formatCash(-item.nextSeven.difference, item.currency, item.scale)}
-        </Link>
-      ))}</Space>
-    </Card>}
+    {cash.failed && <ErrorAlert title={tr('收支查询失败')} actionHint={<Button onClick={cash.retry}>{tr('重试')}</Button>} />}
+    {!!alerts.length && <Card size="small" title={tr('资金预测')}><Space wrap size="large">{alerts}</Space></Card>}
     {failed.map(({ label, retry }) => <ErrorAlert key={label} title={label}
       actionHint={<Button onClick={retry}>{tr('重试')}</Button>} />)}
     {loading && <Skeleton active paragraph={{ rows: 2 }} />}
-    {!groups.length && !gaps.length && (!canCompare || !!plan) && !loading && !failed.length && <Empty description={tr('当前未列出待办事项')} />}
+    {!groups.length && !alerts.length && !cash.failed && !loading && !failed.length && <Empty description={tr('当前未列出待办事项')} />}
     {!!groups.length && <div className="tm-queue-groups">
       {groups.map(({ priority, entries }) => (
         <Card size="small" key={priority} title={priorityLabels[priority]()}>

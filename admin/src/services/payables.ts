@@ -8,12 +8,12 @@ export type PayableCommand = {
   currency: string;
   amountMinor: string;
   reference: string;
-  dueDate?: string;
+  occurredOn?: string; dueDate?: string;
   reverses?: string;
   expectedVersion: string;
   idempotencyKey: string;
 };
-export type PayableEntry = Pick<PayableCommand, 'kind' | 'currency' | 'amountMinor' | 'reference' | 'dueDate' | 'reverses'> & {
+export type PayableEntry = Pick<PayableCommand, 'kind' | 'currency' | 'amountMinor' | 'reference' | 'dueDate' | 'occurredOn' | 'reverses'> & {
   id: string;
   sequence: number;
   purchaseOrderId: string;

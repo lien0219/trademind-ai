@@ -24,6 +24,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/aitask"
 	"github.com/trademind-ai/trademind/backend/internal/modules/alerting"
 	"github.com/trademind-ai/trademind/backend/internal/modules/auth"
+	"github.com/trademind-ai/trademind/backend/internal/modules/cashflow"
 	"github.com/trademind-ai/trademind/backend/internal/modules/collect"
 	"github.com/trademind-ai/trademind/backend/internal/modules/collectbrowserprofile"
 	"github.com/trademind-ai/trademind/backend/internal/modules/collectrule"
@@ -813,6 +814,7 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 	productcheck.Register(authed, readinessH)
 	order.Register(authed, orderH)
 	profitability.Register(authed, profitabilityH)
+	cashflow.Register(authed, &cashflow.Handler{Svc: &cashflow.Service{DB: dep.DB, Receipts: settlement.ReceiptFacts, Payments: procurement.PaymentFacts}, Audit: opLogSvc})
 	settlement.Register(authed, settlementH)
 	warehousefee.Register(authed, warehouseFeeH)
 	advertisingfee.Register(authed, advertisingFeeH)
