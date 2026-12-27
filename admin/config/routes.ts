@@ -673,6 +673,12 @@ export default [
         component: './Tenant/PersonalPreferences',
       },
       {
+        path: '/tenant/mcp',
+        name: 'MCP 服务',
+        icon: 'ApiOutlined',
+        component: './Tenant/MCP',
+      },
+      {
         path: '/tenant/members',
         name: '企业成员与邀请',
         icon: 'TeamOutlined',

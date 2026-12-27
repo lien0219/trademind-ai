@@ -24,6 +24,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventorysync"
 	"github.com/trademind-ai/trademind/backend/internal/modules/logistics"
+	"github.com/trademind-ai/trademind/backend/internal/modules/mcp"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationtask"
 	"github.com/trademind-ai/trademind/backend/internal/modules/order"
@@ -263,6 +264,7 @@ func AutoMigrate(db *gorm.DB) error {
 		&admin.UserStorePermission{},
 		&settings.Setting{},
 		&operationlog.OperationLog{},
+		&mcp.Policy{}, &mcp.Client{}, &mcp.Review{}, &mcp.Event{},
 		&files.FileRecord{},
 		&imagetask.ImageTask{},
 		&imagetask.ImageTaskItem{},

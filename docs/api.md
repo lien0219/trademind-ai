@@ -1,5 +1,26 @@
 # API 契约
 
+## MCP
+
+管理接口使用 Admin Bearer、正租户上下文和原有响应结构；路径前缀 `/api/v1/tenant/mcp`。详见 [工具清单与授权](mcp.md)。
+
+| 方法 | 相对路径 | 约束 |
+| --- | --- | --- |
+| GET | 根路径 | `policy, tools, clients, reviews, events, canManage, canCreate, endpoint, oauth`；管理者可查企业客户端和事件，其余仅本人，待确认仅本人。 |
+| PUT | `/policy` | 企业管理员及 `settings.manage`，`{enabled, tools, rpm, version, dailyLimit, concurrency, heavyLimit, batchLimit, retentionDays, aiBudget, aiReserve}`；版本冲突 409，关闭或移除工具会撤销受影响的授权。 |
+| POST | `/clients` | 非只读成员，`{name, tools, days, redirect?, note?, rpm?, dailyLimit?}`；工具必须是已开放且拥有权限的子集。`{client, token}` 中个人令牌只返回一次；OAuth 返回空 token。 |
+| POST | `/clients/:id/revoke` | 本人或同企业管理员；返回 `{revoked:true}`。 |
+| POST | `/reviews/:id/decide` | 本人，严格 `{decision:"approve"或"reject",policyVersion?}`（AI 任务批准时必传预览返回的策略版本），不接收替换参数；返回 `reviewId, tool, status, resultId`，重复决定 409。 |
+| POST | `/clients/:id/manage` | `{action:pause/resume/rotate/edit,revision,grant?}`；编辑时提供完整授权，OAuth 回调不可变；轮换或编辑独立授权仅一次返回新令牌。 |
+| GET | `/stats` | 按租户及本人范围统计当日完成次数、延迟、近七日趋势、错误和调用分布；企业管理员另见预留总额。 |
+| GET | `/events` | `page,pageSize` 上限 100，按 `clientId,action,status,kind,start,end,traceId,reviewId` 过滤，日期 UTC 包含结束日。 |
+| GET | `/reviews/:id/preview` | 本人待确认业务预览；不返回平台配置，不提交审批。 |
+| POST | `/reviews/:id/reconcile` | 仅核对本人任务并记录状态，不再次派发。 |
+| GET | `/diagnostics` | 可选本人 `clientId`，在进程内握手和列出有效工具，不验证外部链路。 |
+| POST | `/consent` | 仅配置 OAuth 时注册。本人确认 `{client_id, redirect_uri, resource, state, code_challenge}`，返回一次性跳转 `location`。 |
+
+`POST /api/mcp` 是独立的 MCP JSON-RPC 入口，不套 Admin envelope，不接受 Admin JWT；无状态，GET 返回 405。授权无效 401、来源不允许 403、超限 429。发现与交换接口采用 OAuth 原生响应而非业务 envelope。
+
 ## 用户与权限
 
 完整权限矩阵、资源范围和迁移边界见 [RBAC 设计](RBAC_PERMISSION_DESIGN.md)，验证状态和人工步骤见 [权限检查](SECURITY_PERMISSION_CHECKLIST.md)。以下路径均以 `/api/v1` 为前缀。

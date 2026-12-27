@@ -96,6 +96,149 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/tenant/mcp",
+      "auth": true,
+      "responseData": "McpOverview",
+      "tenantScope": "authenticated_tenant_context"
+    },
+    {
+      "method": "PUT",
+      "path": "/api/v1/tenant/mcp/policy",
+      "auth": true,
+      "responseData": "McpPolicy",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": [
+        "enabled",
+        "tools",
+        "rpm",
+        "version",
+        "concurrency",
+        "dailyLimit",
+        "batchLimit",
+        "heavyLimit",
+        "aiReserve",
+        "aiBudget",
+        "retentionDays"
+      ],
+      "requiredPermission": "settings.manage",
+      "tenantAdmin": true
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/clients",
+      "auth": true,
+      "responseData": "McpGrant",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": [
+        "name",
+        "days",
+        "tools",
+        "redirect",
+        "note",
+        "rpm",
+        "dailyLimit"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/clients/:id/revoke",
+      "auth": true,
+      "responseData": "McpRevocation",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/reviews/:id/decide",
+      "auth": true,
+      "responseData": "McpDecision",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": [
+        "decision",
+        "policyVersion"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/consent",
+      "auth": true,
+      "responseData": "McpConsent",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": [
+        "client_id",
+        "redirect_uri",
+        "state",
+        "code_challenge",
+        "resource"
+      ]
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/clients/:id/manage",
+      "auth": true,
+      "responseData": "McpGrant",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": [
+        "action",
+        "revision",
+        "grant"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tenant/mcp/events",
+      "auth": true,
+      "responseData": "McpEvents",
+      "tenantScope": "authenticated_tenant_context",
+      "query": [
+        "clientId",
+        "reviewId",
+        "traceId",
+        "action",
+        "kind",
+        "status",
+        "start",
+        "end",
+        "page",
+        "pageSize"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tenant/mcp/stats",
+      "auth": true,
+      "responseData": "McpStats",
+      "tenantScope": "authenticated_tenant_context",
+      "query": []
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tenant/mcp/diagnostics",
+      "auth": true,
+      "responseData": "McpDiagnostics",
+      "tenantScope": "authenticated_tenant_context",
+      "query": [
+        "clientId"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/tenant/mcp/reviews/:id/preview",
+      "auth": true,
+      "responseData": "McpPreview",
+      "tenantScope": "authenticated_tenant_context",
+      "query": []
+    },
+    {
+      "method": "POST",
+      "path": "/api/v1/tenant/mcp/reviews/:id/reconcile",
+      "auth": true,
+      "responseData": "McpDecision",
+      "tenantScope": "authenticated_tenant_context",
+      "requestBody": []
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/tenant/members",
       "auth": true,
       "responseData": "TenantMemberList",

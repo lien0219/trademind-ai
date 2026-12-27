@@ -10,14 +10,16 @@ import (
 
 // Config holds environment-driven settings for the API server.
 type Config struct {
-	AppEnv         string
-	AppName        string
-	AppVersion     string
-	HTTPAddr       string
-	AdminPublicURL string
-	APIPublicURL   string
-	LogLevel       string
-	MasterKey      string
+	AppEnv               string
+	AppName              string
+	AppVersion           string
+	HTTPAddr             string
+	MCPAllowTaskDispatch bool
+	MCPEmergencyStop     bool
+	AdminPublicURL       string
+	APIPublicURL         string
+	LogLevel             string
+	MasterKey            string
 
 	// Feature gates (production must disable dangerous flags).
 	EnableSwagger        bool
@@ -199,6 +201,8 @@ func Load() (*Config, error) {
 		AppName:              firstNonEmpty(os.Getenv("APP_NAME"), "TradeMind"),
 		AppVersion:           strings.TrimSpace(os.Getenv("APP_VERSION")),
 		HTTPAddr:             resolveHTTPAddr(),
+		MCPEmergencyStop:     envBool(os.Getenv("MCP_EMERGENCY_STOP"), false),
+		MCPAllowTaskDispatch: envBool(os.Getenv("MCP_ALLOW_TASK_DISPATCH"), false),
 		AdminPublicURL:       strings.TrimSpace(os.Getenv("ADMIN_PUBLIC_URL")),
 		APIPublicURL:         strings.TrimSpace(os.Getenv("API_PUBLIC_URL")),
 		LogLevel:             firstNonEmpty(os.Getenv("LOG_LEVEL"), defaultLogLevel(appEnv)),

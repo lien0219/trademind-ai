@@ -273,3 +273,9 @@ Use the [manual acceptance checklist](PRODUCTION_MANUAL_ACCEPTANCE_CHECKLIST.md)
 The full-stack development Compose explicitly passes the P10 L0 variables listed in [`env.md`](env.md). It rejects non-L0 and all real Provider/network/credential/read, mutation, Worker, and automatic-retry flags. It is only suitable for repository-side/manual fixture checks and must not be treated as the independent pre-production environment.
 
 `bash deploy/scripts/backup-preproduction.sh` writes a PostgreSQL custom-format dump, a SHA-256 sidecar and metadata. Copy the three files together for recovery. `bash deploy/scripts/restore-preproduction.sh <verified.dump>` verifies the selected dump and restores it into an explicitly named new pre-production database. For application rollback, set all three `P10_PREVIOUS_*_IMAGE` references and confirm database compatibility with `P10_ROLLBACK_MIGRATION_COMPATIBLE=true`. `bash deploy/scripts/rollback-preproduction.sh --dry-run` validates the references. `bash deploy/scripts/rollback-preproduction.sh` starts the previous application images and retains the database and data volumes.
+
+## MCP（可选）
+
+无需新容器或端口，使用现有 backend 和 PostgreSQL。升级先按原有流程备份、执行迁移；Admin 代理需转发 `/api/mcp` 和 [OAuth 发现路径](mcp.md)。启用 OAuth 时设置 `ADMIN_PUBLIC_URL`、`API_PUBLIC_URL` 为外部 HTTPS origin，并保持反代的 Authorization 与 MCP 协议头。`docker-compose.full.yml` 默认 `MCP_ALLOW_TASK_DISPATCH=false`，不要为接入 MCP 改动平台网络、凭据或 Worker 开关。停用时先关闭租户服务、核对已提交任务，再回滚应用版本；不要删除数据卷或 MCP 审计表。
+
+升级 MCP 1.1 前备份数据库，按既有启动迁移机制为四张 MCP 表增加策略额度、刷新摘要、审批预留、事件追踪与索引；先迁移后切换。紧急情况下在全部副本启用 `MCP_EMERGENCY_STOP=true` 并重启后端。不要回滚到不识别暂停/预算的旧二进制继续提供 MCP；回滚前应先关闭企业 MCP，并在代理阻断 MCP 与授权入口。

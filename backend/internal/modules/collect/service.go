@@ -649,6 +649,12 @@ func requestIDFromGin(c *gin.Context) string {
 
 // CreateTaskAsync validates input, persists a pending task, enqueues, returns immediately.
 func (s *Service) CreateTaskAsync(c *gin.Context, body CreateTaskBody, adminID *uuid.UUID) (TaskDTO, error) {
+	return s.CreateTaskWithID(c, body, adminID, uuid.Nil)
+}
+
+// CreateTaskWithID permits an internal, durable approval to preassign its task
+// ID for reconciliation. Public HTTP payloads never supply this identifier.
+func (s *Service) CreateTaskWithID(c *gin.Context, body CreateTaskBody, adminID *uuid.UUID, taskID uuid.UUID) (TaskDTO, error) {
 	var zero TaskDTO
 	if s == nil || s.DB == nil {
 		return zero, fmt.Errorf("collect: no db")
@@ -751,6 +757,7 @@ func (s *Service) CreateTaskAsync(c *gin.Context, body CreateTaskBody, adminID *
 		CreatedBy:      adminID,
 		RequestOptions: reqOpts,
 	}
+	task.ID = taskID
 	if err := s.DB.WithContext(c.Request.Context()).Create(task).Error; err != nil {
 		return zero, err
 	}

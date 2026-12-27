@@ -121,6 +121,10 @@ TradeMind 是面向跨境卖家、品牌团队与开发者的开源 AI 运营平
 | Deploy | pnpm workspace + Docker Compose |
 | Extension Points | AI / Storage / Image / Platform / Collector Providers |
 
+## TradeMind MCP
+
+在「企业工作台 → MCP 服务」按客户端授权商品、订单、库存、补货和经营查询。草稿及任务请求由本人在后台确认；服务和额外任务入口默认关闭。支持 `/api/mcp` Streamable HTTP；仅支持 stdio 的本地客户端可在 `backend` 目录构建 `go build ./cmd/mcp-stdio`。详见 [MCP 接入与权限](docs/mcp.md)。
+
 ## 快速开始
 
 ### 本地开发

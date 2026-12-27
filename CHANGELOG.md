@@ -4,6 +4,12 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+### TradeMind MCP
+
+- Added versioned tool results and exact money metadata, tenant quotas, approval previews and task reconciliation, OAuth refresh rotation, client templates, operational analytics and emergency stop. See `docs/mcp.md` before upgrading.
+
+- Added an opt-in tenant MCP server, local stdio bridge, scoped client grants, PKCE consent, invocation history, read-only operations workflows and human-reviewed drafts and task requests. No automatic publication, inventory mutation or payments.
+
 ### Admin navigation and controls
 
 - Grouped settings by task while keeping configuration status one click away. Existing URLs, search results and access restrictions are preserved.

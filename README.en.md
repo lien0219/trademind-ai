@@ -121,6 +121,10 @@ The screenshots below show TradeMind's core workflow: **collection → draft →
 | Deploy | pnpm workspace + Docker Compose |
 | Extension Points | AI / Storage / Image / Platform / Collector Providers |
 
+## TradeMind MCP
+
+Use the enterprise workspace to grant scoped access to products, orders, inventory, procurement and financial summaries. Drafts and tasks require human confirmation. The service and task integrations are off by default. Use Streamable HTTP at `/api/mcp`, or build the local stdio bridge with `go build ./cmd/mcp-stdio` from `backend`. See [MCP setup and permissions](docs/mcp.md).
+
 ## Quick Start
 
 ### Local Development

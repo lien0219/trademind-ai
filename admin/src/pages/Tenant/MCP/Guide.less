@@ -1,0 +1,204 @@
+.tm-mcp-guide {
+  container: mcp-guide / inline-size;
+  --guide-gap: var(--ant-margin-lg);
+
+  h3 {
+    display: flex;
+    align-items: center;
+    gap: var(--ant-margin-xs);
+    margin: 0;
+    color: var(--ant-color-text-heading);
+    font-size: var(--ant-font-size-lg);
+    font-weight: 600;
+
+    .anticon {
+      color: var(--ant-color-primary);
+    }
+  }
+
+  &__layout {
+    display: grid;
+    grid-template-columns: clamp(268px, 30%, 420px) minmax(0, 1fr);
+    align-items: start;
+    gap: var(--guide-gap);
+    padding-block: var(--ant-padding-xs);
+  }
+
+  &__settings,
+  &__output,
+  &__controls,
+  &__oauth,
+  &__field,
+  &__notes > section {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    align-content: start;
+    gap: var(--ant-margin);
+    min-width: 0;
+  }
+
+  &__settings {
+    padding-inline-end: var(--ant-padding-lg);
+    border-inline-end: 1px solid var(--ant-color-border-secondary);
+  }
+
+  &__field {
+    gap: var(--ant-margin-xs);
+    color: var(--ant-color-text);
+
+    .ant-select {
+      width: 100%;
+    }
+    .ant-radio-group {
+      display: flex;
+    }
+    .ant-radio-button-wrapper {
+      flex: 1;
+      text-align: center;
+    }
+  }
+
+  &__actions,
+  &__toolbar {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: var(--ant-margin-xs);
+    min-width: 0;
+  }
+
+  &__grant {
+    color: var(--ant-color-text-secondary);
+    overflow-wrap: anywhere;
+    max-height: 8em;
+    overflow-y: auto;
+    line-height: 1.9;
+  }
+
+  &__output {
+    gap: var(--guide-gap);
+    container: mcp-output / inline-size;
+  }
+
+  &__editor,
+  &__oauth {
+    min-width: 0;
+    border: 1px solid var(--ant-color-border-secondary);
+    border-radius: var(--ant-border-radius-lg);
+  }
+
+  &__oauth {
+    padding: var(--ant-padding);
+  }
+
+  &__toolbar {
+    justify-content: space-between;
+    padding: var(--ant-padding-sm) var(--ant-padding);
+    border-bottom: 1px solid var(--ant-color-border-secondary);
+
+    h3 {
+      font-size: var(--ant-font-size);
+    }
+  }
+
+  &__code,
+  &__variable {
+    font-family: var(--ant-font-family-code, ui-monospace, Consolas, monospace);
+  }
+
+  &__code {
+    margin: 0;
+    padding: var(--ant-padding) var(--ant-padding) var(--ant-padding) 0;
+    border-radius: 0 0 var(--ant-border-radius-lg) var(--ant-border-radius-lg);
+    background: var(--ant-color-fill-quaternary);
+    color: var(--ant-color-text);
+    font-size: var(--ant-font-size);
+    line-height: 1.9;
+    white-space: pre-wrap;
+    overflow-wrap: anywhere;
+    counter-reset: mcp-line;
+    code {
+      font: inherit;
+    }
+  }
+
+  &__line {
+    display: block;
+    position: relative;
+    padding-inline-start: 3.5em;
+    counter-increment: mcp-line;
+    &::before {
+      content: counter(mcp-line);
+      position: absolute;
+      inset-inline-start: 0;
+      width: 2.25em;
+      color: var(--ant-color-text-tertiary);
+      text-align: end;
+      user-select: none;
+    }
+  }
+
+  &__notes {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(min(100%, 312px), 1fr));
+    gap: var(--guide-gap);
+
+    > section {
+      gap: var(--ant-margin-xs);
+    }
+    .ant-typography-secondary {
+      line-height: 1.65;
+    }
+  }
+
+  &__errors {
+    display: grid;
+    gap: var(--ant-margin-xs);
+  }
+}
+
+@container mcp-guide (max-width: 800px) {
+  .tm-mcp-guide {
+    &__layout {
+      grid-template-columns: minmax(0, 1fr);
+    }
+    &__settings {
+      padding-inline-end: 0;
+      border: 0;
+    }
+    &__controls {
+      grid-template-columns: repeat(2, minmax(0, 1fr));
+      align-items: end;
+    }
+  }
+}
+
+@container mcp-guide (max-width: 510px) {
+  .tm-mcp-guide__controls {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+
+@container mcp-output (max-width: 460px) {
+  .tm-mcp-guide {
+    &__toolbar {
+      padding: var(--ant-padding-sm);
+    }
+    &__toolbar &__actions {
+      width: 100%;
+    }
+    &__toolbar .ant-btn {
+      flex: 1;
+    }
+    &__code {
+      font-size: 13px;
+      padding-inline: var(--ant-padding-sm);
+    }
+    &__line {
+      padding-inline-start: 0;
+    }
+    &__line::before {
+      content: none;
+    }
+  }
+}
