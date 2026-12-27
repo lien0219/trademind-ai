@@ -33,6 +33,7 @@
 - [ ] 未删除工作流依赖的测试、fixture、Mock 或配置
 - [ ] 没有用 skip、弱化断言或扩大 baseline 掩盖失败
 - [ ] Docker 变更已记录 AMD64/ARM64 构建、revision/digest、Trivy 漏洞/secret、SBOM/provenance 和发布门禁结果；未附原始扫描 JSON
+- [ ] 镜像发布变更已检查：已发布版本与门禁失败不写 GHCR，三个正式版本先于 SHA/main 别名，同提交补发不覆盖已有摘要
 
 ## 人工验收
 

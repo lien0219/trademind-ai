@@ -123,7 +123,7 @@ TradeMind 是面向跨境卖家、品牌团队与开发者的开源 AI 运营平
 
 ## TradeMind MCP
 
-在「企业工作台 → MCP 服务」按客户端授权商品、订单、库存、补货和经营查询。草稿及任务请求由本人在后台确认；服务和额外任务入口默认关闭。支持 `/api/mcp` Streamable HTTP；仅支持 stdio 的本地客户端可在 `backend` 目录构建 `go build ./cmd/mcp-stdio`。详见 [MCP 接入与权限](docs/mcp.md)。
+在「企业工作台 → MCP 服务」按客户端授权商品、订单、库存、补货和经营查询。草稿及任务请求由本人在后台确认；服务和额外任务入口默认关闭。支持 `/api/mcp` Streamable HTTP；仅支持 stdio 的本地客户端可在 `backend` 目录构建 `go build -o mcp-stdio ./cmd/mcpstdio`。详见 [MCP 接入与权限](docs/mcp.md)。
 
 ## 快速开始
 
@@ -178,7 +178,7 @@ docker compose -f docker-compose.full.yml pull backend admin collector
 docker compose -f docker-compose.full.yml up -d --no-build
 ```
 
-只有 `main` 分支会发布候选镜像；dev、PR 和其他分支不会写入 GHCR。候选镜像使用 `<service>-sha-<full-commit>`，三镜像都通过平台、OCI revision 和 Trivy 门禁后才会移动 `<service>-main`。当 `deploy/IMAGE_VERSION` 变更或手动选择正式发布时，工作流把同一提交的三个 digest 晋级为不可变的 `<service>-main-v<version>`，创建匹配的 `v<version>` Tag 与 GitHub Release。正式部署应使用 Release 清单中的 `image@sha256:<manifest-digest>` 不可变引用。完整发布步骤与迁移说明见 [Docker 部署](docs/docker-deployment.md)。
+只有 `main` 上尚未发布的 `deploy/IMAGE_VERSION` 才会触发镜像发布。三个服务的临时 OCI 镜像全部通过质量、双架构、来源和安全检查后，才写入不可变的 `<service>-main-v<version>`。`<service>-sha-<full-commit>` 和 `<service>-main` 是正式镜像的别名，普通提交不再移动 `main` 标签。正式部署使用 Release 清单中的 `image@sha256:<manifest-digest>`。详见 [Docker 部署](docs/docker-deployment.md#正式发布)。
 
 生产环境使用只拉取预构建镜像的 Compose：
 

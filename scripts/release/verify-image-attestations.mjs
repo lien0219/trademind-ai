@@ -97,17 +97,8 @@ async function requestRegistryToken(repository, username, password, fetchImpl) {
   return token;
 }
 
-/** Fetch bounded GHCR in-toto layers and verify their descriptor size and digest before parsing. */
-export async function fetchVerifiedStatementBlobs(
-  imageReference,
-  descriptors,
-  username,
-  password,
-  fetchImpl = globalThis.fetch,
-) {
-  validateCredentials(username, password);
-  assert(typeof fetchImpl === 'function', 'a fetch implementation is required');
-  const repository = parseImageRepository(imageReference);
+/** Apply the same per-statement and total limits to local and registry data. */
+export function validateStatementDescriptors(descriptors) {
   assert(Array.isArray(descriptors) && descriptors.length > 0 && descriptors.length <= 4, 'attestation statement descriptors are invalid');
 
   const uniqueDescriptors = new Map();
@@ -128,6 +119,21 @@ export async function fetchVerifiedStatementBlobs(
     uniqueDescriptors.set(descriptor.digest, descriptor);
   }
 
+  return uniqueDescriptors;
+}
+
+/** Fetch bounded GHCR in-toto layers and verify their descriptor size and digest before parsing. */
+export async function fetchVerifiedStatementBlobs(
+  imageReference,
+  descriptors,
+  username,
+  password,
+  fetchImpl = globalThis.fetch,
+) {
+  validateCredentials(username, password);
+  assert(typeof fetchImpl === 'function', 'a fetch implementation is required');
+  const repository = parseImageRepository(imageReference);
+  const uniqueDescriptors = validateStatementDescriptors(descriptors);
   const bearerToken = await requestRegistryToken(repository, username, password, fetchImpl);
   const statements = Object.create(null);
 

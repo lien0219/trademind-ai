@@ -123,7 +123,7 @@ The screenshots below show TradeMind's core workflow: **collection → draft →
 
 ## TradeMind MCP
 
-Use the enterprise workspace to grant scoped access to products, orders, inventory, procurement and financial summaries. Drafts and tasks require human confirmation. The service and task integrations are off by default. Use Streamable HTTP at `/api/mcp`, or build the local stdio bridge with `go build ./cmd/mcp-stdio` from `backend`. See [MCP setup and permissions](docs/mcp.md).
+Use the enterprise workspace to grant scoped access to products, orders, inventory, procurement and financial summaries. Drafts and tasks require human confirmation. The service and task integrations are off by default. Use Streamable HTTP at `/api/mcp`, or build the local stdio bridge with `go build -o mcp-stdio ./cmd/mcpstdio` from `backend`. See [MCP setup and permissions](docs/mcp.md).
 
 ## Quick Start
 
@@ -178,7 +178,7 @@ docker compose -f docker-compose.full.yml pull backend admin collector
 docker compose -f docker-compose.full.yml up -d --no-build
 ```
 
-Only `main` publishes candidate images; dev, pull requests, and other branches do not write to GHCR. Candidates use `<service>-sha-<full-commit>`, and all three services must pass platform, OCI revision, and Trivy gates before `<service>-main` moves. When `deploy/IMAGE_VERSION` changes or a maintainer explicitly selects a formal release, the workflow promotes the three digests from that commit to the immutable `<service>-main-v<version>` tags, then creates the matching `v<version>` tag and GitHub Release. Use the Release manifest's immutable `image@sha256:<manifest-digest>` references for production. See [Docker deployment](docs/docker-deployment.md) for the release procedure and migration notes.
+Only an unpublished `deploy/IMAGE_VERSION` on `main` can publish images. All three local OCI layouts must pass quality, platform, provenance, and security checks before the workflow writes immutable `<service>-main-v<version>` tags to GHCR. `<service>-sha-<full-commit>` and `<service>-main` are aliases of released images. Ordinary commits no longer move the `main` tags. Use the Release manifest's `image@sha256:<manifest-digest>` references for production. See [Docker deployment](docs/docker-deployment.md#正式发布).
 
 Production uses a pull-only Compose file:
 

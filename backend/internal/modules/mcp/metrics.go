@@ -83,14 +83,14 @@ func (s *Server) events(c *gin.Context) {
 }
 
 type callStats struct {
-	Calls   int64    `json:"calls"`
-	Success int64    `json:"success"`
-	Failed  int64    `json:"failed"`
-	Active  int64    `json:"active"`
-	Average *float64 `json:"average"`
-	P95     *int64   `json:"p95"`
-	Heavy   int64    `json:"heavy"`
-	Stuck   int64    `json:"stuck"`
+	Calls                int64    `json:"calls"`
+	Success              int64    `json:"success"`
+	Failed               int64    `json:"failed"`
+	Active               int64    `json:"active"`
+	Average              *float64 `json:"average"`
+	DurationPercentile95 *int64   `json:"p95"`
+	Heavy                int64    `json:"heavy"`
+	Stuck                int64    `json:"stuck"`
 }
 type bucket struct {
 	Key      string `json:"key"`
@@ -125,7 +125,7 @@ func (s *Server) aggregate(db *gorm.DB, p *adminperm.Principal, now time.Time) (
 			return nil, err
 		}
 		if len(d) > 0 {
-			stats.P95 = &d[0]
+			stats.DurationPercentile95 = &d[0]
 		}
 	}
 	out := object{"today": stats, "asOf": now}

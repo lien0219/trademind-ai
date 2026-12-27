@@ -4,6 +4,12 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+## v0.3.8
+
+### Container publishing
+
+- Publish only verified versions to GHCR. Ordinary commits no longer move `*-main`; SHA aliases are attached only after all three version tags have been verified.
+
 ### TradeMind MCP
 
 - Added versioned tool results and exact money metadata, tenant quotas, approval previews and task reconciliation, OAuth refresh rotation, client templates, operational analytics and emergency stop. See `docs/mcp.md` before upgrading.
@@ -71,6 +77,8 @@ All notable changes to TradeMind are documented here.
 
 - Separate original collection quality from editable draft completeness and platform checks. Filter by missing fields or placeholder variants and keep dashboard source and date filters during drill-down.
 - Review batch check issues and AI text warnings without carrying hidden selections into an apply action. Inspect stock by warehouse, follow SKU movement history, and isolate missing cost evidence without changing financial records.
+
+## Earlier changes through v0.3.7
 
 ### Collector runtime and recovery
 

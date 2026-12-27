@@ -551,8 +551,11 @@ for (const viewport of tenantViewports) {
     await expect(page.getByText('E2E MCP', { exact: true })).toBeVisible();
     await expectNoRootOverflow(page);
     await page.getByRole('button', { name: '新增授权' }).click();
-    await expect(page.getByRole('dialog')).toBeVisible();
+    const dialog = page.getByRole('dialog', { name: '新增授权' });
+    await expect(dialog).toBeVisible();
     await expectNoRootOverflow(page);
+    // The opening animation starts before keyboard focus moves off the trigger.
+    await expect(dialog.and(page.locator(':focus-within'))).toBeVisible();
     await page.keyboard.press('Escape');
     await expect(page.getByRole('dialog')).toHaveCount(0);
     expect(admin.writeGuard.allCalls()).toHaveLength(0);
@@ -646,6 +649,8 @@ test('@smoke MCP connection guide switches templates without changing grants', a
   await settings.getByRole('combobox', { name: 'AI 工具' }).press('ArrowDown');
   await page.locator('.ant-select-item-option').filter({ hasText: 'Cursor' }).click();
   await expect(template.getByText('.cursor/mcp.json')).toBeVisible();
+  // The portaled popup retains its desktop coordinates during its exit animation.
+  await expect(page.locator('.ant-select-dropdown:visible')).toHaveCount(0);
   await page.setViewportSize({ width: 375, height: 812 });
   await expectNoRootOverflow(page);
   await settings.getByRole('combobox', { name: '客户端授权' }).press('ArrowDown');

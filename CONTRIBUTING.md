@@ -36,9 +36,9 @@ git switch -c feat/your-feature-name
 - 不提交 `.env`、密钥、Token、Cookie、真实平台凭据或生产数据。
 - 不新增一次性阶段 gate、长期运行证据或自动扩大的 baseline。
 
-日常开发先通过 PR 集成到 `dev`，再通过 PR 合并到 `main`。`main` 的提交命中 `Container Images` 工作流路径规则时，GitHub Actions 会分别构建 backend、admin、collector 候选镜像并发布到统一的 `trademind` GHCR Package；未命中路径规则的提交不会自动构建镜像，开发分支、PR 和非 `main` 手动运行不会写入 GHCR。三个候选都通过质量、双架构、OCI revision、Trivy、SBOM、Provenance 和 Digest 校验后，才会更新 `<service>-main` 标签。
+日常开发先通过 PR 集成到 `dev`，再通过 PR 合并到 `main`。命中 `Container Images` 路径规则或手动运行时，仅 `main` 的未发布版本构建临时 OCI 镜像。已发布版本保留质量检查，不推送镜像或更新标签。
 
-当前版本首次通过完整镜像发布门禁且尚未正式发布时，将自动生成不可变正式镜像标签、匹配的 Git Tag 与 GitHub Release。即使此前版本构建失败，后续修复成功也会自动补发。已发布版本不会被后续提交覆盖。正式镜像标签为 `<service>-main-v<version>`，Git Tag 为 `v<version>`；自动发布不要求版本文件在本次 push 中发生变化。发布或补发仍会校验已有 Tag 的提交和正式镜像 digest，冲突时阻断，禁止覆盖。当前版本已发布后的普通 `main` 提交仅更新 SHA / main 镜像标签。
+三个服务的质量、双架构、OCI 来源、Trivy、SBOM、Provenance 和 digest 检查全部成功后，工作流创建或复用匹配提交的 `v<version>` Git Tag，先写入三个不可变 `<service>-main-v<version>`，再关联 SHA 和 main 别名并创建 GitHub Release。校验失败不向 GHCR 写入候选；修复后可用未发布的同一版本号重试。正式发布中断时，只允许同提交、相同已发布 digest 补发，见 [发布与恢复](docs/docker-deployment.md#正式发布)。
 
 预生产和正式部署必须使用 Release 清单中的 `image@sha256:<manifest-digest>` 不可变引用。CI 通过或镜像发布不代表生产部署已完成，也不会自动切流、修改数据库或启用真实平台能力；产品和业务流程仍须人工验收。
 

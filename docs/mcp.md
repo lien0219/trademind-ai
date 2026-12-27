@@ -10,7 +10,7 @@
 
 ### 本地 stdio 客户端
 
-在 `backend` 下执行 `go build ./cmd/mcp-stdio`。客户端命令指向生成的 `mcp-stdio`（Windows 为 `mcp-stdio.exe`）绝对路径。由客户端为该子进程注入 `TRADEMIND_MCP_URL`（含 `/api/mcp` 的完整服务地址）和 `TRADEMIND_MCP_TOKEN`（不含 Bearer 前缀）。不要放进项目 `.env`。它逐行代理本服务的无状态 JSON 请求，不支持其他服务器、交互式 OAuth、事件流或自动重试；只接受 HTTPS 或本机回环 HTTP，不跟随重定向。
+在 `backend` 下执行 `go build -o mcp-stdio ./cmd/mcpstdio`（Windows 使用 `go build -o mcp-stdio.exe ./cmd/mcpstdio`）。客户端命令指向生成的 `mcp-stdio`（Windows 为 `mcp-stdio.exe`）绝对路径。由客户端为该子进程注入 `TRADEMIND_MCP_URL`（含 `/api/mcp` 的完整服务地址）和 `TRADEMIND_MCP_TOKEN`（不含 Bearer 前缀）。不要放进项目 `.env`。它逐行代理本服务的无状态 JSON 请求，不支持其他服务器、交互式 OAuth、事件流或自动重试；只接受 HTTPS 或本机回环 HTTP，不跟随重定向。
 
 ### 使用 OAuth 的客户端
 
