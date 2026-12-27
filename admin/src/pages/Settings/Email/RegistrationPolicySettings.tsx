@@ -49,9 +49,11 @@ export default function RegistrationPolicySettings() {
         {mode === 'open' && (
           <Alert type="warning" showIcon message={tr('开放注册需要邮件服务器，用户验证邮箱后才能登录。')} />
         )}
-        <Button type="primary" disabled={loading || mode === saved} loading={saving} onClick={() => void save()}>
-          {tr('保存注册策略')}
-        </Button>
+        <div className="tm-action-space">
+          <Button type="primary" disabled={loading || mode === saved} loading={saving} onClick={() => void save()}>
+            {tr('保存注册策略')}
+          </Button>
+        </div>
       </Space>
     </ProCard>
   );

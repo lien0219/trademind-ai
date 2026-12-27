@@ -264,8 +264,8 @@ function PublishPanel({ meta }: { meta: PlatformProviderMeta }) {
             </div>
           ) : null}
 
-          <div className="tm-system-settings__footer" style={{ marginTop: 8, position: 'static', boxShadow: 'none', padding: '12px 0 0' }}>
-            <Space wrap>
+          <div style={{ marginTop: 16 }}>
+            <Space wrap className="tm-action-space">
               <Button type="primary" htmlType="submit" loading={loading} icon={<SaveOutlined />}>{tr("保存刊登预设")}</Button>
               <Button icon={<ReloadOutlined />} onClick={() => void load()} disabled={loading}>{tr("重新加载")}</Button>
               {docUrl ? (

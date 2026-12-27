@@ -23,7 +23,6 @@ export function CollectQualityFilters({ quality, missingField, onChange }: Props
         allowClear
         aria-label={tr('采集质量')}
         placeholder={tr('采集质量')}
-        style={{ width: 152 }}
         value={quality}
         options={[
           { value: 'partial', label: tr('字段待核对') },
@@ -36,7 +35,6 @@ export function CollectQualityFilters({ quality, missingField, onChange }: Props
         allowClear
         aria-label={tr('缺失字段')}
         placeholder={tr('缺失字段')}
-        style={{ width: 152 }}
         value={missingField}
         options={qualityFields.map((value) => ({ value, label: mapCollectFieldLabel(value) }))}
         onChange={(value) => onChange({ missingField: value, quality: value ? 'partial' : quality })}

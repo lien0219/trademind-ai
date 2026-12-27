@@ -191,7 +191,7 @@ export default function AIImageBatchDetailPage() {
                 }
               />
             ) : null}
-            <Space wrap style={{ marginTop: 12 }}>
+            <Space wrap className="tm-action-space" style={{ marginTop: 12 }}>
               <Button
                 onClick={() => {
                   const back =

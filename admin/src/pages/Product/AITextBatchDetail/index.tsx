@@ -207,7 +207,7 @@ export default function AITextBatchDetailPage() {
               </Descriptions.Item>
               <Descriptions.Item label={tr("创建时间")}>{formatDateTime(detail.createdAt)}</Descriptions.Item>
             </Descriptions>
-            <Space wrap style={{ marginTop: 12 }}>
+            <Space wrap className="tm-action-space" style={{ marginTop: 12 }}>
               <Button
                 onClick={() => {
                   const back =
@@ -278,10 +278,9 @@ export default function AITextBatchDetailPage() {
             />
           )}
 
-          <Space wrap style={{ marginBottom: 12 }}>
+          <Space wrap className="tm-filter-fields" style={{ marginBottom: 12 }}>
             <Select
               aria-label={tr('状态')}
-              style={{ width: 180 }}
               disabled={loading || acting}
               options={AI_TEXT_REVIEW_FILTERS.map((f) => ({ label: f.label, value: f.value }))}
               value={statusFilter}

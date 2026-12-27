@@ -523,7 +523,6 @@ export default function FulfillmentWavesPage() {
                 allowClear
                 value={keywordInput}
                 placeholder={tr("波次号或订单号")}
-                style={{ width: "min(260px, 100%)" }}
                 onChange={(event) => setKeywordInput(event.target.value)}
                 onSearch={(value) => setKeyword(value.trim())}
               />
@@ -532,7 +531,6 @@ export default function FulfillmentWavesPage() {
                 allowClear
                 value={status}
                 placeholder={tr("全部状态")}
-                style={{ width: 150 }}
                 options={Object.entries(WAVE_STATUS_META).map(
                   ([value, meta]) => ({
                     value: value as FulfillmentWaveStatus,
@@ -626,7 +624,7 @@ export default function FulfillmentWavesPage() {
                   message={tr("当前完成请求正在处理或等待人工重试，请勿使用其他幂等键重复提交。")}
                 />
               ) : null}
-              <Space wrap>
+              <Space wrap className="tm-action-space">
                 <Button
                   icon={<FileTextOutlined />}
                   onClick={() =>

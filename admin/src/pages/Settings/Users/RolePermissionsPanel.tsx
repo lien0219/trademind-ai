@@ -40,7 +40,7 @@ export default function RolePermissionsPanel({ roles, loading, ready, hasError, 
   return (
     <div className="tm-role-panel">
       <SectionCard title={tr("角色管理")} compact>
-        <OperationToolbar extra={
+        <OperationToolbar context={
           <div className="tm-role-panel__compare">
             <span>{tr("对比基准")}</span>
             <Select aria-label={tr("选择对比角色")} allowClear placeholder={tr("选择对比角色")} value={comparison?.code}

@@ -99,7 +99,9 @@ export default function AcceptInvitationPage() {
               <Input.Password autoComplete="off" placeholder={tr("粘贴企业管理员提供的邀请令牌")} />
             </Form.Item>
             {hasSession ? (
-              <Button type="primary" htmlType="submit" loading={submitting} disabled={submitting} icon={<LoginOutlined />}>{tr("接受邀请")}</Button>
+              <div className="tm-action-space">
+                <Button type="primary" htmlType="submit" loading={submitting} disabled={submitting} icon={<LoginOutlined />}>{tr("接受邀请")}</Button>
+              </div>
             ) : (
               <Space direction="vertical" size={8}>
                 <Alert type="warning" showIcon message={tr("请先登录受邀邮箱对应的账号。")} />

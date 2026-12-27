@@ -1131,9 +1131,11 @@ export default function OrdersPage() {
                       >
                         <InputNumber style={{ width: "100%" }} min={0} />
                       </Form.Item>
-                      <Button type="primary" htmlType="submit">
-                        {tr("保存")}
-                      </Button>
+                      <div className="tm-action-space">
+                        <Button type="primary" htmlType="submit">
+                          {tr("保存")}
+                        </Button>
+                      </div>
                     </Form>
                   ),
                 },

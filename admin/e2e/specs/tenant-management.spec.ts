@@ -217,6 +217,9 @@ for (const viewport of [...tenantViewports, { width: 1920, height: 1080 }, { wid
     ]);
     expect(lastFieldBounds, 'last preference field bounds').not.toBeNull();
     expect(actionBounds, 'business preferences action bounds').not.toBeNull();
+    const discardBounds = await actions.getByRole('button', { name: '放弃更改', exact: true }).boundingBox();
+    expect(discardBounds).not.toBeNull();
+    expect(Math.abs(actionBounds!.x + actionBounds!.width - discardBounds!.x - discardBounds!.width)).toBeLessThanOrEqual(1);
     expect(
       actionBounds!.y - (lastFieldBounds!.y + lastFieldBounds!.height),
       `last field to actions gap at ${viewport.width}`,

@@ -1,4 +1,5 @@
 import { test, expect } from '../fixtures/admin.fixture';
+import { layoutTokens } from '../../src/constants/layoutTokens';
 import { e2eUser } from '../mocks/auth';
 import { ok } from '../mocks/envelope';
 import { E2E_ORDER_PROFIT_ORDER_ID, e2eOrderProfitDetail } from '../mocks/order-profits';
@@ -130,6 +131,22 @@ test.describe('@smoke order profit estimates', () => {
       await expectNoRootOverflow(page);
       await expectHeaderContentAligned(page);
       await expectTableFilterBarAlignedLeft(page);
+      const filters = page.locator('.tm-table-filter-bar');
+      for (const [selector, width] of [
+        ['.ant-input-search', layoutTokens.searchWidth],
+        ['.ant-select', layoutTokens.filterWidth],
+        ['.ant-picker-range', layoutTokens.rangeWidth],
+      ] as const) {
+        const control = filters.locator(selector).first();
+        await expect(control).toHaveCSS('height', `${layoutTokens.controlHeight}px`);
+        if (viewport.width >= 768) await expect(control).toHaveCSS('width', `${width}px`);
+      }
+      const rightGap = await filters.getByRole('button', { name: /^重\s*置$/ }).evaluate((reset) => {
+        const bar = reset.closest('.tm-table-filter-bar');
+        if (!bar) throw new Error('Reset must remain in the filter bar');
+        return bar.getBoundingClientRect().right - reset.getBoundingClientRect().right;
+      });
+      expect(Math.abs(rightGap)).toBeLessThanOrEqual(1);
 
       await page.getByRole('button', { name: '查看' }).first().click();
       const drawer = page.getByRole('dialog');

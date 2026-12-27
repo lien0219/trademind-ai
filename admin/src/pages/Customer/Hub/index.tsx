@@ -71,11 +71,10 @@ export default function CustomerHubPage() {
         message={tr("默认人工确认，自动回复需显式启用")}
       />
       <Card size="small" style={{ marginBottom: 16 }}>
-        <Space wrap>
+        <Space wrap className="tm-filter-fields">
           <Select
             allowClear
             placeholder={tr("平台")}
-            style={{ width: 160 }}
             options={PLATFORM_OPTIONS}
             value={urlState.platform}
             onChange={(v) => setUrlState({ platform: v || undefined }, { replace: true })}
@@ -83,7 +82,6 @@ export default function CustomerHubPage() {
           <Select
             allowClear
             placeholder={tr("店铺")}
-            style={{ width: 220 }}
             showSearch
             optionFilterProp="label"
             options={shopOptions}
@@ -133,7 +131,7 @@ export default function CustomerHubPage() {
               </Col>
             </Row>
             <Card title={tr("快捷入口")} style={{ marginTop: 16 }}>
-              <Row gutter={[8, 8]}>
+              <Row justify="end" gutter={[8, 8]}>
                 <Col>
                   <Button type="primary" onClick={() => history.push(buildConversationLink(''))}>
                     {tr("会话列表")}

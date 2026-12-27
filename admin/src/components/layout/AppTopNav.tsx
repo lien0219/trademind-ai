@@ -160,7 +160,6 @@ function TenantSwitcher({ user }: { user: API.CurrentUser }) {
         ) : null}
         <Input
           className="tm-tenant-switcher__search"
-          size="large"
           allowClear
           prefix={<SearchOutlined aria-hidden="true" />}
           value={keyword}

@@ -137,7 +137,7 @@ function PayableWorkspace() {
     <Button icon={<ReloadOutlined />} loading={loading} onClick={retry}>{tr('刷新')}</Button>
   </TmPageHeaderExtra>}>
     <Card size="small">
-      <div className="tm-ap-filters">
+      <Space wrap className="tm-filter-fields">
         {(canViewSupplier || supplierId) && <Select allowClear showSearch optionFilterProp="label" aria-label={tr('供应商')} placeholder={tr('全部供应商')}
           loading={suppliers.loading} value={supplierId} options={suppliers.data?.list.map((row) => ({ value: row.id, label: `${row.code} · ${row.name}` }))}
           onChange={(value) => setState({ supplierId: value, currency: undefined, payableMonth: undefined }, { replace: true })} />}
@@ -147,7 +147,7 @@ function PayableWorkspace() {
         <Select allowClear aria-label={tr('币种')} placeholder={tr('全部币种')} value={currency} options={currencies.map((value) => ({ value }))}
           onChange={(value) => setState({ currency: value, payableMonth: undefined }, { replace: true })} />
         <Button onClick={() => clearState(keys, { replace: true })}>{tr('重置筛选')}</Button>
-      </div>
+      </Space>
     </Card>
     {suppliers.failed && <ErrorAlert title={tr('供应商列表加载失败')} actionHint={<Button onClick={suppliers.retry}>{tr('重试')}</Button>} />}
     {warehouses.failed && <ErrorAlert title={tr('仓库列表加载失败')} actionHint={<Button onClick={warehouses.retry}>{tr('重试')}</Button>} />}

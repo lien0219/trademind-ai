@@ -508,7 +508,7 @@ export default function ImageSettingsPage() {
               ]}
               extra={tr("请到对应服务商控制台申请接口密钥；留空占位 **** 不会覆盖已保存的密钥")}
             >
-              <Select options={providerOptions} size="large" />
+              <Select options={providerOptions} />
             </Form.Item>
             <Form.Item name="provider_preset" hidden>
               <Input />
@@ -889,11 +889,10 @@ export default function ImageSettingsPage() {
               {tr("真实调用测试与图片生成可能产生费用；敏感密钥保存后不回显明文。")}
             </Typography.Paragraph>
             <Space wrap className="tm-action-space">
-              <Button type="primary" htmlType="submit" loading={loading} size="large">
+              <Button type="primary" htmlType="submit" loading={loading}>
                 {ACTION_COPY.saveSettings}
               </Button>
               <Button
-                size="large"
                 loading={testing}
                 disabled={!provider || currentCap?.status === 'planned'}
                 onClick={async () => {

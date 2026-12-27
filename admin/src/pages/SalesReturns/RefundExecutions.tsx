@@ -223,7 +223,6 @@ export default function RefundExecutionsPage() {
               allowClear
               placeholder={tr("全部执行状态")}
               value={status}
-              style={{ width: 160 }}
               options={Object.entries(REFUND_EXECUTION_STATUS).map(
                 ([value, meta]) => ({ value, label: meta.text }),
               )}

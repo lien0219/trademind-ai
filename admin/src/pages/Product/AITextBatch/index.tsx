@@ -242,7 +242,7 @@ function BatchWizard({ initialIds }: { initialIds: string[] }) {
             />
           )}
           {readonly && <Alert type="info" message={tr('当前账号为只读模式')} showIcon />}
-          <Space wrap style={{ marginTop: 16 }}>
+          <Space wrap className="tm-action-space" style={{ marginTop: 16 }}>
             <Button onClick={() => history.push('/product/drafts')}>{tr("返回列表")}</Button>
             <Button type="primary" disabled={!completeSelection || !canCreate} onClick={() => setStep(1)}>
               {tr("下一步")}
@@ -264,7 +264,7 @@ function BatchWizard({ initialIds }: { initialIds: string[] }) {
               </Radio>
             ))}
           </Radio.Group>
-          <Space style={{ marginTop: 24 }}>
+          <Space wrap className="tm-action-space" style={{ marginTop: 24 }}>
             <Button onClick={() => setStep(0)}>{tr("上一步")}</Button>
             <Button type="primary" onClick={() => setStep(2)}>
               {tr("下一步")}
@@ -365,7 +365,7 @@ function BatchWizard({ initialIds }: { initialIds: string[] }) {
                 </Form.Item>
               </Col>
             </Row>
-            <Space wrap>
+            <Space wrap className="tm-action-space">
               <Button onClick={() => { setFields(form.getFieldsValue()); setStep(1); }}>{tr('上一步')}</Button>
               <Button type="primary" htmlType="submit" disabled={!canCreate}>{tr('下一步')}</Button>
             </Space>
@@ -453,7 +453,7 @@ function BatchWizard({ initialIds }: { initialIds: string[] }) {
             <Alert showIcon type="warning" message={checkResult?.summary.blockedCount
               ? tr('有不可生成项，请修正商品资料或重新选择商品。') : tr('未取得完整检查结果，请重新检查。')} />
           )}
-          <Space wrap style={{ marginTop: 16 }}>
+          <Space wrap className="tm-action-space" style={{ marginTop: 16 }}>
             <Button disabled={creating || checking} onClick={() => setStep(2)}>{tr('上一步')}</Button>
             <Button disabled={creating || !canCreate} onClick={() => void runCheck(plan)} loading={checking}>
               {tr("重新检查")}

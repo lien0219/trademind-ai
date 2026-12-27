@@ -3551,7 +3551,7 @@ export default function ProductDraftDetailPage() {
                     </div>
                     <OperationToolbar
                       className="product-draft-skus__toolbar"
-                      extra={<Typography.Text type="secondary">{tr("新增 SKU 使用表格内真实入口；保存和删除仍按行处理。")}</Typography.Text>}
+                      context={<Typography.Text type="secondary">{tr("新增 SKU 使用表格内真实入口；保存和删除仍按行处理。")}</Typography.Text>}
                     >
                       <Button icon={<ThunderboltOutlined />} onClick={() => setPricingOpen(true)}>
                         {tr("应用定价规则")}

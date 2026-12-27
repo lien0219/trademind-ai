@@ -434,11 +434,11 @@ export default function AdvertisingFeesPage() {
           cardBordered
           scroll={{ x: 1560 }}
           locale={{ emptyText: listError ? tr('广告费用归属数据暂不可用') : <EmptyState compact title={tr("暂无广告费用归属")} /> }}
-          filterBar={<Space className="tm-advertising-fee-toolbar" wrap>
-            <Input.Search allowClear aria-label={tr("订单号")} placeholder={tr("搜索订单号")} value={orderNoInput} className="tm-advertising-fee-filter tm-advertising-fee-filter--search" onChange={(event) => setOrderNoInput(event.target.value)} onSearch={(value) => setUrlState({ orderNo: value.trim() || undefined, page: undefined }, { replace: true })} />
-            <Select allowClear showSearch optionFilterProp="label" aria-label={tr("店铺")} placeholder={tr("全部店铺")} value={urlState.shopId} className="tm-advertising-fee-filter" options={shopOptions} onChange={(value) => setUrlState({ shopId: value || undefined, page: undefined }, { replace: true })} />
-            <Select allowClear showSearch aria-label={tr("币种")} placeholder={tr("全部币种")} value={urlState.currency} className="tm-advertising-fee-filter" options={['CNY', 'USD', 'EUR', 'JPY', 'GBP'].map((value) => ({ value, label: value }))} onChange={(value) => setUrlState({ currency: value || undefined, page: undefined }, { replace: true })} />
-            <Select allowClear aria-label={tr("结算覆盖")} placeholder={tr("全部结算口径")} value={urlState.settlementCoverage} className="tm-advertising-fee-filter" options={Object.entries(COVERAGE_META).map(([value, meta]) => ({ value, label: meta.text }))} onChange={(value) => setUrlState({ settlementCoverage: value || undefined, page: undefined }, { replace: true })} />
+          filterBar={<Space wrap>
+            <Input.Search allowClear aria-label={tr("订单号")} placeholder={tr("搜索订单号")} value={orderNoInput} onChange={(event) => setOrderNoInput(event.target.value)} onSearch={(value) => setUrlState({ orderNo: value.trim() || undefined, page: undefined }, { replace: true })} />
+            <Select allowClear showSearch optionFilterProp="label" aria-label={tr("店铺")} placeholder={tr("全部店铺")} value={urlState.shopId} options={shopOptions} onChange={(value) => setUrlState({ shopId: value || undefined, page: undefined }, { replace: true })} />
+            <Select allowClear showSearch aria-label={tr("币种")} placeholder={tr("全部币种")} value={urlState.currency} options={['CNY', 'USD', 'EUR', 'JPY', 'GBP'].map((value) => ({ value, label: value }))} onChange={(value) => setUrlState({ currency: value || undefined, page: undefined }, { replace: true })} />
+            <Select allowClear aria-label={tr("结算覆盖")} placeholder={tr("全部结算口径")} value={urlState.settlementCoverage} options={Object.entries(COVERAGE_META).map(([value, meta]) => ({ value, label: meta.text }))} onChange={(value) => setUrlState({ settlementCoverage: value || undefined, page: undefined }, { replace: true })} />
             <Button onClick={() => { clearState(['page', 'pageSize', 'orderNo', 'shopId', 'currency', 'settlementCoverage'], { replace: true }); setOrderNoInput(''); }}>{tr('重置')} </Button>
           </Space>}
           toolBarRender={() => []}

@@ -704,7 +704,7 @@ export default function CollectBatchesPage() {
                 style={{ fontFamily: 'monospace' }}
               />
             </Form.Item>
-            <Form.Item>
+            <Form.Item className="tm-form-actions">
               <Button
                 type="primary"
                 htmlType="submit"

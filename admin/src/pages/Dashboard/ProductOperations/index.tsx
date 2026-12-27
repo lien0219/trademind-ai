@@ -882,7 +882,7 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
       {tabs}
       {/* 筛选 */}
       <ProCard variant="outlined" style={{ marginBottom: 16 }} bodyStyle={{ padding: '12px 16px' }}>
-        <Space wrap size={[12, 12]}>
+        <Space wrap className="tm-filter-fields">
           <RangePicker
             value={filters.range}
             onChange={(v) => setUrlState({
@@ -894,7 +894,6 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
           <Select
             allowClear
             placeholder={tr("平台")}
-            style={{ width: 140 }}
             options={PLATFORM_OPTIONS}
             value={filters.platform}
             onChange={(platform) => setUrlState({ platform }, { replace: true })}
@@ -902,7 +901,6 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
           {(can(PERMISSIONS.STORE_VIEW) || filters.shopId) && <Select
             allowClear
             placeholder={tr("店铺")}
-            style={{ width: 180 }}
             showSearch
             optionFilterProp="label"
             loading={shops.loading}
@@ -916,7 +914,6 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
           <Select
             allowClear
             placeholder={tr("商品来源")}
-            style={{ width: 140 }}
             options={SOURCE_OPTIONS}
             value={filters.source}
             onChange={(productSource) => setUrlState({

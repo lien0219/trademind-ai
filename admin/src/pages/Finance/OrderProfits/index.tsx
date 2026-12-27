@@ -444,13 +444,12 @@ export default function OrderProfitsPage() {
   ];
 
   const filters = (
-    <Space className="tm-order-profit-toolbar" wrap>
+    <Space className="tm-filter-fields tm-order-profit-toolbar" wrap>
       <Input.Search
         allowClear
         aria-label={tr("订单号")}
         placeholder={tr("搜索订单号")}
         value={orderNoInput}
-        className="tm-order-profit-filter tm-order-profit-filter--search"
         onChange={(event) => setOrderNoInput(event.target.value)}
         onSearch={(value) => setUrlState({ orderNo: value.trim() || undefined, page: undefined }, { replace: true })}
       />
@@ -459,7 +458,6 @@ export default function OrderProfitsPage() {
         aria-label={tr("平台")}
         placeholder={tr("全部平台")}
         value={urlState.platform}
-        className="tm-order-profit-filter"
         options={platformOptions}
         onChange={(value) => updateFilter('platform', value)}
       />
@@ -470,7 +468,6 @@ export default function OrderProfitsPage() {
         aria-label={tr("店铺")}
         placeholder={tr("全部店铺")}
         value={urlState.shopId}
-        className="tm-order-profit-filter"
         options={shopOptions}
         onChange={(value) => updateFilter('shopId', value)}
       />
@@ -481,7 +478,6 @@ export default function OrderProfitsPage() {
         aria-label={tr("仓库")}
         placeholder={tr("全部仓库")}
         value={urlState.warehouseId}
-        className="tm-order-profit-filter"
         options={warehouseOptions}
         onChange={(value) => updateFilter('warehouseId', value)}
       />
@@ -491,7 +487,6 @@ export default function OrderProfitsPage() {
         aria-label={tr("币种")}
         placeholder={tr("全部币种")}
         value={urlState.currency}
-        className="tm-order-profit-filter"
         options={CURRENCY_OPTIONS}
         onChange={(value) => updateFilter('currency', value)}
       />
@@ -500,7 +495,6 @@ export default function OrderProfitsPage() {
         aria-label={tr("完整性")}
         placeholder={tr("全部完整性")}
         value={urlState.status}
-        className="tm-order-profit-filter"
         options={Object.entries(STATUS_META).map(([value, meta]) => ({ value, label: meta.text }))}
         onChange={(value) => updateFilter('status', value)}
       />
@@ -512,7 +506,6 @@ export default function OrderProfitsPage() {
           { label: tr('昨天'), value: [dayjs().subtract(1, 'day'), dayjs().subtract(1, 'day')] },
           ...[7, 30, 90].map((days) => ({ label: trFormat('近 {count} 天', { count: days }), value: [dayjs().subtract(days - 1, 'day'), dayjs()] as [Dayjs, Dayjs] })),
         ]}
-        className="tm-order-profit-filter tm-order-profit-filter--range"
         onChange={(value) =>
           setUrlState(
             {

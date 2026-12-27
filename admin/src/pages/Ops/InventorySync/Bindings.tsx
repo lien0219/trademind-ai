@@ -157,7 +157,7 @@ export default function InventorySyncBindingsPage() {
               </Col>
               <Col xs={24} lg={6}>
                 <Form.Item label={tr("操作")}>
-                  <Space wrap>
+                  <Space wrap className="tm-action-space">
                     <Button type="primary" htmlType="submit">{tr("应用筛选")}</Button>
                     <Button onClick={() => { setCursorStack([]); form.resetFields(); clearState(QUERY_KEYS, { replace: true }); }}>{tr("清除")}</Button>
                   </Space>

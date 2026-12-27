@@ -5,6 +5,7 @@ import {
   PERMISSIONS,
   type PermissionKey,
 } from '@/utils/permission';
+import { groupSettingsMenu } from './settingsMenu';
 
 /** Route path → minimum view permission (undefined = all authenticated users). */
 export const ROUTE_PERMISSIONS: Record<string, PermissionKey | PermissionKey[]> = {
@@ -180,7 +181,11 @@ export function filterMenuByPermission(
           && !children?.some((child) => child.name && !child.hideInMenu)) {
           return null;
         }
-        return { ...item, name: typeof item.name === 'string' ? tr(item.name) : item.name, children };
+        return {
+          ...item,
+          name: typeof item.name === 'string' ? tr(item.name) : item.name,
+          children: item.path === '/settings' && children ? groupSettingsMenu(children) : children,
+        };
       })
       .filter(Boolean) as MenuDataItem[];
 

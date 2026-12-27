@@ -214,7 +214,6 @@ export default function SalesReturnsPage() {
               allowClear
               placeholder={tr("全部类型")}
               value={returnType}
-              style={{ width: 140 }}
               options={Object.entries(SALES_RETURN_TYPE).map(
                 ([value, meta]) => ({ value, label: meta.text }),
               )}
@@ -225,7 +224,6 @@ export default function SalesReturnsPage() {
               allowClear
               placeholder={tr("全部状态")}
               value={status}
-              style={{ width: 140 }}
               options={Object.entries(SALES_RETURN_STATUS).map(
                 ([value, meta]) => ({ value, label: meta.text }),
               )}

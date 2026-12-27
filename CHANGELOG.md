@@ -4,6 +4,11 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+### Admin navigation and controls
+
+- Grouped settings by task while keeping configuration status one click away. Existing URLs, search results and access restrictions are preserved.
+- Standardized field sizes and responsive filters. Page actions, save controls and table action columns now default to right alignment.
+
 ### Operating cash flow
 
 - Added actual dates to receipt and payment evidence without backfilling older entries. Finance can now trace period movements and review due balances, aging and collection or payment cycles by currency. Daily and weekly reports separate cash from profit.

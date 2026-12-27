@@ -625,8 +625,8 @@ export default function CollectTasksPage() {
                 <Input placeholder={placeholderUrl} />
               </Form.Item>
             </Col>
-            <Col xs={24} sm="auto">
-              <Form.Item label=" ">
+            <Col xs={24} sm="auto" style={{ marginInlineStart: 'auto' }}>
+              <Form.Item className="tm-form-actions" label=" ">
                 <Button type="primary" htmlType="submit" loading={submitting} disabled={!canCollect || !sourceCanCollect || (is1688Source && Boolean(formUrl?.trim()) && !is1688CollectSupportedUrl(formUrl)) || (isPddSource && !pddUrlSupported) || (isPddSource && pddUseBrowserProfile && !pddAuthStatus?.loggedIn) || (isTaobaoSource && taobaoUseBrowserProfile && !taobaoAuthStatus?.loggedIn)}>
                   {tr("提交")}</Button>
               </Form.Item>

@@ -249,7 +249,7 @@ export default function InventorySyncDashboardPage() {
               </Col>
               <Col xs={24} lg={6}>
                 <Form.Item label={tr("操作")}>
-                  <Space wrap>
+                  <Space wrap className="tm-action-space">
                     <Button type="primary" htmlType="submit">{tr("应用筛选")}</Button>
                     <Button onClick={clearFilters}>{tr("清除")}</Button>
                   </Space>

@@ -3,12 +3,6 @@
   .ant-tabs-nav { margin: 0; }
   .ant-table-cell { overflow-wrap: anywhere; font-variant-numeric: tabular-nums; }
   .ant-btn-link { padding-inline: 0; white-space: normal; height: auto; text-align: start; }
-  .tm-ar-filters {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 10px;
-    > .ant-select, > .ant-input-group-wrapper { min-width: 0; flex: 1 1 148px; }
-  }
   .tm-ar-totals, .tm-ar-plan {
     display: grid;
     grid-template-columns: repeat(4, minmax(0, 1fr));
@@ -23,7 +17,6 @@
     .tm-ar-totals { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 10px; }
   }
   @media (max-width: 767px) {
-    .tm-ar-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); }
     .tm-ar-totals strong { font-size: 15px; }
   }
 }

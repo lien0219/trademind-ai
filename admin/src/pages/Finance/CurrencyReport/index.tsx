@@ -255,19 +255,18 @@ export default function CurrencyReportPage() {
           description={tr('按照订单下单时间选取已登记的最新有效汇率；缺失汇率或原始费用不完整的订单不进入合计。此报表不是会计利润。')}
         />
         {configurationError ? <Alert type="warning" showIcon message={configurationError} style={{ marginTop: 12 }} /> : null}
-        <Space wrap style={{ marginBlock: 16 }}>
+        <Space wrap className="tm-filter-fields" style={{ marginBlock: 16 }}>
           <Typography.Text>{tr('报表基准币种')}</Typography.Text>
-          <Select aria-label={tr('报表基准币种')} value={baseCurrency} options={options} disabled={!currencyReady} onChange={setBaseCurrency} style={{ width: 120 }} />
+          <Select aria-label={tr('报表基准币种')} value={baseCurrency} options={options} disabled={!currencyReady} onChange={setBaseCurrency} />
           <Select
             aria-label={tr('筛选平台')} allowClear placeholder={tr('全部平台')}
             value={platform} options={platformOptions}
             onChange={(value) => { setPlatform(value); setShopId(undefined); }}
-            style={{ width: 165 }}
           />
           <Select
             aria-label={tr('筛选店铺')} allowClear showSearch optionFilterProp="label"
             placeholder={tr('全部店铺')} value={shopId} options={shopOptions}
-            onChange={setShopId} style={{ minWidth: 210, maxWidth: 330 }}
+            onChange={setShopId}
           />
           <DatePicker.RangePicker aria-label={tr('下单日期范围')} value={dateRange} onChange={(values) => setDateRange(values)} />
         </Space>

@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { canAccessPath, filterMenuByPermission } from '../menuAccess';
 import { setLanguage } from '@/i18n';
+import routes from '../../../config/routes';
 
 const opsMenu = [{
   path: '/ops',
@@ -117,6 +118,40 @@ describe('tenant workbench navigation', () => {
   it('allows member management only when the effective role grants user.manage', () => {
     expect(canAccessPath('/tenant/members', 'admin', ['user.manage'])).toBe(true);
     expect(canAccessPath('/tenant/members', 'r_0123456789abcdef01234567', ['user.manage'])).toBe(true);
+  });
+});
+
+describe('settings menu', () => {
+  const children = routes.find((route) => route.path === '/settings')!.routes!
+    .map(({ path, name }) => ({ path, name }));
+  const menu = [{ name: '设置', path: '/settings', children }];
+
+  it('groups the real settings leaves once without inventing a route for a section', () => {
+    const sections = filterMenuByPermission(menu, 'admin', [], true, 101, true)[0].children!;
+    expect(sections.map((section) => section.name)).toEqual([
+      '配置状态中心', '系统与安全', '邮件与告警', 'AI 与采集', '业务规则', '平台与集成',
+    ]);
+    const paths = sections.flatMap((section) => section.children ?? [section]).map((item) => item.path);
+    expect(paths.sort()).toEqual(children.map((item) => item.path).sort());
+    expect(sections.slice(1).every((section) => !section.path && section.children!.length > 1)).toBe(true);
+  });
+
+  it('keeps single authorized destinations direct and omits empty sections', () => {
+    const tenant = filterMenuByPermission(menu, 'admin', ['user.manage'], false, 101);
+    expect(tenant[0].children?.map((item) => item.path)).toEqual(['/settings/users']);
+    const platform = filterMenuByPermission(menu, 'admin', ['settings.manage'], true, 0);
+    expect(platform[0].children?.map((item) => item.path)).toEqual(['/settings/config-status', '/settings/system']);
+    expect(filterMenuByPermission(menu, 'readonly', ['product.view'], false, 101)).toEqual([]);
+  });
+
+  it('translates the groups without changing their keys', () => {
+    try {
+      setLanguage('en-US');
+      const sections = filterMenuByPermission(menu, 'admin', [], true, 101, true)[0].children!;
+      expect(sections.find((item) => item.key === 'settings-notifications')?.name).toBe('Email & alerts');
+    } finally {
+      setLanguage('zh-CN');
+    }
   });
 });
 

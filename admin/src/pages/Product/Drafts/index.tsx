@@ -740,7 +740,6 @@ export default function ProductDraftsPage() {
               allowClear
               aria-label={tr('运营进度')}
               placeholder={tr('运营进度')}
-              style={{ width: 192 }}
               value={operationStep}
               options={operationStepOptions()}
               onChange={(value) => {

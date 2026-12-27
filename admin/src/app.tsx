@@ -275,6 +275,9 @@ const TM_BRAND_MARK = <BrandLogo height={28} className="tm-app-brand-logo" />;
 const TM_APP_LAYOUT_STYLE = {
   "--tm-app-header-height": `${layoutTokens.appHeaderHeight}px`,
   "--tm-header-control-height": `${layoutTokens.controlHeight}px`,
+  "--tm-filter-width": `${layoutTokens.filterWidth}px`,
+  "--tm-search-width": `${layoutTokens.searchWidth}px`,
+  "--tm-range-width": `${layoutTokens.rangeWidth}px`,
   "--tm-header-control-radius": `${layoutTokens.borderRadius}px`,
 } as CSSProperties;
 

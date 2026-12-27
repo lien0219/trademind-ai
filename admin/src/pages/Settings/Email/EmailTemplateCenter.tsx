@@ -127,19 +127,22 @@ export default function EmailTemplateCenter() {
         </Space>
       }
     >
-      <Space wrap style={{ marginBottom: 16 }}>
-        <Typography.Text>{tr('邮件事件')}</Typography.Text>
-        <Select
-          aria-label={tr('邮件事件')}
-          value={eventKey || undefined}
-          options={events.map((e) => ({ value: e.key, label: tr(e.name) }))}
-          onChange={(next) => { setEventKey(next); setChanged(false); }}
-          style={{ minWidth: 220 }}
-        />
-        <Typography.Text>{tr('邮件语言')}</Typography.Text>
-        <Select aria-label={tr('邮件语言')} value={locale}
-          options={locales.map((v) => ({ value: v, label: LANGUAGE_NAMES[v] || v }))}
-          onChange={(next) => { setLocale(next); setChanged(false); }} style={{ minWidth: 155 }} />
+      <Space wrap className="tm-filter-fields" style={{ marginBottom: 16 }}>
+        <Space wrap>
+          <Typography.Text>{tr('邮件事件')}</Typography.Text>
+          <Select
+            aria-label={tr('邮件事件')}
+            value={eventKey || undefined}
+            options={events.map((e) => ({ value: e.key, label: tr(e.name) }))}
+            onChange={(next) => { setEventKey(next); setChanged(false); }}
+          />
+        </Space>
+        <Space wrap>
+          <Typography.Text>{tr('邮件语言')}</Typography.Text>
+          <Select aria-label={tr('邮件语言')} value={locale}
+            options={locales.map((v) => ({ value: v, label: LANGUAGE_NAMES[v] || v }))}
+            onChange={(next) => { setLocale(next); setChanged(false); }} />
+        </Space>
       </Space>
       {placeholders.length > 0 && (
         <Space wrap size={[8, 4]} style={{ display: 'flex', marginBottom: 16 }}>

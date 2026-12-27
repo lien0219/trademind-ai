@@ -1,6 +1,6 @@
 import { ReloadOutlined } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
-import { Button, Card, Grid, Input, Result, Select, Skeleton, Tabs, Tag, Typography } from 'antd';
+import { Button, Card, Grid, Input, Result, Select, Skeleton, Space, Tabs, Tag, Typography } from 'antd';
 import { useCallback, useState } from 'react';
 import { TmPageContainer, TmProTable, ErrorAlert } from '@/components/ui';
 import { platformDisplayLabel } from '@/constants/platformLabels';
@@ -65,7 +65,7 @@ function Ledger() {
     { title: tr('多收金额'), width: 145, align: 'right', render: (_, row) => money(row.excessMinor, row.currency) },
   ];
   return <>
-    <Card size="small"><div className="tm-ar-filters">
+    <Card size="small"><Space wrap className="tm-filter-fields">
       {(can(PERMISSIONS.STORE_VIEW) || shopId) && <Select allowClear showSearch optionFilterProp="label" aria-label={tr('店铺')}
         placeholder={tr('全部店铺')} value={shopId} loading={shops.loading}
         options={shops.data?.list?.map((shop) => ({ value: shop.id, label: shop.shopName || shop.id }))}
@@ -77,9 +77,11 @@ function Ledger() {
         options={currencies.map((value) => ({ value }))} onChange={(value) => setState({ currency: value }, { replace: true })} />
       <Input.Search allowClear aria-label={tr('订单号')} placeholder={tr('订单号')} value={input} onChange={(e) => setInput(e.target.value)}
         onSearch={(value) => setState({ orderNo: value.trim() }, { replace: true })} />
-      <Button loading={loading} icon={<ReloadOutlined />} onClick={retry}>{tr('刷新')}</Button>
-      <Button onClick={() => { setInput(''); clearState(keys, { replace: true }); }}>{tr('重置筛选')}</Button>
-    </div></Card>
+      <Space wrap className="tm-action-space">
+        <Button loading={loading} icon={<ReloadOutlined />} onClick={retry}>{tr('刷新')}</Button>
+        <Button onClick={() => { setInput(''); clearState(keys, { replace: true }); }}>{tr('重置筛选')}</Button>
+      </Space>
+    </Space></Card>
     {shops.failed && <ErrorAlert title={tr('店铺列表加载失败')} actionHint={<Button onClick={shops.retry}>{tr('重试')}</Button>} />}
     {loading && <Skeleton active />}
     {failed && <ErrorAlert title={tr('应收台账加载失败')} description={tr('请按店铺缩小范围，单次最多 5000 个对账组。')} />}

@@ -9,7 +9,7 @@ export type ActionBarProps = {
 };
 
 /** 表单/页面底部操作栏 */
-export default function ActionBar({ children, align = 'left', className, sticky }: ActionBarProps) {
+export default function ActionBar({ children, align = 'right', className, sticky }: ActionBarProps) {
   return (
     <div
       className={[

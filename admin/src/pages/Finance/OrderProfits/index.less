@@ -1,33 +1,3 @@
-.tm-order-profit-page {
-  .tm-order-profit-toolbar {
-    max-width: 100%;
-  }
-
-  .tm-order-profit-filter {
-    width: 156px;
-    max-width: 100%;
-  }
-
-  .tm-order-profit-filter--search {
-    width: 210px;
-  }
-
-  .tm-order-profit-filter--range {
-    width: 250px;
-  }
-}
-
-@media (max-width: 575px) {
-  .tm-order-profit-page {
-    .tm-order-profit-toolbar,
-    .tm-order-profit-filter,
-    .tm-order-profit-filter--search,
-    .tm-order-profit-filter--range {
-      width: 100%;
-    }
-  }
-}
-
 .tm-profit-snapshot-id {
   overflow-wrap: anywhere;
 }
@@ -117,7 +87,7 @@
     grid-template-columns: repeat(2, minmax(0, 1fr));
 
     > .ant-space-item:first-child,
-    > .ant-space-item:has(.tm-order-profit-filter--range) {
+    > .ant-space-item:has(.ant-picker-range) {
       grid-column: 1 / -1;
     }
   }

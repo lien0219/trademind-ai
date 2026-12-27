@@ -13,16 +13,10 @@
   }
   .tm-ap-spend-filters {
     display: grid;
-    grid-template-columns: 164px 170px minmax(0, 1fr);
+    grid-template-columns: repeat(2, var(--tm-filter-width)) minmax(0, 1fr);
     align-items: center;
     gap: 12px;
     .ant-select { min-width: 0; }
-  }
-  .tm-ap-filters {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 12px;
-    .ant-select { flex: 1 1 160px; min-width: 0; }
   }
   .tm-ap-breakdown {
     display: grid;
@@ -73,7 +67,7 @@
     .tm-ap-breakdown, .tm-ap-balances__row { grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .tm-ap-breakdown button { padding: 10px; }
     .tm-ap-balances__row strong { font-size: 14px; }
-    .tm-ap-filters, .tm-ap-spend-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
+    .tm-ap-spend-filters { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; }
     .tm-ap-spend-filters .ant-typography { grid-column: 1 / -1; }
     .tm-ap-breakdown--plan button:last-child { grid-column: 1 / -1; }
   }

@@ -162,7 +162,6 @@ export default function AppGlobalSearch({
         <Input
           ref={inputRef}
           allowClear
-          size="large"
           prefix={<SearchOutlined aria-hidden="true" />}
           aria-label={tr("搜索功能或页面")}
           placeholder={tr("输入功能名称，例如：商品草稿、订单异常")}

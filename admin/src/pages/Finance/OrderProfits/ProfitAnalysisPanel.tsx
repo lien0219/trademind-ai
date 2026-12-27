@@ -197,7 +197,7 @@ export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props)
         {tr('筛选')}{filterCount ? ` (${filterCount})` : ''}
       </Button>}
       {(!narrow || filtersOpen) && filters}
-      <Space wrap>
+      <Space wrap className="tm-filter-fields">
         <Button type={overview ? 'primary' : 'default'} aria-pressed={overview} onClick={() => {
           changeFocus('overview'); setSelected(undefined); setConfirmedScope(undefined);
         }}>{overview ? tr('返回明细') : tr('经营看板')}</Button>
@@ -235,14 +235,14 @@ export default function ProfitAnalysisPanel({ filters, params, onOrder }: Props)
             onConfirm={() => { setConfirmedScope(scope); changeFocus('allocation'); }}>
             <Button disabled={!report}>{tr('费用分摊')}</Button>
           </Popconfirm>}
-          {focus === 'exceptions' && <Select aria-label={tr('核对项目')} style={{ width: 192 }} allowClear placeholder={tr('核对项目')}
+          {focus === 'exceptions' && <Select aria-label={tr('核对项目')} allowClear placeholder={tr('核对项目')}
             value={gap} onChange={(value) => setView({ profitGap: value }, { replace: true })} options={(Object.keys(gapLabels) as ProfitGap[]).map((key) => ({ value: key,
               label: `${gapLabels[key]()} (${gapCounts[key] ?? 0})` }))} />}
-          {focus === 'all' && <Select aria-label={tr('排序')} value={sort} onChange={(value) => setView({ profitSort: value }, { replace: true })} style={{ width: 154 }} options={[
+          {focus === 'all' && <Select aria-label={tr('排序')} value={sort} onChange={(value) => setView({ profitSort: value }, { replace: true })} options={[
             { value: 'loss', label: tr('利润从低到高') }, { value: 'profit', label: tr('利润从高到低') }, { value: 'units', label: tr('件数从高到低') },
           ]} />}
           {focus === 'all' && products && <Select aria-label={tr('经营表现')} allowClear value={performance} onChange={(value) => setView({ profitPerformance: value }, { replace: true })}
-            placeholder={tr('经营表现')} style={{ width: 146 }} options={(Object.keys(performanceLabels) as Performance[]).map((key) => ({ value: key, label: performanceLabels[key]() }))} />}
+            placeholder={tr('经营表现')} options={(Object.keys(performanceLabels) as Performance[]).map((key) => ({ value: key, label: performanceLabels[key]() }))} />}
           {skuFilter && <Tag closable className="tm-profit-sku-filter" onClose={() => setView({ productSkuId: undefined }, { replace: true })}>
             {tr('规格')} · {report?.groups.sku.find((row) => row.key === skuFilter)?.label || skuFilter}
           </Tag>}

@@ -693,7 +693,7 @@ function WarehouseFeesWorkspace({ initialOrderNo }: { initialOrderNo: string }) 
                   cardBordered
                   scroll={{ x: 1420 }}
                   toolBarRender={() => []}
-                  filterBar={<Space wrap className="tm-warehouse-fee-toolbar">
+                  filterBar={<Space wrap>
                     <Input.Search allowClear aria-label={tr("待登记订单号")} placeholder={tr("搜索订单号")} value={candidateOrderNo} onChange={(event) => setCandidateOrderNo(event.target.value)} onSearch={() => candidateActionRef.current?.reload()} />
                     <Select allowClear showSearch optionFilterProp="label" aria-label={tr("待登记仓库")} placeholder={tr("全部仓库")} value={candidateWarehouseID} options={warehouseOptions} onChange={(value) => { setCandidateWarehouseID(value); void candidateActionRef.current?.reload(); }} />
                   </Space>}
@@ -726,7 +726,7 @@ function WarehouseFeesWorkspace({ initialOrderNo }: { initialOrderNo: string }) 
                   cardBordered
                   scroll={{ x: 1260 }}
                   toolBarRender={() => []}
-                  filterBar={<Space wrap className="tm-warehouse-fee-toolbar">
+                  filterBar={<Space wrap>
                     <Input.Search allowClear aria-label={tr("台账订单号")} placeholder={tr("搜索订单号")} value={ledgerOrderNo} onChange={(event) => setLedgerOrderNo(event.target.value)} onSearch={() => ledgerActionRef.current?.reload()} />
                     <Select allowClear showSearch optionFilterProp="label" aria-label={tr("台账仓库")} placeholder={tr("全部仓库")} value={ledgerWarehouseID} options={warehouseOptions} onChange={(value) => { setLedgerWarehouseID(value); void ledgerActionRef.current?.reload(); }} />
                   </Space>}

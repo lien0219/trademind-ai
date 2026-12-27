@@ -336,7 +336,6 @@ export default function SuppliersPage() {
               placeholder={tr("搜索编码、名称或联系人")}
               value={keyword}
               onChange={(event) => setKeyword(event.target.value)}
-              className="tm-procurement-search"
             />
           }
           toolBarRender={() => [

@@ -339,7 +339,6 @@ export default function FulfillmentReconciliationPage() {
                 aria-label={tr("订单号")}
                 placeholder={tr("搜索订单号")}
                 value={orderNoInput}
-                style={{ width: 210, maxWidth: '100%' }}
                 onChange={(event) => setOrderNoInput(event.target.value)}
                 onSearch={(value) => updateFilter('orderNo', value.trim())}
               />
@@ -351,7 +350,6 @@ export default function FulfillmentReconciliationPage() {
                 aria-label={tr("履约仓库")}
                 placeholder={tr("全部仓库")}
                 value={urlState.warehouseId}
-                style={{ width: 190 }}
                 options={warehouseOptions}
                 onChange={(value) => updateFilter('warehouseId', value)}
               />
@@ -360,7 +358,6 @@ export default function FulfillmentReconciliationPage() {
                 aria-label={tr("订单状态")}
                 placeholder={tr("全部订单状态")}
                 value={urlState.status}
-                style={{ width: 150 }}
                 options={orderStatusOptions}
                 onChange={(value) => updateFilter('status', value)}
               />
@@ -369,7 +366,6 @@ export default function FulfillmentReconciliationPage() {
                 aria-label={tr("履约状态")}
                 placeholder={tr("全部履约状态")}
                 value={urlState.fulfillmentStatus}
-                style={{ width: 150 }}
                 options={fulfillmentStatusOptions}
                 onChange={(value) => updateFilter('fulfillmentStatus', value)}
               />
@@ -378,7 +374,6 @@ export default function FulfillmentReconciliationPage() {
                 aria-label={tr("对账状态")}
                 placeholder={tr("全部对账状态")}
                 value={urlState.reconciliationStatus}
-                style={{ width: 150 }}
                 options={reconciliationOptions}
                 onChange={(value) => updateFilter('reconciliationStatus', value)}
               />

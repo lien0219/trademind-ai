@@ -30,6 +30,8 @@ const ADMIN_CSS_VAR_KEY = "trademind-admin";
 export function createAdminThemeConfig(mode: ThemeMode): ThemeConfig {
   const isDark = mode === "dark";
   const colors = isDark ? darkThemeTokens : lightThemeTokens;
+  const controlBorder = isDark ? "#475569" : "#c5d0df";
+  const field = { colorBorder: controlBorder, borderRadius: layoutTokens.borderRadius };
 
   return {
     // Give each mode its own CSS-variable scope. Reusing a key lets cssinjs clean
@@ -52,6 +54,8 @@ export function createAdminThemeConfig(mode: ThemeMode): ThemeConfig {
       borderRadius: layoutTokens.borderRadius,
       borderRadiusLG: layoutTokens.borderRadiusLg,
       controlHeight: layoutTokens.controlHeight,
+      controlHeightSM: layoutTokens.controlHeightSm,
+      borderRadiusSM: layoutTokens.borderRadiusSm,
       boxShadowTertiary: colors.boxShadowTertiary,
       fontFamily: themeTokens.fontFamily,
     },
@@ -64,7 +68,7 @@ export function createAdminThemeConfig(mode: ThemeMode): ThemeConfig {
       },
       Menu: {
         itemBorderRadius: layoutTokens.borderRadius,
-        itemHeight: 40,
+        itemHeight: layoutTokens.controlHeight,
         itemMarginBlock: 4,
         itemMarginInline: 8,
         iconSize: 16,
@@ -74,8 +78,19 @@ export function createAdminThemeConfig(mode: ThemeMode): ThemeConfig {
         headerFontSize: layoutTokens.pageDescSize + 1,
         borderRadiusLG: layoutTokens.borderRadius,
       },
+      // Keep native token-based padding and state styles, including multi-line values.
+      Input: field,
+      InputNumber: field,
+      Select: { ...field, optionHeight: layoutTokens.controlHeight },
+      // Ant Design also renders TimePicker and RangePicker through DatePicker.
+      DatePicker: field,
+      Dropdown: { borderRadiusLG: layoutTokens.borderRadius },
       Button: {
-        borderRadius: layoutTokens.borderRadius,
+        ...field,
+        defaultBorderColor: controlBorder,
+        defaultShadow: "none",
+        primaryShadow: "none",
+        fontWeight: 500,
       },
       Table: {
         headerBg: colors.colorBgTableHeader,

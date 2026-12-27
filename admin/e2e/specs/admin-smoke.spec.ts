@@ -482,6 +482,27 @@ test.describe("@smoke Admin route smoke", () => {
     await admin.writeGuard.expectRequestCount("unexpected", 0);
   });
 
+  test("keeps settings deep links selected and grouped destinations searchable", async ({ admin, page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    await page.route("**/api/v1/auth/profile", (route) => route.fulfill({ json: ok({ ...e2eUser, tenantId: 101, isRoot: true, platformOperator: true }) }));
+    await admin.goto("/settings/system");
+    const sider = page.locator(".ant-pro-sider");
+    await expect(sider.getByText("系统与安全", { exact: true })).toBeVisible();
+    await expect(sider.locator(".ant-menu-item-selected")).toHaveText("系统设置");
+    await expect(sider.getByText("配置状态中心", { exact: true })).toBeVisible();
+    await expect(sider.getByText("告警通知配置", { exact: true })).not.toBeVisible();
+    await sider.getByText("邮件与告警", { exact: true }).click();
+    await expect(sider.getByText("告警通知配置", { exact: true })).toBeVisible();
+    await page.getByRole("button", { name: "搜索功能或页面" }).click();
+    const dialog = page.getByRole("dialog", { name: "搜索功能" });
+    await dialog.getByRole("textbox").fill("告警通知配置");
+    await dialog.getByRole("button", { name: /邮件与告警/ }).click();
+    await expect(page).toHaveURL(/\/settings\/alert-notify$/);
+    await expect(sider.locator(".ant-menu-item-selected")).toHaveText("告警通知配置");
+    await expectNoRootOverflow(page);
+    await admin.writeGuard.expectRequestCount("unexpected", 0);
+  });
+
   test("shows native Feishu and Enterprise WeChat robot channels", async ({
     admin,
     page,
