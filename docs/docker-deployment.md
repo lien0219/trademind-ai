@@ -42,7 +42,11 @@ backend、admin、collector 仍是三个独立镜像，各自拥有多架构 man
 
 只有 `release.yml` 可写 GHCR。它会在写入前重新核对同次运行的三个完整 OCI 布局、提交与摘要。三个版本标签全部写入并回读验证后，才允许更新别名。历史镜像不清理，不迁移。
 
-Admin 运行镜像固定 Nginx Alpine 版本，在运行阶段升级 Alpine 软件包，并对 BusyBox 及其拆分包、OpenSSL 运行库、Brotli 和 curl 设定已修复的最低版本。`apk --no-cache` 不会使 BuildKit 跳过层缓存；更新最低版本约束会让包安装层重新构建。Backend 使用 Go 1.26.10 编译，运行于保留 CA、时区、curl 和字体依赖的 Debian bookworm-slim。Collector 在独立构建阶段编译并仅部署生产依赖与 `dist`，运行阶段使用 Node 24 Bookworm slim 和 Playwright 1.64.1 匹配安装 Chromium 及系统依赖，以非 root 的 `node` 用户直接启动；浏览器 Profile 与 Storage State 目录仍作为可写持久化挂载点。Chromium 安装完成后，最终镜像会移除无需在生产环境使用的 npm CLI 及其捆绑依赖；Collector 仍使用 Node.js 直接启动。
+Admin 运行镜像固定 Nginx Alpine 版本，在运行阶段升级 Alpine 软件包，并对 BusyBox 及其拆分包、OpenSSL 运行库、Brotli 和 curl 设定已修复的最低版本。`apk --no-cache` 不会使 BuildKit 跳过层缓存；更新最低版本约束会让包安装层重新构建。
+
+Backend 使用 [Dockerfile](../backend/Dockerfile) 指定的 Go 工具链编译，运行于保留 CA、时区、curl 和字体依赖的 Debian bookworm-slim。若 Trivy 报告的目标为 `app/trademind-backend`，`stdlib` 修复需升级构建镜像并重新编译，`golang.org/x/net` 等模块则需更新 [go.mod](../backend/go.mod) 和 `go.sum`。仅升级运行阶段的 Debian 软件包不能替换二进制中的依赖。
+
+Collector 在独立构建阶段编译并仅部署生产依赖与 `dist`，运行阶段使用 Node 24 Bookworm slim 和 Playwright 1.64.1 匹配安装 Chromium 及系统依赖，以非 root 的 `node` 用户直接启动；浏览器 Profile 与 Storage State 目录仍作为可写持久化挂载点。Chromium 安装完成后，最终镜像会移除无需在生产环境使用的 npm CLI 及其捆绑依赖；Collector 仍使用 Node.js 直接启动。
 
 | 标签 | 更新规则 | 用途 |
 | --- | --- | --- |

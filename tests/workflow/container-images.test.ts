@@ -5,6 +5,7 @@ import { parse } from 'yaml';
 import { describe, expect, it } from 'vitest';
 import { sanitizeTrivyReport } from '../../scripts/release/sanitize-trivy-report.mjs';
 import { failedImageScanChecks } from '../../scripts/release/enforce-image-scan-outcomes.mjs';
+import { compareVersions } from '../../scripts/release/release-version.mjs';
 import { shouldPublishVersion } from '../../scripts/release/resolve-release-intent.mjs';
 import {
   fetchVerifiedStatementBlobs,
@@ -55,6 +56,16 @@ describe('container image release workflow', () => {
     ]) {
       expect(runtime).toContain(`'${minimum}'`);
     }
+  });
+
+  it('builds the backend with patched Go standard library and x/net versions', () => {
+    const goMod = readFileSync(path.join(root, 'backend', 'go.mod'), 'utf8');
+    const builder = /^FROM golang:(\d+\.\d+\.\d+)-bookworm AS builder$/mu.exec(backendDockerfile);
+    const network = /^\s*golang\.org\/x\/net v(\d+\.\d+\.\d+)(?: \/\/ indirect)?$/mu.exec(goMod);
+    expect(builder, 'expected a pinned backend Go builder').not.toBeNull();
+    expect(network, 'expected an explicit x/net version').not.toBeNull();
+    expect(compareVersions(builder![1], '1.27.5')).toBeGreaterThanOrEqual(0);
+    expect(compareVersions(network![1], '0.64.0')).toBeGreaterThanOrEqual(0);
   });
 
   it('upgrades Debian base packages in backend and collector runtime images', () => {
