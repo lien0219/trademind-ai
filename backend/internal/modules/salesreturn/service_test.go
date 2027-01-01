@@ -335,7 +335,7 @@ func TestPhysicalReturnRejectsMissingPriorMovement(t *testing.T) {
 }
 
 func TestPhysicalReturnCannotReplayWithoutEffectOrLog(t *testing.T) {
-	for _, missing := range []string{"effect", "log", "both projections", "all stock evidence"} {
+	for _, missing := range []string{"effect", "log", "both projections", "all stock evidence", "rebound line"} {
 		t.Run(missing, func(t *testing.T) {
 			fx := newFixture(t, 3)
 			row := advanceToApproved(t, fx, fx.create(t, "receipt-create", TypeReturnRefund, inventory.ReturnDispositionDamaged, 1), "receipt-check", uuid.New())
@@ -348,7 +348,9 @@ func TestPhysicalReturnCannotReplayWithoutEffectOrLog(t *testing.T) {
 				t.Fatal(err)
 			}
 			var err error
-			if missing == "effect" {
+			if missing == "rebound line" {
+				err = fx.db.Model(&ordermod.OrderItem{}).Where("id=?", fx.item.ID).UpdateColumn("product_sku_id", uuid.New()).Error
+			} else if missing == "effect" {
 				err = fx.db.Where("sales_return_id=?", row.ID).Delete(&SalesReturnInventoryEffect{}).Error
 			} else {
 				err = fx.db.Where("ref_order_id=?", row.OrderID).Delete(&inventory.InventoryChangeLog{}).Error

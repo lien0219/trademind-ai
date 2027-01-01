@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { businessCatalog, columnLookup, packCatalog } from '../translationCatalog';
 import routes from '../../../config/routes';
-import { supportedLanguages, translateMessage, hasTranslation, tenantBusinessTranslations } from '../dictionaries';
+import { productionCatalog, supportedLanguages, translateMessage, hasTranslation, tenantBusinessTranslations } from '../dictionaries';
 import { interfaceTranslations } from '../interfaceTranslations';
 import { loginTranslations } from '../loginTranslations';
 import { tenantMemberTranslations } from '../tenantMemberTranslations';
@@ -44,6 +44,14 @@ describe('six-language navigation coverage', () => {
       expect(keys.map((key) => lookup(key, column))).toEqual(keys.map((key) => rows[key][column]));
       expect(lookup('__missing_source__', column)).toBeUndefined();
     }
+  });
+
+  it('packs legacy keys and business overrides with the same locale precedence', () => {
+    const keys = Object.keys(productionCatalog());
+    const lookup = columnLookup(packCatalog(productionCatalog()));
+    supportedLanguages.slice(1).forEach((language, column) => {
+      expect(keys.map((key) => lookup(key, column))).toEqual(keys.map((key) => translateMessage(language, key)));
+    });
   });
 
   const routeNames = collectNames(routes as any[]);

@@ -60,6 +60,8 @@ func syncPayload(raw []byte) any {
 	return maskSyncSecrets(data)
 }
 
+var syncKeySeparators = strings.NewReplacer("_", "", "-", "", ".", "")
+
 func maskSyncSecrets(value any) any {
 	switch x := value.(type) {
 	case string:
@@ -71,7 +73,10 @@ func maskSyncSecrets(value any) any {
 	case map[string]any:
 		for k, child := range x {
 			key := strings.ToLower(strings.TrimSpace(k))
-			sensitive := strings.Contains(key, "token") || strings.Contains(key, "credential")
+			compact := syncKeySeparators.Replace(key)
+			sensitive := strings.Contains(compact, "token") || strings.Contains(compact, "credential") ||
+				strings.Contains(compact, "accesskey") || strings.Contains(compact, "signature") ||
+				compact == "sign" || compact == "dsn" || compact == "connectionstring"
 			for _, marker := range safefields.DefaultSensitiveKeys {
 				if key == marker || marker != "code" && strings.Contains(key, marker) {
 					sensitive = true
@@ -95,7 +100,7 @@ func SyncDiagnostic(message string) string {
 		return ""
 	}
 	lower := strings.ToLower(message)
-	for _, marker := range []string{"bearer ", "authorization:", "token=", "token:", "token\"", "cookie:", "cookie=", "password", "api_key", "apikey", "api-key", "secret", "postgres://", "postgresql://", "redis://"} {
+	for _, marker := range []string{"bearer ", "authorization:", "authorization=", "accesskey", "access_key", "access-key", "signature=", "signature:", "sign=", "sign:", "rediss://", "mysql://", "connectionstring", "dsn=", "cookie\"", "token=", "token:", "token\"", "cookie:", "cookie=", "password", "api_key", "apikey", "api-key", "secret", "postgres://", "postgresql://", "redis://"} {
 		if strings.Contains(lower, marker) {
 			switch {
 			case strings.HasPrefix(message, blockedByUnknown):

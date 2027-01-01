@@ -5,9 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
-	"io"
 	"log/slog"
-	"net"
 	"strings"
 	"time"
 
@@ -16,7 +14,6 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/productpublish"
-	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/tasklease"
 	platformp "github.com/trademind-ai/trademind/backend/internal/providers/platform"
 	platformdouyin "github.com/trademind-ai/trademind/backend/internal/providers/platform/douyinshop"
@@ -101,6 +98,7 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 		}
 	}
 
+	var prepared *inventoryWriteTarget
 	fail := func(msg string) error {
 		fin := time.Now().UTC()
 		finishCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
@@ -111,8 +109,22 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 			if taskRow.ProductSKUID == nil || taskRow.PublicationSKUID == nil {
 				return nil
 			}
+			if prepared != nil {
+				if err := prepared.validate(tx, true); err != nil {
+					// A refusal is still final, but the new binding does not
+					// own the previous account's failure ledger entry.
+					if errors.Is(err, errListingChanged) {
+						return nil
+					}
+					return err
+				}
+			}
 			var row productpublish.ProductPublicationSKU
-			res := tx.Select("stock").Where("id=? AND publication_id=? AND product_sku_id=?", *taskRow.PublicationSKUID, taskRow.PublicationID, taskRow.ProductSKUID).Limit(1).Find(&row)
+			res := tx.Select("product_publication_skus.stock").
+				Joins("JOIN product_publications pp ON pp.id=product_publication_skus.publication_id AND pp.deleted_at IS NULL").
+				Where("product_publication_skus.id=? AND pp.id=? AND product_publication_skus.product_sku_id=?", *taskRow.PublicationSKUID, taskRow.PublicationID, taskRow.ProductSKUID).
+				Where("pp.tenant_id=? AND pp.shop_id=? AND pp.product_id=? AND pp.platform=?", taskRow.TenantID, taskRow.ShopID, taskRow.ProductID, taskRow.Platform).
+				Limit(1).Find(&row)
 			if res.Error != nil || row.Stock == nil {
 				return res.Error
 			}
@@ -162,8 +174,11 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 		return fail("task missing product SKU binding")
 	}
 	skuUUID := *taskRow.ProductSKUID
-	var sku product.ProductSKU
-	if err := s.DB.WithContext(ctx).Select("product_skus.id, product_skus.sku_code").Joins("JOIN products ON products.id = product_skus.product_id AND products.deleted_at IS NULL AND products.status<>?", product.StatusArchived).
+	var sku struct {
+		product.ProductSKU `gorm:"embedded"`
+		ParentUpdatedAt    time.Time
+	}
+	if err := s.DB.WithContext(ctx).Model(&product.ProductSKU{}).Select("product_skus.id, product_skus.sku_code, product_skus.updated_at, product_skus.stock, products.updated_at AS parent_updated_at").Joins("JOIN products ON products.id = product_skus.product_id AND products.deleted_at IS NULL AND products.status<>?", product.StatusArchived).
 		First(&sku, "product_skus.id = ? AND product_skus.product_id = ? AND products.tenant_id = ?", skuUUID, taskRow.ProductID, taskRow.TenantID).Error; err != nil {
 		return fail("product sku not found")
 	}
@@ -179,11 +194,11 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 		return fail("listing sku row not found")
 	}
 	var pub productpublish.ProductPublication
-	if err := s.DB.WithContext(ctx).Select("id, tenant_id, shop_id, platform, external_product_id").Where("id = ? AND product_id = ? AND deleted_at IS NULL", psku.PublicationID, taskRow.ProductID).First(&pub).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Select("id, tenant_id, shop_id, platform, external_product_id, updated_at, status").Where("id = ? AND product_id = ? AND deleted_at IS NULL", psku.PublicationID, taskRow.ProductID).First(&pub).Error; err != nil {
 		return fail("publication snapshot not found")
 	}
 	if psku.ProductSKUID == nil || *psku.ProductSKUID != skuUUID || taskRow.PublicationID != nil && pub.ID != *taskRow.PublicationID ||
-		pub.TenantID != taskRow.TenantID || pub.ShopID != taskRow.ShopID || !strings.EqualFold(pub.Platform, taskRow.Platform) {
+		strings.EqualFold(pub.Status, "archived") || pub.TenantID != taskRow.TenantID || pub.ShopID != taskRow.ShopID || !strings.EqualFold(pub.Platform, taskRow.Platform) {
 		return fail("inventory publication binding changed")
 	}
 	if err := productpublish.ValidateDouyinSKUBindingForInventorySync(pub.Platform, psku.ExternalSKUID, psku.BindStatus); err != nil {
@@ -199,11 +214,7 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 		return fail("external product id missing")
 	}
 
-	var scopedShop shop.Shop
-	if err := s.DB.WithContext(ctx).Select("id").Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", taskRow.ShopID, taskRow.TenantID).First(&scopedShop).Error; err != nil {
-		return fail("shop not found")
-	}
-	shopRow, auth, err := s.Shops.PlainAuthForProviderCtx(ctx, scopedShop.ID)
+	shopRow, auth, revision, err := s.Shops.ProviderAuthSnapshot(ctx, taskRow.TenantID, taskRow.ShopID)
 	if err != nil {
 		return fail("inventory shop authorization unavailable")
 	}
@@ -240,7 +251,12 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 	runCtx, cancel := context.WithTimeout(ctx, timeout)
 	defer cancel()
 
-	if err := s.validateInventoryLease(runCtx, taskID, workerID, claim); err != nil {
+	target := inventoryWriteTarget{task: taskRow, store: shopRow, auth: revision, sku: &sku.ProductSKU, productUpdatedAt: sku.ParentUpdatedAt, pub: &pub, line: &psku}
+	prepared = &target
+	if err := target.validate(s.DB.WithContext(runCtx), false); err != nil {
+		return fail("inventory binding changed before provider call")
+	}
+	if err := s.validateInventoryLease(runCtx, taskRow, workerID, claim); err != nil {
 		if !errors.Is(err, tasklease.ErrLeaseLost) {
 			return fail("inventory lease check failed before provider call")
 		}
@@ -262,16 +278,15 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 	defer stopSave()
 	ctx = saveCtx
 	if err != nil {
-		if runCtx.Err() != nil || inventoryOutcomeUncertain(err) {
-			s.ObserveInventory(taskRow.Platform, "push", "unknown_result", "unknown_result", "provider_timeout", 1, time.Since(start))
+		if inventoryOutcomeUncertain(err) {
+			s.ObserveInventory(taskRow.Platform, "push", "unknown_result", "unknown_result", "provider_unconfirmed", 1, time.Since(start))
 			return s.finishUnknown(ctx, taskRow, workerID, claim, "provider response unconfirmed")
 		}
 		if errors.Is(err, platformp.ErrPlatformInventorySyncPermissionDenied) {
 			return fail("inventory push permission denied")
 		}
-		if strings.HasPrefix(err.Error(), "platform inventory config incomplete:") ||
-			strings.HasPrefix(err.Error(), "platform config incomplete:") || err.Error() == "shop is not authorized" {
-			return fail("inventory provider configuration incomplete")
+		if notSent, _ := platformp.InventoryFailureKnown(err); notSent {
+			return fail("inventory provider request not sent")
 		}
 		var de *platformdouyin.Error
 		if errors.As(err, &de) {
@@ -279,8 +294,8 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 		}
 		return fail("inventory provider rejected request")
 	}
-	if res == nil || res.Stock < 0 || res.Stock != taskRow.TargetStock || (strings.TrimSpace(res.ExternalSKUID) != "" && !strings.EqualFold(strings.TrimSpace(res.ExternalSKUID), extSK)) ||
-		(strings.TrimSpace(res.ExternalProductID) != "" && strings.TrimSpace(res.ExternalProductID) != extPID) {
+	if res == nil || res.Stock < 0 || res.Stock != taskRow.TargetStock || strings.TrimSpace(res.ExternalSKUID) != extSK ||
+		strings.TrimSpace(res.ExternalProductID) != extPID {
 		return s.finishUnknown(ctx, taskRow, workerID, claim, "provider response mismatch")
 	}
 	if st := strings.TrimSpace(res.Status); !strings.EqualFold(st, "success") {
@@ -296,12 +311,11 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 	}
 	fin := time.Now().UTC()
 	err = s.finishInventorySyncTask(ctx, taskRow, workerID, claim, map[string]any{"status": StatusSuccess, "finished_at": fin, "output": datatypes.JSON(outJSON), "error_message": ""}, func(tx *gorm.DB) error {
+		if err := target.validate(tx, true); err != nil {
+			return err
+		}
 		r := tx.Model(&productpublish.ProductPublicationSKU{}).Where("id=? AND publication_id=? AND product_sku_id=? AND external_sku_id=? AND updated_at=?", psku.ID, pub.ID, skuUUID, psku.ExternalSKUID, psku.UpdatedAt).
-			Where("EXISTS (SELECT 1 FROM product_publications WHERE id=? AND tenant_id=? AND shop_id=? AND product_id=? AND external_product_id=? AND platform=? AND deleted_at IS NULL)", pub.ID, taskRow.TenantID, taskRow.ShopID, taskRow.ProductID, pub.ExternalProductID, pub.Platform).
 			Where("COALESCE(bind_status,'')=?", psku.BindStatus).
-			Where("EXISTS (SELECT 1 FROM shops WHERE id=? AND tenant_id=? AND status=? AND auth_status=? AND platform=? AND COALESCE(external_shop_id,'')=? AND deleted_at IS NULL)", shopRow.ID, taskRow.TenantID, shopRow.Status, shopRow.AuthStatus, shopRow.Platform, shopRow.ExternalShopID).
-			Where("EXISTS (SELECT 1 FROM product_skus WHERE id=? AND product_id=? AND COALESCE(sku_code,'')=?)", skuUUID, taskRow.ProductID, sku.SKUCode).
-			Where("EXISTS (SELECT 1 FROM products WHERE id=? AND tenant_id=? AND status<>? AND deleted_at IS NULL)", taskRow.ProductID, taskRow.TenantID, product.StatusArchived).
 			Updates(map[string]any{"stock": stockOut, "updated_at": fin})
 		if r.Error != nil {
 			return r.Error
@@ -360,23 +374,15 @@ func (s *Service) finishUnknown(ctx context.Context, t *InventorySyncTask, worke
 	return errors.New(msg)
 }
 
-// Adapters may wrap transport errors or return a bounded HTTP category.
-// A dropped response after a write is never a confirmed rejection.
+// Unclassified errors after calling an adapter never establish a refusal.
 func inventoryOutcomeUncertain(err error) bool {
+	if err == nil {
+		return false
+	}
 	var de *platformdouyin.Error
-	var network net.Error
-	if errors.As(err, &de) && de.UnknownResult || errors.As(err, &network) || errors.Is(err, io.EOF) ||
-		errors.Is(err, io.ErrUnexpectedEOF) || errors.Is(err, context.Canceled) {
+	if errors.Is(err, platformp.ErrInventoryUnconfirmed) || errors.As(err, &de) && de.UnknownResult {
 		return true
 	}
-	message := strings.ToLower(err.Error())
-	if isInventoryTimeout(message) {
-		return true
-	}
-	for _, hint := range []string{"timed out", "connection reset", "broken pipe", "eof", "http 5", "http status 5", "upstream error", "empty listings items response", "invalid json", "invalid character", "unexpected end of json", "cannot unmarshal", "response body", "context canceled", "context cancelled"} {
-		if strings.Contains(message, hint) {
-			return true
-		}
-	}
-	return false
+	_, known := platformp.InventoryFailureKnown(err)
+	return !known
 }

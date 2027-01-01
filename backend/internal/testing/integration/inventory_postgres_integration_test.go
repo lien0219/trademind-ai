@@ -36,6 +36,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/pkg/model"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/response"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/security"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/tasklease"
 	"github.com/trademind-ai/trademind/backend/internal/testing/postgrestest"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -592,7 +593,7 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 		}
 		var raw []byte
 		require.NoError(t, pool.QueryRowContext(t.Context(), "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) "+q.sql, q.args...).Scan(&raw))
-		checkDashboardPlan(t, raw, name, rows, required, excluded)
+		checkDashboardPlan(t, raw, name, rows, len(q.args), required, excluded)
 	}
 	record = false
 	for i, q := range queries {
@@ -761,6 +762,7 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	require.NoError(t, err)
 	require.Len(t, details.RecentTasks, 10)
 	require.Len(t, queries, 2)
+	explain(queries[0], "sync_batch_detail", 1, []string{"inventory_sync_batches", "inventory_sync_tasks"}, []string{"inventory_change_logs"})
 	explain(queries[1], "sync_task_page", 10, []string{"inventory_sync_tasks"}, []string{"inventory_change_logs"})
 	require.Zero(t, pool.Stats().InUse)
 	exceptions := &orderexception.Service{DB: db}
@@ -874,6 +876,64 @@ func seedDashboardDrafts(t *testing.T, db *gorm.DB, tenant int64) {
 	}
 }
 
+func waitForBlockedWriters(ctx context.Context, db *gorm.DB, pid, want int) (int, error) {
+	waitCtx, stop := context.WithTimeout(ctx, 10*time.Second)
+	defer stop()
+	var waiting int
+	var probeErr error
+	for waiting < want {
+		probeErr = db.WithContext(waitCtx).Raw(`WITH RECURSIVE blocked(pid) AS (
+			SELECT CAST(? AS integer)
+			UNION
+			SELECT a.pid FROM pg_stat_activity a JOIN blocked b ON b.pid = ANY(pg_blocking_pids(a.pid))
+			WHERE a.datname=current_database() AND a.wait_event_type='Lock'
+		) SELECT count(*)-1 FROM blocked`, pid).Row().Scan(&waiting)
+		if probeErr != nil || waiting >= want {
+			break
+		}
+		time.Sleep(10 * time.Millisecond)
+	}
+	return waiting, probeErr
+}
+
+func TestInventoryPostgresHeartbeatCannotReviveLeaseAfterRowWait(t *testing.T) {
+	db := postgrestest.Require(t).DB
+	require.NoError(t, db.AutoMigrate(&inventory.InventorySyncTask{}))
+	ctx, cancel := context.WithTimeout(t.Context(), 20*time.Second)
+	defer cancel()
+	worker, execution := "delayed-worker", uuid.NewString()
+	until := time.Now().UTC().Add(time.Minute)
+	task := inventory.InventorySyncTask{TenantID: 910306, ShopID: uuid.New(), ProductID: uuid.New(), Platform: "mock", TaskType: inventory.TaskTypeInventorySync, Status: inventory.StatusRunning, Mode: "manual", LockedBy: &worker, ExecutionID: &execution, LockVersion: 3, LockedUntil: &until}
+	require.NoError(t, db.Create(&task).Error)
+	blocker := db.WithContext(ctx).Begin()
+	require.NoError(t, blocker.Error)
+	defer blocker.Rollback()
+	var pid int
+	require.NoError(t, blocker.Raw("SELECT pg_backend_pid() FROM inventory_sync_tasks WHERE id=? FOR UPDATE", task.ID).Row().Scan(&pid))
+	done := make(chan error, 1)
+	go func() {
+		done <- tasklease.RenewHeartbeat(ctx, db, task.TableName(), inventory.StatusRunning, task.ID, worker, uuid.MustParse(execution), 3, time.Minute)
+	}()
+	waiting, probeErr := waitForBlockedWriters(ctx, db, pid, 1)
+	// Set the deadline after the renewal began but before it can own the
+	// row. A timestamp captured before waiting would resurrect this lease.
+	expiry := time.Now().UTC().Truncate(time.Microsecond)
+	saveErr := blocker.Model(&inventory.InventorySyncTask{}).Where("id=?", task.ID).UpdateColumn("locked_until", expiry).Error
+	commitErr := blocker.Commit().Error
+	renewErr := <-done
+	require.NoError(t, probeErr)
+	require.Equal(t, 1, waiting)
+	require.NoError(t, saveErr)
+	require.NoError(t, commitErr)
+	require.ErrorIs(t, renewErr, tasklease.ErrLeaseLost)
+	var current inventory.InventorySyncTask
+	require.NoError(t, db.First(&current, "id=?", task.ID).Error)
+	require.NotNil(t, current.LockedUntil)
+	require.True(t, expiry.Equal(*current.LockedUntil))
+	require.Nil(t, current.HeartbeatAt)
+	writeIntegrationSummary(t, "blocked_writers 1 expired_renewal_rejected 1")
+}
+
 func TestInventoryPostgresOverlappingThresholdsRollbackEntireSelection(t *testing.T) {
 	db := postgrestest.Require(t).DB
 	require.NoError(t, database.AutoMigrate(db))
@@ -920,6 +980,15 @@ func TestInventoryPostgresOverlappingThresholdsRollbackEntireSelection(t *testin
 		requests[i], responses[i] = request(actor, "update", inventory.StockSettingsBatchUpdateBody{StockSettingsBatchPreviewBody: filter,
 			WarningStock: 8 + i, SafetyStock: 1, ScopeDigest: preview.Data.ScopeDigest, Confirm: true})
 	}
+	untouched := product.ProductSKU{ProductID: item.ID, SKUCode: "INVPG-UNSELECTED", Stock: skus[0].Stock}
+	require.NoError(t, db.Create(&untouched).Error)
+	// A start barrier alone also passes with sequential requests. Hold the
+	// common SKU until PostgreSQL sees both writers waiting in its lock chain.
+	blocker := db.WithContext(ctx).Begin()
+	require.NoError(t, blocker.Error)
+	defer blocker.Rollback()
+	var pid int
+	require.NoError(t, blocker.Raw("SELECT pg_backend_pid() FROM product_skus WHERE id=? FOR UPDATE", skus[1].ID).Row().Scan(&pid))
 	start := make(chan struct{})
 	var workers sync.WaitGroup
 	for _, c := range requests {
@@ -929,12 +998,24 @@ func TestInventoryPostgresOverlappingThresholdsRollbackEntireSelection(t *testin
 		})
 	}
 	close(start)
+	started := time.Now()
+	waiting, probeErr := waitForBlockedWriters(ctx, db, pid, len(requests))
+	releaseErr := blocker.Rollback().Error
 	workers.Wait()
+	elapsed := time.Since(started)
+	require.NoError(t, releaseErr)
+	require.NoError(t, probeErr)
+	require.Equal(t, len(requests), waiting)
 	require.ElementsMatch(t, []int{http.StatusOK, http.StatusBadRequest}, []int{responses[0].Code, responses[1].Code},
 		"overlapping writes: %s / %s", responses[0].Body.String(), responses[1].Body.String())
 	var shared product.ProductSKU
 	require.NoError(t, db.First(&shared, "id=?", skus[1].ID).Error)
 	require.Equal(t, skus[1].Stock, shared.Stock)
+	var excluded product.ProductSKU
+	require.NoError(t, db.First(&excluded, "id=?", untouched.ID).Error)
+	require.Equal(t, untouched.Stock, excluded.Stock)
+	require.Equal(t, untouched.WarningStock, excluded.WarningStock)
+	require.Equal(t, untouched.SafetyStock, excluded.SafetyStock)
 	for i, original := range []product.ProductSKU{skus[0], third} {
 		var got product.ProductSKU
 		require.NoError(t, db.First(&got, "id=?", original.ID).Error)
@@ -962,6 +1043,7 @@ func TestInventoryPostgresOverlappingThresholdsRollbackEntireSelection(t *testin
 	var audits int64
 	require.NoError(t, db.Model(&operationlog.OperationLog{}).Where("tenant_id=? AND action=?", tenant, "inventory.stock_alert.batch_update").Count(&audits).Error)
 	require.EqualValues(t, 1, audits)
+	writeIntegrationSummary(t, fmt.Sprintf("blocked_writers %d overlap_wall_ms %d successful_audits %d revoked_requests_denied 2", waiting, elapsed.Milliseconds(), audits))
 }
 
 func TestInventoryPostgresThresholdRaceAndConcurrentRecovery(t *testing.T) {

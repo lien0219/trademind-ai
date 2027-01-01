@@ -305,7 +305,7 @@ func (s *Service) ListReturnableItems(ctx context.Context, tenantID int64, order
 	for _, item := range orderItems {
 		deduct := deducted[item.ID]
 		remaining := deduct.Quantity - restored[item.ID] - allocated[item.ID]
-		if remaining <= 0 || item.ProductSKUID == nil || deduct.ProductSKUID == uuid.Nil || deduct.WarehouseID == nil || *deduct.WarehouseID != *orderRow.WarehouseID {
+		if remaining <= 0 || item.ProductSKUID == nil || *item.ProductSKUID != deduct.ProductSKUID || deduct.ProductSKUID == uuid.Nil || deduct.WarehouseID == nil || *deduct.WarehouseID != *orderRow.WarehouseID {
 			continue
 		}
 		out.List = append(out.List, ReturnableItem{
@@ -470,7 +470,8 @@ func verifyReturnReceipts(tx *gorm.DB, row *SalesReturn) error {
 	}
 	effects := scope().Joins("JOIN sales_return_inventory_effects e ON e.tenant_id=r.tenant_id AND e.sales_return_id=r.id").Select("COUNT(*)")
 	err := scope().Joins("JOIN sales_return_items i ON i.sales_return_id=r.id AND i.tenant_id=r.tenant_id").
-		Joins(`LEFT JOIN sales_return_inventory_effects e ON e.tenant_id=r.tenant_id AND e.sales_return_id=r.id AND e.sales_return_item_id=i.id
+		Joins("LEFT JOIN order_items oi ON oi.id=i.order_item_id AND oi.order_id=r.order_id AND oi.product_sku_id=i.product_sku_id").
+		Joins(`LEFT JOIN sales_return_inventory_effects e ON oi.id IS NOT NULL AND e.tenant_id=r.tenant_id AND e.sales_return_id=r.id AND e.sales_return_item_id=i.id
 			AND e.order_id=r.order_id AND e.order_item_id=i.order_item_id AND e.warehouse_id=r.warehouse_id
 			AND e.product_sku_id=i.product_sku_id AND e.quantity=i.quantity AND e.quantity>0 AND e.disposition=i.disposition
 			AND e.business_event_key=('sales_return:' || r.id || ':' || i.id)`).

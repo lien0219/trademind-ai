@@ -321,21 +321,33 @@ jobs:
           cache: true
           cache-dependency-path: backend/go.sum
 
-      - name: PostgreSQL migration tests
-        run: pnpm test:db
-
       - name: Setup Node.js
+        id: integration-setup
         uses: actions/setup-node@v6
         with:
           node-version: 20
           cache: pnpm
 
+      - name: PostgreSQL migration tests
+        run: pnpm test:db
+
       - name: PostgreSQL inventory integration tests
-        run: pnpm test:db:inventory && pnpm test:db:inventory:race
+        if: ${{ !cancelled() && steps.integration-setup.outcome == 'success' }}
+        run: |
+          pnpm test:db:inventory
+          awk '/^- Test.* \/ (dashboard aggregate |blocked_writers |cashflow )/ {print}' "$GITHUB_STEP_SUMMARY"
+
+      - name: PostgreSQL inventory integration race
+        if: ${{ !cancelled() && steps.integration-setup.outcome == 'success' }}
+        run: |
+          pnpm test:db:inventory:race
+          awk '/^- Test.* \/ (dashboard aggregate |blocked_writers |cashflow )/ {print}' "$GITHUB_STEP_SUMMARY"
 
       - name: Redis queue tests
+        if: ${{ !cancelled() && steps.integration-setup.outcome == 'success' }}
         run: pnpm test:redis
 
       - name: OAuth callback persistence and state security
+        if: ${{ !cancelled() && steps.integration-setup.outcome == 'success' }}
         working-directory: backend
         run: go test -race ./internal/modules/shop -run 'OAuth' -count=1

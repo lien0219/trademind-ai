@@ -4,6 +4,11 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- Fence inventory writes against stale leases, credential rotation and changed listings. Keep ambiguous marketplace responses under review.
+- Detect queue movements during reservation checks and verify batch details against current members. Reject inconsistent returns and out-of-range stock movements.
+- Release the cash flow read transaction before report calculations. Report isolated query costs and lock contention in CI.
+- Defer workspace discovery, reuse localized date formatting and invalidate stale inventory confirmations.
+
 - Protect reserved inventory messages during recovery, verify shop and listing identity at completion, and preserve review warnings alongside partial dispatch counts.
 - Show related listing attempts on demand, compact the Admin translation payload and logo, and defer image provider requests until dialogs open.
 - Reuse ordered ledger rows across multi-document reports and extend isolated query plans with dense SKU selections and join statistics.

@@ -241,12 +241,20 @@ func stockScopeDigest(query *gorm.DB, f stockSettingsFilter, actor *uuid.UUID, l
 	var count int64
 	var previous uuid.UUID
 	ids := make([]uuid.UUID, 0, size)
+	// Scan overwrites all fields, including NULLs. Encode synchronously before
+	// the next row, keeping the original JSON arrays and binding order.
+	var id, productID uuid.UUID
+	var warning, safety, overrideVersion, override sql.NullInt64
+	var state, auth, bindStatus sql.NullString
+	var changed, binding, shop, publication, bound, published, platform sql.NullString
+	fields := []any{&id, &productID, &warning, &safety, &changed, &binding, &shop, &publication, &bound, &published, &platform, &state, &auth, &bindStatus, &overrideVersion, &override}
+	skuFields, bindingFields := fields[:5], fields[5:]
+	ctx := query.Statement.Context
 	for rows.Next() {
-		var id, productID uuid.UUID
-		var warning, safety, overrideVersion, override sql.NullInt64
-		var state, auth, bindStatus sql.NullString
-		var changed, binding, shop, publication, bound, published, platform sql.NullString
-		if err := rows.Scan(&id, &productID, &warning, &safety, &changed, &binding, &shop, &publication, &bound, &published, &platform, &state, &auth, &bindStatus, &overrideVersion, &override); err != nil {
+		if err := ctx.Err(); err != nil {
+			return "", 0, nil, err
+		}
+		if err := rows.Scan(fields...); err != nil {
 			return "", 0, nil, err
 		}
 		if count == 0 || id != previous {
@@ -255,12 +263,12 @@ func stockScopeDigest(query *gorm.DB, f stockSettingsFilter, actor *uuid.UUID, l
 			}
 			count++
 			previous = id
-			if err := enc.Encode([]any{id, productID, warning, safety, changed}); err != nil {
+			if err := enc.Encode(skuFields); err != nil {
 				return "", 0, nil, err
 			}
 		}
 		if binding.Valid {
-			if err := enc.Encode([]any{binding, shop, publication, bound, published, platform, state, auth, bindStatus, overrideVersion, override}); err != nil {
+			if err := enc.Encode(bindingFields); err != nil {
 				return "", 0, nil, err
 			}
 		}

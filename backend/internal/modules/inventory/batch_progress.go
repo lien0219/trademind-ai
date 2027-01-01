@@ -227,6 +227,7 @@ func (s *Service) retryInventoryGroup(ctx context.Context, tasks []InventorySync
 	for i := range tasks {
 		tasks[i].LockVersion++
 		tasks[i].Status = StatusPending
+		tasks[i].ExecutionID = nil
 	}
 	if batch == nil {
 		return s.dispatchSyncRetry(ctx, tasks[0], tasks[0].BatchID, admin)
@@ -437,7 +438,7 @@ func checkListingAttempts(tx *gorm.DB, tenant int64, ids []uuid.UUID) error {
 		Where("candidate.tenant_id=? AND candidate.id IN ?", tenant, repository.UUIDSet(tx, ids)).
 		Where(`(sibling.status=? OR
 			(sibling.status=? AND SUBSTR(sibling.error_message,1,?)=?) OR
-			(sibling.status=? AND (sibling.created_at>=candidate.created_at OR sibling.finished_at>=candidate.created_at)))`,
+			(sibling.status=? AND (candidate.created_at IS NULL OR sibling.created_at IS NULL OR sibling.created_at>=candidate.created_at OR sibling.finished_at>=candidate.created_at)))`,
 			StatusRunning, StatusFailed, len(UnknownInventoryResult), UnknownInventoryResult, StatusSuccess).
 		Select("COALESCE(MAX(CASE sibling.status WHEN ? THEN 3 WHEN ? THEN 2 ELSE 1 END),0)", StatusFailed, StatusRunning).Row().Scan(&priority)
 	if err != nil {

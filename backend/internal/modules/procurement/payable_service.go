@@ -1,6 +1,7 @@
 package procurement
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -114,11 +115,18 @@ func readPayables(tx *gorm.DB, tenantID int64, orders []PurchaseOrder, writing b
 	for _, r := range returns {
 		credits[r.PurchaseOrderID] = append(credits[r.PurchaseOrderID], r)
 	}
+	ctx := tx.Statement.Context
 	for i := range orders {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		po := &orders[i]
-		sort.Slice(po.Items, func(i, j int) bool { return po.Items[i].ID.String() < po.Items[j].ID.String() })
+		sort.Slice(po.Items, func(i, j int) bool { return bytes.Compare(po.Items[i].ID[:], po.Items[j].ID[:]) < 0 })
 		row, ok := payableSources(po, goods[po.ID], credits[po.ID], now)
-		if !ok || !row.replay(ledger[po.ID], now) {
+		if !ok || !row.replay(ctx, ledger[po.ID], now) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			row = Payable{PurchaseOrderID: po.ID, PurchaseOrderNo: po.PurchaseOrderNo, SupplierID: po.SupplierID, Currency: po.Currency, Status: "blocked"}
 		}
 		result = append(result, row)
@@ -296,7 +304,10 @@ func (s *Service) RecordPayable(ctx context.Context, tenantID int64, id, actor u
 		}
 		out.ID = uuid.New()
 		out.CreatedAt = now
-		if !row.replay(append(row.Entries, out), now) {
+		if !row.replay(ctx, append(row.Entries, out), now) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return ErrPayableConflict
 		}
 		created := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&out)

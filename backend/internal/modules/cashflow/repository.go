@@ -76,8 +76,10 @@ func (s *Service) read(ctx context.Context, tx *gorm.DB, a Scope, q Query, now t
 }
 
 // Acquire the PostgreSQL snapshot before fixing the common UTC cutoff.
+const snapshotTimeout = 20 * time.Second
+
 func (s *Service) transaction(ctx context.Context, write bool, fn func(context.Context, *gorm.DB, time.Time) error) error {
-	ctx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	ctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
 	defer cancel()
 	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var now time.Time

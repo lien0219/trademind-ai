@@ -146,7 +146,7 @@ func (f *cashFacts) verifiedRefund(row ReconciliationRow, now time.Time) (int64,
 	return total, true
 }
 
-func receivableFor(row ReconciliationRow, facts []Transaction, cash *cashFacts, entries []ReceiptEntry, now time.Time) Receivable {
+func receivableFor(ctx context.Context, row ReconciliationRow, facts []Transaction, cash *cashFacts, entries []ReceiptEntry, now time.Time) Receivable {
 	blocked := Receivable{ReconciliationRow: row, State: "blocked"}
 	if row.Status != StatusMatched || row.OrderID == nil || row.SettlementAmountMinor == nil || *row.SettlementAmountMinor < 0 ||
 		row.OrderGrossMinor == nil || !validCurrency(row.Currency) || row.FirstSettledAt.IsZero() || row.LastSettledAt.After(now) {
@@ -168,7 +168,7 @@ func receivableFor(row ReconciliationRow, facts []Transaction, cash *cashFacts, 
 		return blocked
 	}
 	result := Receivable{ReconciliationRow: row, Refund: &refund, basis: basis}
-	if !result.replay(entries, now) {
+	if !result.replay(ctx, entries, now) {
 		return blocked
 	}
 	return result
@@ -229,7 +229,10 @@ func readReceivables(ctx context.Context, tx *gorm.DB, tenant int64, groups []gr
 		if row.OrderID != nil && g.ShopPlatform != "" && strings.EqualFold(g.ShopPlatform, row.Platform) {
 			evidence = cash[*row.OrderID]
 		}
-		rows = append(rows, receivableFor(row, transactions[g.ID], evidence, ledger[g.ID], now))
+		rows = append(rows, receivableFor(ctx, row, transactions[g.ID], evidence, ledger[g.ID], now))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	return rows, nil
 }
@@ -404,7 +407,10 @@ func (s *Service) RecordReceipt(ctx context.Context, tenant int64, scope Scope, 
 			CommandHash: receiptDigest(tenant, id, actor, in, r.basis, net)}
 		result.ID = uuid.New()
 		result.CreatedAt = s.now()
-		if !r.replay(append(r.Entries, result), result.CreatedAt) {
+		if !r.replay(ctx, append(r.Entries, result), result.CreatedAt) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return ErrConflict
 		}
 		saved := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&result)

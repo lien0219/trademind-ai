@@ -189,8 +189,15 @@ func doPOSTJSONStatus(ctx context.Context, c http.Client, rawURL string, body []
 		return nil, 0, err
 	}
 	defer res.Body.Close()
-	b, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
-	return b, res.StatusCode, nil
+	if !strings.HasSuffix(req.URL.Path, "/inventory/update") {
+		b, _ := io.ReadAll(io.LimitReader(res.Body, 4<<20))
+		return b, res.StatusCode, nil
+	}
+	b, err := io.ReadAll(io.LimitReader(res.Body, (4<<20)+1))
+	if len(b) > 4<<20 {
+		return nil, res.StatusCode, fmt.Errorf("tiktok response exceeds limit")
+	}
+	return b, res.StatusCode, err
 }
 
 // signedPOSTJSONStatus is like signedPOSTJSON but returns the HTTP status for caller-side retry / policy mapping.

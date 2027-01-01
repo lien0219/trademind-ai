@@ -9,6 +9,7 @@ import (
 
 	"github.com/google/uuid"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // ClaimResult holds execution identity after a successful task claim.
@@ -109,23 +110,36 @@ func RenewHeartbeat(ctx context.Context, db *gorm.DB, table, runningStatus strin
 	if lease <= 0 {
 		lease = 90 * time.Second
 	}
-	now := time.Now().UTC()
-	until := now.Add(lease)
-	res := db.WithContext(ctx).Table(table).
-		Where(`id = ? AND status = ? AND locked_by = ? AND execution_id = ? AND lock_version = ? AND locked_until >= ?`,
-			taskID, runningStatus, workerID, executionID.String(), leaseVersion, now).
-		Updates(map[string]any{
-			"locked_until": &until,
-			"heartbeat_at": &now,
-			"updated_at":   now,
-		})
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
-		return ErrLeaseLost
-	}
-	return nil
+	return db.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Take the row lock before reading the clock. A renewal blocked by a
+		// writer must never revive a lease that expired while waiting.
+		var locked []uuid.UUID
+		if err := tx.Table(table).Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id=? AND status=? AND locked_by=? AND execution_id=? AND lock_version=?", taskID, runningStatus, workerID, executionID.String(), leaseVersion).
+			Pluck("id", &locked).Error; err != nil {
+			return err
+		}
+		if len(locked) != 1 {
+			return ErrLeaseLost
+		}
+		now := time.Now().UTC()
+		until := now.Add(lease)
+		res := tx.Table(table).
+			Where(`id = ? AND status = ? AND locked_by = ? AND execution_id = ? AND lock_version = ? AND locked_until >= ?`,
+				taskID, runningStatus, workerID, executionID.String(), leaseVersion, now).
+			Updates(map[string]any{
+				"locked_until": &until,
+				"heartbeat_at": &now,
+				"updated_at":   now,
+			})
+		if res.Error != nil {
+			return res.Error
+		}
+		if res.RowsAffected == 0 {
+			return ErrLeaseLost
+		}
+		return nil
+	})
 }
 
 // ValidateLease verifies the worker still holds execution rights before writing results.

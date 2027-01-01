@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/glebarez/sqlite"
@@ -645,4 +646,17 @@ func TestReturnMovementReplayChecksSourceAndCumulativeReceipts(t *testing.T) {
 	require.Equal(t, 10, b.OnHand)
 	require.Equal(t, 2, b.Damaged)
 	require.Equal(t, 8, *sku.Stock)
+}
+
+func TestRestoreRejectsStockOverflowBeforeWriting(t *testing.T) {
+	require.Zero(t, (WarehouseStockBalance{OnHand: math.MinInt, Reserved: 1}).Available())
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.NoError(t, err)
+	require.NoError(t, fx.db.Model(&product.ProductSKU{}).Where("id=?", fx.sku.ID).UpdateColumn("stock", math.MaxInt).Error)
+	_, err = fx.service.RestoreInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{})
+	require.ErrorIs(t, err, ErrOrderInventoryState)
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 7, b.OnHand)
+	require.Equal(t, math.MaxInt, *sku.Stock)
 }

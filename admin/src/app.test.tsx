@@ -43,6 +43,25 @@ afterEach(() => {
 });
 
 describe('workspace header branding', () => {
+  it('reuses the same profile during a responsive remount and invalidates after a settings change', async () => {
+    const user = currentUser(42);
+    const original = { module: 'branding' as const, version: 1, inherited: false, values: { displayName: 'First brand' } };
+    const updated = { ...original, version: 2, values: { displayName: 'Second brand' } };
+    vi.mocked(getBusinessSettings).mockResolvedValueOnce(original).mockResolvedValueOnce(updated);
+    const desktop = render(renderWorkspaceBrand(user));
+    expect(await screen.findByText('First brand')).toBeInTheDocument();
+    desktop.unmount();
+    const mobile = render(renderWorkspaceBrand(user));
+    expect(await screen.findByText('First brand')).toBeInTheDocument();
+    expect(getBusinessSettings).toHaveBeenCalledTimes(1);
+    mobile.unmount();
+    vi.mocked(request).mockResolvedValueOnce({ code: 0, message: 'ok', data: updated });
+    await putBusinessSettings('branding', { expectedVersion: 1, values: updated.values });
+    render(renderWorkspaceBrand(user));
+    expect(await screen.findByText('Second brand')).toBeInTheDocument();
+    expect(getBusinessSettings).toHaveBeenCalledTimes(2);
+  });
+
   it('shows tenant branding from the read-only tenant settings endpoint', async () => {
     vi.mocked(getBusinessSettings).mockResolvedValue({
       module: 'branding',

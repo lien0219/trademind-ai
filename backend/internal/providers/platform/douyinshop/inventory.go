@@ -15,31 +15,31 @@ const MethodSKUSyncStock = "sku.syncStock"
 // Official Douyin OpenAPI (Phase 9): sku.syncStock — product_id, sku_id, stock_num (>=0), incremental=false.
 func (provider) SyncInventory(ctx context.Context, req platformp.SyncInventoryRequest) (*platformp.SyncInventoryResult, error) {
 	if req.ShopID == uuid.Nil {
-		return nil, NewError(CodeDouyinInventorySyncFailed, "shop id required", "", "", "")
+		return nil, platformp.InventoryNotSent(NewError(CodeDouyinInventorySyncFailed, "shop id required", "", "", ""))
 	}
 	if err := assertShopAuthorized(req.Auth); err != nil {
-		return nil, err
+		return nil, platformp.InventoryNotSent(err)
 	}
 
 	extPID := strings.TrimSpace(req.ExternalProductID)
 	extSKU := strings.TrimSpace(req.ExternalSKUID)
 	if extPID == "" {
-		return nil, NewError(CodeDouyinProductNotBound, "douyin product id not bound", "", "", "")
+		return nil, platformp.InventoryNotSent(NewError(CodeDouyinProductNotBound, "douyin product id not bound", "", "", ""))
 	}
 	if extSKU == "" {
-		return nil, NewError(CodeDouyinSKUNotBound, "douyin sku id not bound", "", "", "")
+		return nil, platformp.InventoryNotSent(NewError(CodeDouyinSKUNotBound, "douyin sku id not bound", "", "", ""))
 	}
 	if req.Stock < 0 {
-		return nil, NewError(CodeDouyinStockInvalid, "invalid stock quantity", "", "", "")
+		return nil, platformp.InventoryNotSent(NewError(CodeDouyinStockInvalid, "invalid stock quantity", "", "", ""))
 	}
 
 	client, cfg, err := ensureFreshClient(ctx, req.ShopID, req.Auth)
 	if err != nil {
 		_ = setAuthStatusMaybe(ctx, req.ShopID, "error")
-		return nil, mapInventorySyncError(err)
+		return nil, platformp.InventoryNotSent(mapInventorySyncError(err))
 	}
 	if err := validateInventorySyncConfig(cfg); err != nil {
-		return nil, err
+		return nil, platformp.InventoryNotSent(err)
 	}
 
 	params := map[string]any{
@@ -52,7 +52,16 @@ func (provider) SyncInventory(ctx context.Context, req platformp.SyncInventoryRe
 	var data map[string]any
 	if err := client.Do(ctx, MethodSKUSyncStock, params, &data); err != nil {
 		_ = setAuthStatusMaybe(ctx, req.ShopID, "error")
-		return nil, mapInventorySyncError(err)
+		if _, known := platformp.InventoryFailureKnown(err); known {
+			return nil, err
+		}
+		mapped := mapInventorySyncError(err)
+		var de *Error
+		if AsError(err, &de) && !de.UnknownResult && (de.AuthExpired || de.PermissionDenied || de.RateLimited ||
+			de.Code == CodeDouyinValidationFailed) {
+			return nil, platformp.InventoryRejected(mapped)
+		}
+		return nil, mapped
 	}
 
 	sum := platformp.TrimRawMap(map[string]any{
@@ -127,4 +136,9 @@ func mapInventorySyncError(err error) error {
 		return NewError(CodeDouyinInventoryRateLimited, "douyin inventory sync rate limited", "", SanitizeErrorText(err.Error()), "")
 	}
 	return NewError(CodeUnknownDouyinInventoryError, "douyin inventory sync failed", "", SanitizeErrorText(err.Error()), "")
+}
+
+// Classify before the shared HTTP retry policy sees a possibly applied write.
+func unknownStockResponse(requestID string) *Error {
+	return NewError(CodeDouyinUnknownResult, "inventory write outcome unconfirmed", "", "", requestID)
 }

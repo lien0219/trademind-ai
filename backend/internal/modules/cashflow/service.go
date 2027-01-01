@@ -86,19 +86,28 @@ func (s *Service) Overview(ctx context.Context, a Scope, q Query) (*Report, erro
 	if err != nil {
 		return nil, err
 	}
-	var result *Report
+	// Release the repeatable-read connection before CPU-only analysis.
+	// Keep the same database clock and total deadline for both phases.
+	ctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
+	defer cancel()
+	var docs []cashplan.Document
+	var asOf time.Time
 	err = s.transaction(ctx, false, func(ctx context.Context, tx *gorm.DB, now time.Time) error {
 		if !q.valid(now) {
 			return errInvalid
 		}
-		docs, err := s.read(ctx, tx, a, q, now)
-		if err != nil {
-			return err
-		}
-		result, err = analyze(ctx, a, q, now, docs)
-		return err
+		asOf = now
+		var readErr error
+		docs, readErr = s.read(ctx, tx, a, q, now)
+		return readErr
 	})
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return analyze(ctx, a, q, asOf, docs)
 }
 
 func describe(d cashplan.Document) Detail {

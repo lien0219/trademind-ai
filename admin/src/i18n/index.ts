@@ -64,10 +64,29 @@ export function isDateFormat(value: unknown): value is DateFormat {
   return typeof value === 'string' && (DATE_FORMATS as readonly string[]).includes(value);
 }
 
+// Reading preferences on every call still observes other tabs. Reuse only
+// Intl objects for an explicit zone, never tenant preferences or user data.
+let lastValidZone: string | undefined;
+let lastFormat: { language: AppLanguage; zone: string; formatter: Intl.DateTimeFormat } | undefined;
+
 function validTimeZone(value: unknown): value is string {
   if (typeof value !== 'string') return false;
-  try { new Intl.DateTimeFormat('en-US', { timeZone: value }); return true; }
-  catch { return false; }
+  if (value === lastValidZone) return true;
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: value });
+    lastValidZone = value;
+    return true;
+  } catch { return false; }
+}
+
+function dateFormatter(language: AppLanguage, zone?: string) {
+  if (zone && lastFormat?.language === language && lastFormat.zone === zone) return lastFormat.formatter;
+  const { hour12: _hour12, ...localeFormat } = dateFormats[language];
+  const formatter = new Intl.DateTimeFormat(language, {
+    ...localeFormat, calendar: 'gregory', numberingSystem: 'latn', hourCycle: 'h23', timeZone: zone,
+  });
+  if (zone) lastFormat = { language, zone, formatter };
+  return formatter;
 }
 
 export function readRegionalPreferences(): RegionalPreferences {
@@ -98,11 +117,7 @@ export function formatLocalizedDate(value:Date|string|number,language:AppLanguag
   const date=new Date(value);
   if (Number.isNaN(date.getTime())) return String(value);
   const preferences = readRegionalPreferences();
-  const { hour12: _hour12, ...localeFormat } = dateFormats[language];
-  const parts = new Intl.DateTimeFormat(language, {
-    ...localeFormat, calendar: 'gregory', numberingSystem: 'latn', hourCycle: 'h23',
-    timeZone: timeZone || preferences.timeZone,
-  }).formatToParts(date);
+  const parts = dateFormatter(language, timeZone || preferences.timeZone).formatToParts(date);
   const part = (type: Intl.DateTimeFormatPartTypes) => parts.find(item => item.type === type)?.value || '';
   const fields = { YYYY: part('year'), MM: part('month'), DD: part('day') };
   const formattedDate = preferences.dateFormat.replace(/YYYY|MM|DD/g, key => fields[key as keyof typeof fields]);

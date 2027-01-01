@@ -1326,23 +1326,25 @@ const tenantSafetyTranslations: Record<string,[string,string,string,string,strin
   '保存失败；请刷新以避免覆盖其他管理员的更改': ['Save failed. Refresh to avoid overwriting changes by another administrator.', '保存できませんでした。ほかの管理者の変更を上書きしないよう更新してください。', '儲存失敗；請重新整理以免覆蓋其他管理員的變更', '저장에 실패했습니다. 다른 관리자의 변경 내용을 덮어쓰지 않도록 새로고침하세요.', 'บันทึกไม่สำเร็จ รีเฟรชเพื่อหลีกเลี่ยงการเขียนทับการเปลี่ยนแปลงของผู้ดูแลคนอื่น'],
 };
 const column: Record<TargetLanguage, number> = { 'en-US': 0, 'ja-JP': 1, 'zh-TW': 2, 'ko-KR': 3, 'th-TH': 4 };
+// Resolve overrides once during the production build. Keep the small base
+// dictionaries as the fallback for keys that exist in only some locales.
+export function productionCatalog(): Record<string, readonly string[]> {
+  return Object.assign(Object.create(null), additionalTranslations, commonUITranslations,
+    tenantBusinessTranslations, businessCatalog(), tenantSafetyTranslations);
+}
 let businessLookup: ReturnType<typeof columnLookup> | undefined;
 function createBusinessLookup() {
   if (typeof __TM_TRANSLATION_COLUMNS__ !== 'undefined') {
     return columnLookup(__TM_TRANSLATION_COLUMNS__);
   }
-  const rows = businessCatalog();
+  const rows = productionCatalog();
   return (source: string, locale: number) => rows[source]?.[locale];
 }
-let legacy: Record<string, readonly string[]> | undefined;
 function lookup(language: TargetLanguage, source: string): string | undefined {
   const locale = column[language];
-  if (Object.prototype.hasOwnProperty.call(tenantSafetyTranslations, source)) return tenantSafetyTranslations[source][locale];
   businessLookup ??= createBusinessLookup();
   const value = businessLookup(source, locale);
   if (value !== undefined) return value;
-  legacy ??= Object.assign(Object.create(null), additionalTranslations, commonUITranslations, tenantBusinessTranslations);
-  if (legacy?.[source]) return legacy[source][locale];
   const base = dictionaries[language];
   return Object.prototype.hasOwnProperty.call(base, source) ? base[source] : undefined;
 }

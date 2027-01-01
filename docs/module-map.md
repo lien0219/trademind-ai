@@ -2,6 +2,14 @@
 
 本文件用于帮助开发者和 AI Agent 判断“改一个点时还要检查哪些关联内容”。遇到不确定的改动，先查本表，再读取对应代码和文档。
 
+## 库存与资金故障定位
+
+| 现象 | 从以下入口交叉核对 |
+| --- | --- |
+| 提交未确认或旧任务重现 | `inventory/service.go`、`batch_progress.go`、`worker_consumer.go`、`lease.go`、`pkg/taskqueue/reliable.go`，按租户、任务、版本、批次和执行 ID 对照 [回收与核对](TASK_RELIABILITY_DESIGN.md) |
+| 平台结果未知或目标变化 | `providers/platform/inventory_sync.go` 和各适配器、`shop.ProviderAuthSnapshot`、`inventory/write_target.go`、`run_worker.go`、`queries.go`、Admin `inventorySyncResult.tsx` |
+| 摘要或报表成本变化 | `testing/integration/read_plan_test.go`、`inventory_postgres_integration_test.go`、`procurement/payable_service.go`、`settlement/receivable_service.go`、`cashflow/service.go`，按相同分布对照 [隔离计划](DASHBOARD_OVERVIEW_DESIGN.md#计划和任务窗口的核验) |
+
 ## 通用原则
 
 - 改代码时同步检查配置、示例、Docker、CI、文档和前端展示。
@@ -32,7 +40,7 @@
 | 企业配置与个人偏好布局 | `Tenant/BusinessSettings`、`Tenant/PersonalPreferences`、`TmPageContainer`、`SectionCard`、`layoutTokens`、`admin/e2e/specs/tenant-management.spec.ts` / `localization.spec.ts`；页头与正文共用居中内容轨道，栅格必须铺满可用宽度，避免自动外边距导致收缩；检查五档视口及 1920 / 2560px 宽屏、控件最小可读宽度、标题栏上下净空与状态 / 历史操作对齐、提示与操作区间距；保留配置字段、版本、导入预览、权限与保存行为。 |
 | 六语言与个人显示偏好 | `admin/src/i18n`、`components/LocaleBoundary`、`app.tsx`、`AppTopNav`、`Tenant/PersonalPreferences`、`utils/formatTime.ts`、`services/request.ts`、`tenantconfig/schema.go` / `personal.go`、`admin/e2e/specs/localization.spec.ts`、严格 i18n 审计；检查六语言资源、插值、热切换与持久化、过期租户响应、日期格式与时区、原始币种及 API 原始错误原因。翻译不能改变改密/预检/幂等分支；局部字典通过不能代表全站严格审计通过。 |
 | 数据库模型 / 自动迁移 | `backend/internal/modules/**/model`、`backend/internal/database`、`docs/architecture.md`、`docs/PROGRESS.md` |
-| Admin 翻译与首屏 | `admin/.umirc.ts`、`src/i18n/{translationCatalog,dictionaries}.ts`、`src/favicon.png`、`src/hooks/useImageProviders.ts`。核对 `dictionaries.test.ts`、`scripts/i18n-audit.mjs`、`product-draft-navigation.spec.ts` 和[冷载口径](DASHBOARD_OVERVIEW_DESIGN.md#前端)。 |
+| Admin 翻译与首屏 | `admin/.umirc.ts`、`src/i18n/{translationCatalog,dictionaries}.ts`、`src/favicon.png`、`src/hooks/useImageProviders.ts`。核对 `dictionaries.test.ts`、`admin/scripts/i18n-audit.mjs`、`product-draft-navigation.spec.ts` 和[冷载口径](DASHBOARD_OVERVIEW_DESIGN.md#前端)。 |
 | 库存投递与核对 | 查 `inventory/{service,batch_progress,lease,run_worker,worker_consumer}.go`、`pkg/taskqueue/reliable.go`、`pkg/tasklease/lease.go`、`taskcenter/{mapper,service_commands,service_list}.go`、`orderexception/{page,handler}.go`、`admin/src/utils/inventorySyncResult.tsx` 和 `pages/Inventory/SyncTasks`。先读[人工核对顺序](TASK_RELIABILITY_DESIGN.md#诊断与计数)。覆盖 `alerts_list_test.go`、`sync_worker_retry_postgres_test.go` 和 `inventory-center.spec.ts`。 |
 | 隔离计划与账本成本 | `internal/testing/integration/{read_plan_test,inventory_postgres_integration_test}.go`、`inventory/{stock_settings_batch,alert_scope}.go`、`procurement/payable_service.go`、`settlement/receivable_service.go`、`cashflow/{service,analysis,snapshot}.go`。按[计划核验口径](DASHBOARD_OVERVIEW_DESIGN.md#计划和任务窗口的核验)对照命中数、扫描与汇总范围。 |
 | 订单恢复及退货收货 | `inventory/{order_inventory,warehouse_stock}.go` 核对库存效应、变更记录和流水，`salesreturn/service.go` 核对实物收货明细和售后效应。验证订单行重绑、部分退回、残次品、冲突与重复完成。 |

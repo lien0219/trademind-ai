@@ -1,6 +1,7 @@
 package procurement
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -278,6 +279,10 @@ func TestPayableReplayRejectsDamagedEvidenceOutsideRequestHash(t *testing.T) {
 	replayed, err := fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
 	require.NoError(t, err)
 	require.Equal(t, original.RequestHash, replayed.RequestHash)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	copyRow := *row
+	require.False(t, copyRow.replay(cancelled, []PayableEntry{*original}, time.Now().Add(24*time.Hour)))
 	require.Equal(t, original.Reference, replayed.Reference)
 	_, err = fx.Service.RecordPayable(ctx, 1, fx.Order.ID, uuid.New(), cmd, audit)
 	require.ErrorIs(t, err, ErrIdempotencyConflict)

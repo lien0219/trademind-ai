@@ -130,9 +130,9 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 			continue
 		}
 		tid, err = uuid.Parse(strings.TrimSpace(msg.TaskID))
-		if err != nil {
+		if err != nil || tid == uuid.Nil || msg.Version < 0 {
 			if log != nil {
-				log.Warn("inventory_sync_worker_bad_task_id", "worker", slot, "category", classifyInventoryError(err.Error()))
+				log.Warn("inventory_sync_worker_bad_task_id", "worker", slot)
 			}
 			ack()
 			continue
@@ -162,7 +162,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 				continue
 			}
 			// Older retry messages had no version and retained the preceding execution ID.
-			if probe.Status != StatusPending || probe.LockVersion != msg.Version && !(msg.Version == 0 && probe.ExecutionID != nil) {
+			if probe.Status != StatusPending || !matchesInventoryDelivery(probe, msg.Version) {
 				ack()
 				continue
 			}

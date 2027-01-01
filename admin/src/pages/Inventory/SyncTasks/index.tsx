@@ -72,11 +72,12 @@ function ListingHistory({ task, onOpen }: { task: InventorySyncTaskDTO; onOpen: 
     <Space direction="vertical" style={{ width: '100%' }}>
       <Button type="link" style={{ padding: 0, whiteSpace: 'normal', height: 'auto' }}
         aria-expanded={!!page} onClick={() => setPage(page ? 0 : 1)}>{tr('同刊登规格的其他任务')}</Button>
-      {!!page && (failed ? <Typography.Text type="danger">{tr('加载失败')}</Typography.Text> : !result ? <Spin size="small" /> : (
+      {!!page && (failed ? <Typography.Text role="alert" type="danger">{tr('加载失败')}</Typography.Text> : !result ? <Spin size="small" /> : (
         <>
           {rows?.length ? rows.map((row) => (
             <div key={row.id}>
-              <Typography.Link onClick={() => onOpen(row.id)}>{row.id}</Typography.Link>
+              <Button type="link" style={{ padding: 0, height: 'auto', whiteSpace: 'normal', overflowWrap: 'anywhere', maxWidth: '100%' }}
+                onClick={() => onOpen(row.id)}>{row.id}</Button>
               <div>{tagFromStatus(row.status)} {formatDateTime(row.createdAt)} · {tr('目标库存：')} {row.targetStock}</div>
               {row.errorMessage && <Typography.Text type="warning">{inventorySyncError(row.errorMessage)}</Typography.Text>}
             </div>
@@ -112,8 +113,9 @@ function Workspace() {
   const formRef = useRef<ProFormInstance>();
   const generation = useRef(0);
   const locked = useRef(false);
+  const confirmation = useRef(0);
   const [retrying, setRetrying] = useState(false);
-  useEffect(() => () => { ++generation.current; }, []);
+  useEffect(() => () => { ++generation.current; ++confirmation.current; }, []);
   const [tablePage, setTablePage] = useState(() => parsePositiveInt(urlState.page, 1));
   const [tablePageSize, setTablePageSize] = useState(() => parsePositiveInt(urlState.pageSize, 20));
 
@@ -137,6 +139,8 @@ function Workspace() {
   const [failedSelectedIds, setFailedSelectedIds] = useState<string[]>([]);
 
   useEffect(() => {
+    ++confirmation.current;
+    setFailedSelectedIds([]);
     setTablePage(parsePositiveInt(urlState.page, 1));
     setTablePageSize(parsePositiveInt(urlState.pageSize, 20));
     formRef.current?.setFieldsValue?.(listFilters);
@@ -144,6 +148,7 @@ function Workspace() {
 
   useEffect(() => {
     let active = true;
+    ++confirmation.current;
     setDetail(null);
     setDetailFailed(false);
     if (taskIdFromUrl) {
@@ -167,8 +172,9 @@ function Workspace() {
 
   const confirmRetry = (ids: string[], batch: boolean) => {
     const sequence = generation.current;
+    const current = ++confirmation.current;
     confirmFailureTaskRetry(ids.length, async () => {
-      if (sequence !== generation.current || locked.current) return;
+      if (current !== confirmation.current || sequence !== generation.current || locked.current) return;
       locked.current = true;
       setRetrying(true);
       try {
@@ -256,6 +262,31 @@ function Workspace() {
         render: (_, r) => r.skuCode || '—',
       },
       {
+        title: tr("目标库存"),
+        dataIndex: 'targetStock',
+        width: 92,
+        search: false,
+      },
+      {
+        title: tr("状态"),
+        dataIndex: 'status',
+        width: 96,
+        order: -1,
+        valueType: 'select',
+        valueEnum: COLLECT_TASK_STATUS,
+        render: (_, r) => tagFromStatus(r.status),
+      },
+      {
+        title: tr("错误"),
+        dataIndex: 'errorMessage',
+        width: 240,
+        ellipsis: false,
+        search: false,
+        render: (_, r) => isUnconfirmed(r.errorMessage)
+          ? <Typography.Text type="warning">{inventorySyncError(r.errorMessage)}</Typography.Text>
+          : inventorySyncError(r.errorMessage),
+      },
+      {
         title: tr("批次号"),
         dataIndex: 'batchNo',
         width: 132,
@@ -270,20 +301,6 @@ function Workspace() {
         render: (_, r) => platformLabel(r.platform),
       },
       {
-        title: tr("目标库存"),
-        dataIndex: 'targetStock',
-        width: 92,
-        search: false,
-      },
-      {
-        title: tr("状态"),
-        dataIndex: 'status',
-        width: 96,
-        valueType: 'select',
-        valueEnum: COLLECT_TASK_STATUS,
-        render: (_, r) => tagFromStatus(r.status),
-      },
-      {
         title: tr("开始"),
         dataIndex: 'startedAt',
         width: 156,
@@ -296,16 +313,6 @@ function Workspace() {
         width: 156,
         search: false,
         render: (_, r) => (r.finishedAt ? formatDateTime(r.finishedAt) : '—'),
-      },
-      {
-        title: tr("错误"),
-        dataIndex: 'errorMessage',
-        width: 240,
-        ellipsis: false,
-        search: false,
-        render: (_, r) => isUnconfirmed(r.errorMessage)
-          ? <Typography.Text type="warning">{inventorySyncError(r.errorMessage)}</Typography.Text>
-          : inventorySyncError(r.errorMessage),
       },
       {
         title: tr("操作"),
@@ -382,7 +389,10 @@ function Workspace() {
         headerTitle={<InventorySettingsLinks />}
         rowSelection={{
           selectedRowKeys: failedSelectedIds,
-          onChange: (keys) => setFailedSelectedIds(keys.map(String)),
+          onChange: (keys) => {
+            ++confirmation.current;
+            setFailedSelectedIds(keys.map(String));
+          },
           getCheckboxProps: (record) => ({
             disabled: retrying || !canRetry(record),
           }),

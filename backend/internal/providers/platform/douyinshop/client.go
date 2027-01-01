@@ -252,6 +252,9 @@ func (c *Client) Do(ctx context.Context, method string, params map[string]any, o
 	ctx = WithShopID(ctx, c.ShopID)
 	access, err := c.EnsureFreshAccessSingleflight(ctx)
 	if err != nil {
+		if method == MethodSKUSyncStock {
+			return platformp.InventoryNotSent(err)
+		}
 		return err
 	}
 	policy := DefaultRetryPolicy()

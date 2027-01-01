@@ -12,44 +12,44 @@ import (
 
 func (shopeeProvider) SyncInventory(ctx context.Context, req platformp.SyncInventoryRequest) (*platformp.SyncInventoryResult, error) {
 	if req.ShopID == uuid.Nil {
-		return nil, fmt.Errorf("shop id required")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("shop id required"))
 	}
 	if _, err := ResolveRuntime(req.Auth); err != nil {
-		return nil, fmt.Errorf("platform config incomplete: please configure settings.platform_shopee first")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("platform config incomplete: please configure settings.platform_shopee first"))
 	}
 	if strings.TrimSpace(req.Auth.AccessToken) == "" && strings.TrimSpace(req.Auth.RefreshToken) == "" {
-		return nil, fmt.Errorf("shop is not authorized")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("shop is not authorized"))
 	}
 
 	extPID := strings.TrimSpace(req.ExternalProductID)
 	extSKU := strings.TrimSpace(req.ExternalSKUID)
 	if extPID == "" || extSKU == "" {
-		return nil, fmt.Errorf("product publication sku mapping incomplete")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("product publication sku mapping incomplete"))
 	}
 	if req.Stock < 0 {
-		return nil, fmt.Errorf("invalid stock quantity")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("invalid stock quantity"))
 	}
 
 	access, auth2, err := ensureFreshAccess(ctx, req.ShopID, req.Auth)
 	if err != nil {
-		return nil, mapShopeeInventorySyncErr(0, maybeRetryableInventoryTransportErr(err))
+		return nil, platformp.InventoryNotSent(mapShopeeInventorySyncErr(0, maybeRetryableInventoryTransportErr(err)))
 	}
 	if strings.TrimSpace(access) == "" {
-		return nil, fmt.Errorf("shop is not authorized")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("shop is not authorized"))
 	}
 
 	cfg, err := ResolveRuntime(auth2)
 	if err != nil {
-		return nil, fmt.Errorf("platform config incomplete: please configure settings.platform_shopee first")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("platform config incomplete: please configure settings.platform_shopee first"))
 	}
 	sid, err := parseShopID(auth2)
 	if err != nil {
-		return nil, err
+		return nil, platformp.InventoryNotSent(err)
 	}
 
 	itemID, modelID, hasVar, err := shopeeListingModelAndItem(extPID, extSKU)
 	if err != nil {
-		return nil, err
+		return nil, platformp.InventoryNotSent(err)
 	}
 
 	loc := resolveShopeeInventoryLocation(req.Options, loadShopeePublishPlain(ctx))
@@ -57,11 +57,14 @@ func (shopeeProvider) SyncInventory(ctx context.Context, req platformp.SyncInven
 
 	resp, httpSt, err := postShopWithStatus(ctx, cfg, PathProductUpdateStock, sid, access, body)
 	if err != nil {
-		return nil, mapShopeeInventorySyncErr(httpSt, maybeRetryableInventoryTransportErr(err))
+		if _, known := platformp.InventoryFailureKnown(err); known {
+			return nil, err
+		}
+		return nil, platformp.InventoryHTTPFailure(httpSt, err)
 	}
 
-	if fail := shopeeInventoryFailureFromResponse(resp); fail != nil {
-		return nil, mapShopeeInventorySyncErr(httpSt, fail)
+	if err := confirmStockUpdate(resp, httpSt, itemID, modelID, req.Stock); err != nil {
+		return nil, err
 	}
 
 	sum := platformp.TrimRawMap(map[string]any{
@@ -121,4 +124,31 @@ func clampShopeeInvErr(s string, n int) string {
 		return s
 	}
 	return s[:n] + "..."
+}
+
+func confirmStockUpdate(resp map[string]any, status int, item, model int64, qty int) error {
+	if status != 200 || resp == nil {
+		return platformp.ErrInventoryUnconfirmed
+	}
+	success, ok := resp["success_list"].([]any)
+	failures, valid := resp["failure_list"].([]any)
+	if (!valid && resp["failure_list"] != nil) || (!ok && resp["success_list"] != nil) || len(failures) > 1 || len(success) > 1 {
+		return platformp.ErrInventoryUnconfirmed
+	}
+	if len(failures) == 1 {
+		failure, valid := failures[0].(map[string]any)
+		if !valid || failure["model_id"] == nil || len(success) > 0 || !platformp.InventoryEchoMatches(failure, map[string]string{"model_id": fmt.Sprint(model), "item_id": fmt.Sprint(item)}) {
+			return platformp.ErrInventoryUnconfirmed
+		}
+		return platformp.InventoryRejected(mapShopeeInventorySyncErr(status, shopeeInventoryFailureFromResponse(resp)))
+	}
+	expected := map[string]string{"item_id": fmt.Sprint(item), "model_id": fmt.Sprint(model), "stock": fmt.Sprint(qty)}
+	if !ok || len(success) != 1 || !platformp.InventoryEchoMatches(resp, expected) {
+		return platformp.ErrInventoryUnconfirmed
+	}
+	line, valid := success[0].(map[string]any)
+	if !valid || line["model_id"] == nil || !platformp.InventoryEchoMatches(line, expected) {
+		return platformp.ErrInventoryUnconfirmed
+	}
+	return nil
 }

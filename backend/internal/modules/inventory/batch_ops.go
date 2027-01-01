@@ -364,7 +364,7 @@ func (s *Service) batchToDTO(ctx context.Context, b *InventorySyncBatch, shopLab
 		SuccessCount:  b.SuccessCount,
 		FailedCount:   b.FailedCount,
 		SkippedCount:  b.SkippedCount,
-		SkippedReason: b.SkippedReason,
+		SkippedReason: SyncDiagnostic(b.SkippedReason),
 		Input:         syncPayload(b.Input),
 		Output:        syncPayload(b.Output),
 		CreatedBy:     b.CreatedBy,
@@ -787,25 +787,38 @@ func (s *Service) readBatch(ctx context.Context, tenantID int64, id uuid.UUID, r
 		return nil, fmt.Errorf("inventory: no db")
 	}
 	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (*InventorySyncBatchDTO, error) {
-		var b InventorySyncBatch
-		if err := scopeSyncBatches(tx, tenantID, allowed).First(&b, "id=?", id).Error; err != nil {
+		// Verify terminal batches too. A scoped aggregate keeps the
+		// snapshot and recent page at two reads even with a shop label.
+		var snapshot struct {
+			InventorySyncBatch                           `gorm:"embedded"`
+			StoreName                                    string
+			Members, Pending, Running, Succeeded, Failed int
+		}
+		batch := scopeSyncBatches(tx, tenantID, allowed).Where("id=?", id)
+		err := tx.Raw(`SELECT b.*, sh.shop_name AS store_name, counts.* FROM (?) b
+			LEFT JOIN shops sh ON sh.id=b.shop_id AND sh.tenant_id=b.tenant_id AND sh.deleted_at IS NULL
+			CROSS JOIN (SELECT COUNT(*) AS members,
+				COUNT(CASE WHEN status=? THEN 1 END) AS pending,
+				COUNT(CASE WHEN status=? THEN 1 END) AS running,
+				COUNT(CASE WHEN status=? THEN 1 END) AS succeeded,
+				COUNT(CASE WHEN status IN (?,?) THEN 1 END) AS failed
+				FROM inventory_sync_tasks WHERE tenant_id=? AND batch_id=?) counts`,
+			batch, StatusPending, StatusRunning, StatusSuccess, StatusFailed, StatusCancelled, tenantID, id).Scan(&snapshot).Error
+		if err != nil {
 			return nil, err
 		}
-		active := b.Status == BatchStatusPending || b.Status == BatchStatusRunning
-		if active {
-			if b.SkippedCount < 0 {
-				return nil, fmt.Errorf("inventory: invalid batch skip count")
-			}
-			if err := recountBatchTasks(tx, &b); err != nil {
-				return nil, err
-			}
-			setBatchStatus(&b)
+		b := snapshot.InventorySyncBatch
+		if b.ID == uuid.Nil {
+			return nil, gorm.ErrRecordNotFound
 		}
-		shopLabel := ""
-		if b.ShopID != nil {
-			if err := tx.Table("shops").Select("shop_name").Where("tenant_id=? AND id=? AND deleted_at IS NULL", tenantID, *b.ShopID).Scan(&shopLabel).Error; err != nil {
-				return nil, err
-			}
+		if b.SkippedCount < 0 || snapshot.Members != snapshot.Pending+snapshot.Running+snapshot.Succeeded+snapshot.Failed {
+			return nil, fmt.Errorf("inventory: invalid batch progress")
+		}
+		b.PendingCount, b.RunningCount = snapshot.Pending, snapshot.Running
+		b.SuccessCount, b.FailedCount = snapshot.Succeeded, snapshot.Failed
+		setBatchStatus(&b)
+		if b.Status == BatchStatusRunning {
+			b.FinishedAt = nil
 		}
 		var recent []TaskDTO
 		if recentLimit > 0 {
@@ -817,12 +830,10 @@ func (s *Service) readBatch(ctx context.Context, tenantID int64, id uuid.UUID, r
 				return nil, err
 			}
 		}
-		out := s.batchToDTO(ctx, &b, shopLabel, recent)
-		if active {
-			if output, ok := out.Output.(map[string]any); ok {
-				for key, value := range batchProgress(&b) {
-					output[key] = value
-				}
+		out := s.batchToDTO(ctx, &b, snapshot.StoreName, recent)
+		if output, ok := out.Output.(map[string]any); ok {
+			for key, value := range batchProgress(&b) {
+				output[key] = value
 			}
 		}
 		return &out, nil

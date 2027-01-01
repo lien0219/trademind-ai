@@ -89,9 +89,10 @@ export default function AppGlobalSearch({
   const [open, setOpen] = useState(false);
   const [query, setQuery] = useState('');
   const inputRef = useRef<InputRef>(null);
+  const searching = open && !!query.trim();
   const searchItems = useMemo(
-    () => buildGlobalSearchItems(items, canAccessPath),
-    [canAccessPath, items, language],
+    () => searching ? buildGlobalSearchItems(items, canAccessPath) : [],
+    [canAccessPath, items, language, searching],
   );
   const normalizedQuery = query.trim().toLocaleLowerCase('zh-CN');
   const results = useMemo(

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -514,6 +515,9 @@ func (s *Service) applyOrderLineTx(ctx context.Context, tx *gorm.DB, o orderMirr
 			out.failedInsufficient = true
 			return out, nil
 		}
+		if beforeReserved > math.MaxInt-it.Quantity {
+			return out, ErrOrderInventoryState
+		}
 		afterReserved += it.Quantity
 	} else {
 		reservation, err := successfulOrderEffectTx(tx, o.TenantID, it.ID, skuID, EffectTypeReserve)
@@ -544,6 +548,9 @@ func (s *Service) applyOrderLineTx(ctx context.Context, tx *gorm.DB, o orderMirr
 				out.completion = &deductCompletion{Job: deductJob}
 			}
 			return out, nil
+		}
+		if min(beforeOnHand, beforeStock) < math.MinInt+it.Quantity {
+			return out, ErrOrderInventoryState
 		}
 		afterOnHand -= it.Quantity
 		afterStock -= it.Quantity
@@ -968,6 +975,9 @@ func (s *Service) RestoreInventoryForOrder(ctx context.Context, orderID uuid.UUI
 				}
 				if err := checkReturnLogLinks(tx, o.TenantID, warehouseID, skuID); err != nil {
 					return err
+				}
+				if max(beforeOnHand, beforeStock) > math.MaxInt-it.Quantity {
+					return ErrOrderInventoryState
 				}
 				afterOnHand += it.Quantity
 				afterStock += it.Quantity

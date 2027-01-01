@@ -275,8 +275,12 @@ test.describe('@smoke inventory submission safety', () => {
       if (url.pathname.endsWith('/review')) return route.fulfill({ json: ok(task) });
       const history = url.searchParams.get('shopId') === task.shopId && url.searchParams.get('productSkuId') === task.productSkuId;
       if (history) historyReads++;
+      if (history && url.searchParams.get('page') === '2') {
+        const earlier = { ...task, id: 'earlier', errorMessage: 'INVENTORY_SYNC_RESULT_UNKNOWN: provider response unconfirmed' };
+        return route.fulfill({ json: ok({ list: [earlier], pagination: { page: 2, pageSize: 20, total: 21, totalPages: 2 } }) });
+      }
       const list = history ? [task, { ...task, id: 'other-listing', publicationSkuId: 'different' }, { ...task, id: 'previous' }] : [task];
-      return route.fulfill({ json: ok({ list, pagination: { page: 1, pageSize: 20, total: list.length, totalPages: 1 } }) });
+      return route.fulfill({ json: ok({ list, pagination: { page: 1, pageSize: 20, total: history ? 21 : list.length, totalPages: history ? 2 : 1 } }) });
     });
     await admin.goto('/inventory/sync-tasks?id=review');
     const drawer = page.getByRole('dialog', { name: '库存同步' });
@@ -286,8 +290,49 @@ test.describe('@smoke inventory submission safety', () => {
     await expect(drawer.getByText('previous', { exact: true })).toBeVisible();
     expect(historyReads).toBe(1);
     await expect(drawer).not.toContainText('other-listing');
+    await drawer.getByRole('button', { name: '下一页' }).click();
+    await expect(drawer.getByText('earlier', { exact: true })).toBeVisible();
+    await expect(drawer.getByText('previous', { exact: true })).toHaveCount(0);
+    await expect(drawer).toContainText('结果未知，请先核对外部系统');
+    expect(historyReads).toBe(2);
     await expect(drawer).not.toContainText('private');
     await expect(drawer.getByRole('button', { name: /重\s*试/ })).toHaveCount(0);
+    await expectNoRootOverflow(page);
+  });
+
+  test('cancels an original batch retry and submits only once on repeated confirmation', async ({ admin, page }) => {
+    const batch = {
+      id: 'original', batchNo: 'E2E-ORIGINAL', shopId: 'shop', platform: 'mock', source: 'manual',
+      status: 'failed', totalCount: 1, failedCount: 1, successCount: 0, skippedCount: 0,
+      pendingCount: 0, runningCount: 0, createdAt: '2026-08-22T01:00:00Z',
+    };
+    await page.route('**/api/v1/inventory-sync/batches**', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: ok({ items: [batch], pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 } }) })
+      : route.fallback());
+    admin.writeGuard.allow({
+      operation: 'original-retry', method: 'POST', path: /^\/api\/v1\/inventory-sync\/batches\/original\/retry-failed$/,
+      response: ok({ ...batch, status: 'running', failedCount: 0, pendingCount: 1 }),
+    });
+    await admin.goto('/inventory/sync-batches');
+    const retry = page.getByRole('row').filter({ hasText: batch.batchNo }).getByRole('button', { name: '重试失败', exact: true });
+    const question = page.getByText('对该批次内失败任务发起重试？', { exact: true });
+    await retry.click();
+    await expect(question).toBeVisible();
+    await page.getByRole('button', { name: /^取\s*消$/ }).click();
+    await expect(question).toBeHidden();
+    await admin.writeGuard.expectRequestCount('original-retry', 0);
+    await retry.click();
+    await expect(question).toBeVisible();
+    const confirm = page.getByRole('button', { name: /^确\s*定$/ });
+    await expect(confirm).toBeEnabled();
+    await confirm.evaluate((button) => {
+      if (!(button instanceof HTMLButtonElement)) throw new Error('Expected a confirmation button');
+      button.click();
+      button.click();
+    });
+    await expect(page.getByText('已提交重试', { exact: true })).toBeVisible();
+    await admin.writeGuard.expectRequestCount('original-retry', 1);
+    expect(admin.writeGuard.calls('original-retry')[0].postDataJSON).toEqual({});
     await expectNoRootOverflow(page);
   });
 

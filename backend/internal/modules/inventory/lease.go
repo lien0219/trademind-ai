@@ -92,11 +92,28 @@ func (s *Service) startInventoryLeaseRenewal(ctx context.Context, taskID uuid.UU
 	return tasklease.StartRenewal(ctx, s.DB, InventorySyncTask{}.TableName(), StatusRunning, taskID, workerID, claim.ExecutionID, claim.LeaseVersion, leaseTTL)
 }
 
-func (s *Service) validateInventoryLease(ctx context.Context, taskID uuid.UUID, workerID string, claim *tasklease.ClaimResult) error {
+// Use the same task identity on both sides of the provider call. A live
+// worker lease alone does not authorize a changed stock or batch target.
+func inventoryAttempt(db *gorm.DB, task *InventorySyncTask, workerID string, claim *tasklease.ClaimResult) *gorm.DB {
+	return db.Model(&InventorySyncTask{}).
+		Where("id=? AND tenant_id=? AND status=? AND locked_by=? AND execution_id=? AND lock_version=?", task.ID, task.TenantID, StatusRunning, workerID, claim.ExecutionID.String(), claim.LeaseVersion).
+		Where("target_stock=? AND shop_id=? AND product_id=? AND platform=?", task.TargetStock, task.ShopID, task.ProductID, task.Platform).
+		Where(map[string]any{"publication_id": task.PublicationID, "publication_sku_id": task.PublicationSKUID, "product_sku_id": task.ProductSKUID, "batch_id": task.BatchID})
+}
+
+func (s *Service) validateInventoryLease(ctx context.Context, task *InventorySyncTask, workerID string, claim *tasklease.ClaimResult) error {
 	if claim == nil {
 		return tasklease.ErrLeaseLost
 	}
-	return tasklease.ValidateLease(ctx, s.DB, InventorySyncTask{}.TableName(), StatusRunning, taskID, workerID, claim.ExecutionID, claim.LeaseVersion)
+	var current InventorySyncTask
+	r := inventoryAttempt(s.DB.WithContext(ctx), task, workerID, claim).Select("locked_until").Limit(1).Find(&current)
+	if r.Error != nil {
+		return r.Error
+	}
+	if current.LockedUntil == nil || !current.LockedUntil.After(time.Now()) {
+		return tasklease.ErrLeaseLost
+	}
+	return ctx.Err()
 }
 
 // The guarded update is the first write. Mirror, ledger and counters commit
@@ -116,11 +133,19 @@ func (s *Service) finishInventorySyncTask(ctx context.Context, task *InventorySy
 				return err
 			}
 		}
+		// A timestamp captured before waiting on the task row can authorize
+		// a stale writer. Read the deadline under the same lock as the update.
+		var current InventorySyncTask
+		if err := tx.Select("locked_until").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id=? AND tenant_id=?", task.ID, task.TenantID).Take(&current).Error; err != nil {
+			return err
+		}
 		now := time.Now().UTC()
+		if current.LockedUntil == nil || !current.LockedUntil.After(now) {
+			return tasklease.ErrLeaseLost
+		}
 		updates["locked_by"], updates["locked_until"], updates["updated_at"] = nil, nil, now
-		r := tx.Model(&InventorySyncTask{}).Where("id=? AND tenant_id=? AND status=? AND locked_by=? AND execution_id=? AND lock_version=? AND locked_until>=?", task.ID, task.TenantID, StatusRunning, workerID, claim.ExecutionID.String(), claim.LeaseVersion, now).
-			Where("target_stock=? AND shop_id=? AND product_id=?", task.TargetStock, task.ShopID, task.ProductID).
-			Where(map[string]any{"publication_id": task.PublicationID, "publication_sku_id": task.PublicationSKUID, "product_sku_id": task.ProductSKUID, "batch_id": task.BatchID}).Updates(updates)
+		r := inventoryAttempt(tx, task, workerID, claim).Where("locked_until>?", now).Updates(updates)
 		if r.Error != nil {
 			return r.Error
 		}
@@ -135,7 +160,13 @@ func (s *Service) finishInventorySyncTask(ctx context.Context, task *InventorySy
 		if task.BatchID != nil {
 			var err error
 			terminal, err = reconcileInventorySyncBatch(tx, task.TenantID, *task.BatchID, StatusRunning, updates["status"].(string))
-			return err
+			if err != nil {
+				return err
+			}
+		}
+		// Mirror or batch locks may have consumed the remaining lease.
+		if !current.LockedUntil.After(time.Now()) {
+			return tasklease.ErrLeaseLost
 		}
 		return nil
 	})
@@ -154,7 +185,7 @@ func (s *Service) recoverAttempt(ctx context.Context, t InventorySyncTask, from,
 	var changed bool
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		now := time.Now().UTC()
-		q := tx.Model(&InventorySyncTask{}).Where("id=? AND tenant_id=? AND status=? AND lock_version=?", t.ID, t.TenantID, from, t.LockVersion)
+		q := tx.Model(&InventorySyncTask{}).Where("id=? AND tenant_id=? AND status=? AND lock_version=?", t.ID, t.TenantID, from, t.LockVersion).Where(map[string]any{"batch_id": t.BatchID})
 		if cutoff != nil {
 			q = q.Where("updated_at < ?", *cutoff)
 		}
@@ -207,35 +238,40 @@ func (s *Service) RecoverLegacyRunning(ctx context.Context, id uuid.UUID, cutoff
 	return s.recoverRunning(ctx, id, &cutoff)
 }
 
-func (s *Service) pendingReservations(ctx context.Context) (int64, map[uuid.UUID]bool, error) {
+type inventoryDelivery struct {
+	id      uuid.UUID
+	version int
+}
+
+// Pre-version retries retained the previous execution ID. Current retries
+// clear it, so a delayed version-zero payload cannot reserve a new attempt.
+func matchesInventoryDelivery(t InventorySyncTask, version int) bool {
+	return version >= 0 && (t.LockVersion == version || version == 0 && t.ExecutionID != nil && *t.ExecutionID != "")
+}
+
+func (s *Service) pendingReservations(ctx context.Context) (int64, map[inventoryDelivery]bool, error) {
 	if s.Redis == nil || s.Redis.Client == nil {
 		return 0, nil, ErrRedisQueueUnavailable
 	}
 	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	queue := s.normalizedQueueName()
-	depth, err := s.Redis.LLen(probe, queue).Result()
+	depth, messages, err := taskqueue.ProbeIdleQueue(probe, s.Redis.Client, queue)
 	if err != nil || depth > 0 {
 		return depth, nil, err
 	}
-	// BRPOPLPUSH empties the ready list before the worker obtains a DB
-	// lease. Protect the task even for a legacy, unversioned reservation.
-	messages, err := taskqueue.ReservedPayloads(probe, s.Redis.Client, queue)
-	if err != nil {
-		return 0, nil, err
-	}
-	reserved := make(map[uuid.UUID]bool, len(messages))
+	reserved := make(map[inventoryDelivery]bool, len(messages))
 	for _, raw := range messages {
 		var msg QueueMessage
 		if json.Unmarshal([]byte(raw), &msg) == nil {
 			if id, err := uuid.Parse(strings.TrimSpace(msg.TaskID)); err == nil {
-				reserved[id] = true
+				if id != uuid.Nil && msg.Version >= 0 {
+					reserved[inventoryDelivery{id, msg.Version}] = true
+				}
 			}
 		}
 	}
-	// A concurrent consumer shutdown can return reservations to ready.
-	depth, err = s.Redis.LLen(probe, queue).Result()
-	return depth, reserved, err
+	return depth, reserved, nil
 }
 
 // RecoverPending uses the existing, opt-in reaper. A stale queue delivery
@@ -245,21 +281,21 @@ func (s *Service) RecoverPending(ctx context.Context, cutoff time.Time) error {
 	defer cancel()
 	const pageSize = 50
 	candidates := func() *gorm.DB {
-		return s.DB.WithContext(ctx).Select("id,tenant_id,batch_id,lock_version,created_by,updated_at").
+		return s.DB.WithContext(ctx).Select("id,tenant_id,batch_id,lock_version,execution_id,created_by,updated_at").
 			Where("status=? AND updated_at<?", StatusPending, cutoff).Order("updated_at,id")
 	}
 	var rows []InventorySyncTask
 	if err := candidates().Limit(pageSize).Find(&rows).Error; err != nil {
 		return err
 	}
-	var reserved map[uuid.UUID]bool
+	var reserved map[inventoryDelivery]bool
 	if len(rows) > 0 && s.QueueEnabled {
 		depth, inFlight, err := s.pendingReservations(ctx)
 		oldest := rows[0]
 		log := slog.With("tenantId", oldest.TenantID, "oldestTaskId", oldest.ID, "batchId", oldest.BatchID,
 			"version", oldest.LockVersion, "updatedAt", oldest.UpdatedAt, "candidates", len(rows))
 		if err != nil {
-			log.WarnContext(ctx, "inventory_sync_pending_probe_incomplete")
+			log.WarnContext(ctx, "inventory_sync_pending_probe_incomplete", "reason", taskqueue.ProbeFailureReason(err))
 			return fmt.Errorf("inventory: queue probe incomplete: %w", err)
 		}
 		if depth > 0 {
@@ -286,7 +322,7 @@ func (s *Service) RecoverPending(ctx context.Context, cutoff time.Time) error {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failures, err)
 		}
-		if reserved[t.ID] {
+		if reserved[inventoryDelivery{t.ID, t.LockVersion}] || matchesInventoryDelivery(t, 0) && reserved[inventoryDelivery{t.ID, 0}] {
 			if !reported {
 				slog.WarnContext(ctx, "inventory_sync_pending_reserved", "tenantId", t.TenantID, "taskId", t.ID, "batchId", t.BatchID, "version", t.LockVersion)
 				reported = true

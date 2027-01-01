@@ -92,24 +92,36 @@ function TenantSwitcher({ user }: { user: API.CurrentUser }) {
   const [loadError, setLoadError] = useState(false);
   const [switchingTenantId, setSwitchingTenantId] = useState<number | null>(null);
 
+  const revision = useRef(0);
   const loadTenants = useCallback(async () => {
+    const request = ++revision.current;
+    const context = captureTenantContext();
+    const currentRequest = () => revision.current === request && isTenantContextCurrent(context);
     setLoading(true);
     setLoadError(false);
     try {
       const result = await queryAuthTenants();
+      if (!currentRequest()) return;
+      if (result.currentTenantId != null && result.currentTenantId !== user.tenantId) {
+        setTenants([]);
+        setLoadError(true);
+        return;
+      }
       setTenants(result.items || []);
       setCurrentTenantId(result.currentTenantId ?? user.tenantId);
     } catch {
+      if (!currentRequest()) return;
       setTenants([]);
       setLoadError(true);
     } finally {
-      setLoading(false);
+      if (currentRequest()) setLoading(false);
     }
   }, [user.tenantId]);
 
   useEffect(() => {
-    if (user.tenantId != null) void loadTenants();
-  }, [loadTenants, user.tenantId]);
+    if (open && user.tenantId != null) void loadTenants();
+    return () => { ++revision.current; };
+  }, [open, loadTenants, user.tenantId]);
 
   const sourceTenantId = user.tenantId;
   if (sourceTenantId == null) return null;
@@ -136,7 +148,8 @@ function TenantSwitcher({ user }: { user: API.CurrentUser }) {
     }
   };
 
-  const content = (
+  // Ant Design disables the trigger when the overlay has no content.
+  const content = !open ? <></> : (
     <div className="tm-tenant-switcher__panel">
       <div className="tm-tenant-switcher__header">
         <span className="tm-tenant-switcher__header-icon" aria-hidden="true">
@@ -246,7 +259,12 @@ function TenantSwitcher({ user }: { user: API.CurrentUser }) {
       open={open}
       onOpenChange={(nextOpen) => {
         setOpen(nextOpen);
-        if (!nextOpen) setKeyword("");
+        if (nextOpen) {
+          setLoading(true);
+          setLoadError(false);
+        } else {
+          setKeyword("");
+        }
       }}
       trigger="click"
       placement="bottomRight"
@@ -352,7 +370,7 @@ export default function AppTopNav({
   return (
     <nav className="tm-app-top-nav" aria-label={tr("内容导航栏")}>
       <TenantSwitchOverlay />
-      <TenantSwitcher user={user} />
+      <TenantSwitcher key={JSON.stringify([user.id, user.tenantId, user.isRoot])} user={user} />
       <div className="tm-app-top-nav__language">
         <GlobalOutlined className="tm-app-top-nav__language-icon" aria-hidden="true" />
         <Select

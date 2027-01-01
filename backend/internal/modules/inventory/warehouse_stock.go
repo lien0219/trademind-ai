@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 
 	"github.com/google/uuid"
@@ -395,6 +396,11 @@ func (WarehouseStockService) ReceiveSalesReturn(ctx context.Context, tx *gorm.DB
 	beforeAggregate := 0
 	if sku.Stock != nil {
 		beforeAggregate = *sku.Stock
+	}
+	if beforeOnHand > math.MaxInt-in.Quantity ||
+		disposition == ReturnDispositionDamaged && beforeDamaged > math.MaxInt-in.Quantity ||
+		disposition == ReturnDispositionSellable && beforeAggregate > math.MaxInt-in.Quantity {
+		return nil, ErrOrderInventoryState
 	}
 	balance.OnHand += in.Quantity
 	if disposition == ReturnDispositionDamaged {

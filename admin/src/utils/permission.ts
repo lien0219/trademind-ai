@@ -224,13 +224,14 @@ function isCustomRoleCode(role?: string | null): boolean {
   return /^r_[a-f0-9]{24}$/.test((role || '').trim().toLowerCase());
 }
 
+// Only the static vocabulary is shared. Always evaluate the current profile.
+const permissionKeys: ReadonlySet<string> = new Set(Object.values(PERMISSIONS));
+
 export function permissionsForRole(role?: string | null, fromProfile?: string[]): PermissionKey[] {
   if (fromProfile !== undefined) {
     const normalizedRole = normalizeRole(role);
     if (!normalizedRole && !isCustomRoleCode(role)) return [];
-    return fromProfile.filter((key): key is PermissionKey =>
-      (Object.values(PERMISSIONS) as string[]).includes(key),
-    );
+    return fromProfile.filter((key): key is PermissionKey => permissionKeys.has(key));
   }
   return ROLE_PERMISSIONS[normalizeRole(role)] || [];
 }
@@ -240,7 +241,11 @@ export function hasPermission(
   perm: PermissionKey,
   fromProfile?: string[],
 ): boolean {
-  return permissionsForRole(role, fromProfile).includes(perm);
+  if (fromProfile !== undefined) {
+    if (!normalizeRole(role) && !isCustomRoleCode(role)) return false;
+    return permissionKeys.has(perm) && fromProfile.includes(perm);
+  }
+  return permissionsForRole(role).includes(perm);
 }
 
 export function isReadonly(role?: string | null): boolean {

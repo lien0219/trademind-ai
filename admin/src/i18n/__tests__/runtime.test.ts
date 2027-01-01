@@ -54,6 +54,14 @@ describe('locale runtime', () => {
 });
 
 describe('regional display', () => {
+  it('picks up a new zone and date format after repeated reads', () => {
+    const instant = '2026-10-27T17:08:09Z';
+    for (let i = 0; i < 2; i++) expect(formatLocalizedDate(instant)).toBe('2026-10-27 17:08:09');
+    localStorage.setItem('trademind_admin_regional', JSON.stringify({ dateFormat: 'DD/MM/YYYY', timeZone: 'Asia/Tokyo' }));
+    expect(formatLocalizedDate(instant)).toBe('28/10/2026 02:08:09');
+    expect(formatLocalizedDate(instant, 'th-TH', 'UTC')).toBe('27/10/2026 17:08:09');
+  });
+
   it.each(supportedLanguages)('uses Gregorian dates and the preferred format for %s', language => {
     setRegionalPreferences({ dateFormat: 'DD/MM/YYYY', timeZone: 'Asia/Tokyo' });
     expect(formatLocalizedDate('2026-10-27T17:08:09Z', language)).toBe('28/10/2026 02:08:09');

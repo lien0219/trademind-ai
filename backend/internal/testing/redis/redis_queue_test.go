@@ -217,3 +217,97 @@ func TestRedisRequeueDoesNotResurrectRecoveredReservation(t *testing.T) {
 	require.NoError(t, taskqueue.Requeue(ctx, client, queue, consumerID, "reserved-work"))
 	require.Equal(t, []string{"reserved-work"}, client.LRange(ctx, queue, 0, -1).Val(), "a fenced old owner cannot enqueue the same recovered reservation twice")
 }
+
+func TestRedisProcessingProbeIsBoundedAndEscapesQueuePrefix(t *testing.T) {
+	client, ctx := openTestRedis(t)
+	queue := "test:inventory:[*]?:" + uuid.NewString()
+	base := taskqueue.ProcessingQueue(queue)
+	owned := taskqueue.ConsumerProcessingQueue(queue, "peer/1")
+	foreign := base + "-other"
+	t.Cleanup(func() { require.NoError(t, client.Del(context.Background(), queue, base, owned, foreign).Err()) })
+	for _, key := range []string{base, owned, foreign} {
+		require.NoError(t, client.LPush(ctx, key, key).Err())
+	}
+	depth, rows, err := taskqueue.ProbeIdleQueue(ctx, client, queue)
+	require.Zero(t, depth)
+	require.NoError(t, err)
+	require.ElementsMatch(t, []string{base, owned}, rows)
+	items := make([]any, 255)
+	for i := range items {
+		items[i] = "payload"
+	}
+	require.NoError(t, client.LPush(ctx, owned, items...).Err())
+	rows, err = taskqueue.ReservedPayloads(ctx, client, queue)
+	require.Error(t, err)
+	require.Nil(t, rows)
+	require.Equal(t, "message_budget", taskqueue.ProbeFailureReason(err))
+	require.EqualValues(t, 256, client.LLen(ctx, owned).Val())
+	require.NoError(t, client.Del(ctx, owned).Err())
+	recovered, err := taskqueue.RecoverIfIdle(ctx, client, queue, "")
+	require.NoError(t, err)
+	require.True(t, recovered)
+	require.Equal(t, base, client.LPop(ctx, queue).Val())
+	require.Equal(t, foreign, client.LPop(ctx, foreign).Val())
+}
+
+type moveDuringProbe struct {
+	move func(context.Context) error
+}
+
+func (*moveDuringProbe) DialHook(next goredis.DialHook) goredis.DialHook { return next }
+func (*moveDuringProbe) ProcessPipelineHook(next goredis.ProcessPipelineHook) goredis.ProcessPipelineHook {
+	return next
+}
+func (h *moveDuringProbe) ProcessHook(next goredis.ProcessHook) goredis.ProcessHook {
+	return func(ctx context.Context, cmd goredis.Cmder) error {
+		if err := next(ctx, cmd); err != nil {
+			return err
+		}
+		if cmd.Name() == "scan" && h.move != nil {
+			move := h.move
+			h.move = nil
+			return move(ctx)
+		}
+		return nil
+	}
+}
+
+func TestRedisProbeRejectsTransientReadyMovement(t *testing.T) {
+	client, ctx := openTestRedis(t)
+	peer, _ := openTestRedis(t)
+	queue := "test:inventory:move:" + uuid.NewString()
+	owned := taskqueue.ConsumerProcessingQueue(queue, "peer/1")
+	t.Cleanup(func() { require.NoError(t, client.Del(context.Background(), queue, owned).Err()) })
+	client.AddHook(&moveDuringProbe{move: func(ctx context.Context) error {
+		if err := peer.LPush(ctx, queue, "moving").Err(); err != nil {
+			return err
+		}
+		return peer.RPopLPush(ctx, queue, owned).Err()
+	}})
+	_, rows, err := taskqueue.ProbeIdleQueue(ctx, client, queue)
+	require.ErrorIs(t, err, goredis.TxFailedErr)
+	require.Nil(t, rows)
+	require.Equal(t, "ready_changed", taskqueue.ProbeFailureReason(err))
+	depth, rows, err := taskqueue.ProbeIdleQueue(ctx, client, queue)
+	require.NoError(t, err)
+	require.Zero(t, depth)
+	require.Equal(t, []string{"moving"}, rows)
+}
+
+func TestRedisNewHeartbeatFencesInFlightRecovery(t *testing.T) {
+	client, ctx := openTestRedis(t)
+	peer, _ := openTestRedis(t)
+	queue := "test:inventory:restart:" + uuid.NewString()
+	owned := taskqueue.ConsumerProcessingQueue(queue, "owner/slot")
+	hb := taskqueue.ConsumerHeartbeatKey(queue)
+	t.Cleanup(func() { require.NoError(t, client.Del(context.Background(), queue, owned, hb).Err()) })
+	require.NoError(t, client.LPush(ctx, owned, "live").Err())
+	client.AddHook(&moveDuringProbe{move: func(ctx context.Context) error {
+		return peer.HSet(ctx, hb, "owner", time.Now().UnixMilli()).Err()
+	}})
+	recovered, err := taskqueue.RecoverIfIdle(ctx, client, queue, "other")
+	require.NoError(t, err)
+	require.False(t, recovered)
+	require.Equal(t, "live", client.LIndex(ctx, owned, 0).Val())
+	require.Zero(t, client.LLen(ctx, queue).Val())
+}

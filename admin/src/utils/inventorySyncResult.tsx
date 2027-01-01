@@ -19,7 +19,7 @@ export function inventorySyncError(reason?: string) {
   if (['inventory dispatch expired before worker claim', 'inventory dispatch cancelled before send',
     'inventory dispatch queue unavailable before send'].includes(reason)) return tr('任务未执行，请核对队列状态');
   if (['inventory provider configuration incomplete', 'inventory shop authorization unavailable',
-    'inventory push unavailable for shop'].includes(reason)) return tr('请核对店铺授权和库存同步配置');
+    'inventory provider request not sent', 'inventory push unavailable for shop'].includes(reason)) return tr('请核对店铺授权和库存同步配置');
   if (reason.startsWith('inventory provider rejected request') || reason === 'inventory push permission denied' || reason === 'provider reported failure') {
     return tr('平台已拒绝库存同步');
   }

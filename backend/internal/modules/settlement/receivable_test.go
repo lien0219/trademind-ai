@@ -2,6 +2,7 @@ package settlement
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -324,6 +325,10 @@ func TestReceiptReplayRejectsMissingOrderEvidence(t *testing.T) {
 	replayed, err := write()
 	require.NoError(t, err)
 	require.Equal(t, first.CommandHash, replayed.CommandHash)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	copyRow := row
+	require.False(t, copyRow.replay(cancelled, []ReceiptEntry{*first}, time.Now().Add(24*time.Hour)))
 	require.Equal(t, first.Reference, replayed.Reference)
 	cmd.Reference = "OTHER-01"
 	_, err = write()
