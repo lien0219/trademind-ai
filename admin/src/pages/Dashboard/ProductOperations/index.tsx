@@ -39,12 +39,11 @@ import {
 import dayjs, { type Dayjs } from 'dayjs';
 import { createTenantReadGuard } from '@/utils/tenantAsync';
 import type { ReactNode } from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PAGE_COPY } from '@/constants/copywriting';
 import { layoutTokens } from '@/constants/layoutTokens';
 import { PLATFORM_OPTIONS } from '@/constants/userFriendly';
 import {
-  DEFAULT_FUNNEL,
   DEFAULT_QUICK_LINKS,
   EMPTY_SUMMARY,
   mergeExceptions,
@@ -72,7 +71,8 @@ import { useUrlQueryState } from '@/hooks/useUrlState';
 import { appendSourceToUrl, isNavSourceValue, resolveProductSourceFromQuery } from '@/utils/urlState';
 
 import { readShops, useDashboardRead } from './useDashboardRead';
-import { issueLabel, metricIssue } from './metricStatus';
+import { canAccessPath } from '@/utils/menuAccess';
+import { bindCard, issueLabel, metricIssue } from './metricStatus';
 import MetricWarning from './MetricWarning';
 import PeriodReport from './PeriodReport';
 import OperationsQueue from './OperationsQueue';
@@ -119,10 +119,11 @@ function RecentActivityRow({
 }) {
   const meta = RECENT_TYPE_META[bucket] ?? RECENT_TYPE_META['AI 图片'];
   const { title, subtitle } = formatRecentItem(item);
-  const statusLabel = recentStatusLabel(item.status);
+  const statusLabel = item.type === 'inventory_alert' ? tr('低库存') : recentStatusLabel(item.status);
   const statusColor = recentStatusColor(item.status);
   const displaySubtitle =
-    item.type === 'image_task' ? recentTranslateWarningSubtitle(subtitle) ?? subtitle : subtitle;
+    item.type === 'inventory_alert' ? undefined :
+      item.type === 'image_task' ? recentTranslateWarningSubtitle(subtitle) ?? subtitle : subtitle;
 
   return (
     <div
@@ -496,6 +497,7 @@ function buildKpiCards(summary: DashboardSummary, issues: MetricIssues = {}): {
     },
     {
       title: tr("商品草稿"),
+      issue: metricIssue(issues, 'draftTotal', 'draftProducts', 'readyProducts'),
       value: summary.draftTotal ?? summary.draftProducts + summary.readyProducts,
       link: '/product/drafts',
       emptyHint: tr('还没有商品草稿'),
@@ -510,6 +512,7 @@ function buildKpiCards(summary: DashboardSummary, issues: MetricIssues = {}): {
     },
     {
       title: tr("基础资料异常"),
+      issue: metricIssue(issues, 'readinessBlocked', 'readinessBlockedProducts'),
       value: summary.readinessBlocked ?? summary.readinessBlockedProducts ?? 0,
       link: '/product/drafts?readiness=blocked',
       intent: 'warning',
@@ -577,11 +580,12 @@ function mergeRecentItems(
     { items: recent.aiTasks ?? [], label: 'ai_text' },
     { items: recent.imageTasks ?? [], label: 'ai_image' },
     { items: recent.publishTasks ?? [], label: 'publish' },
+    { items: recent.inventoryAlerts ?? [], label: 'inventory' },
     { items: recent.failedTasks ?? [], label: 'failed' },
   ];
   return buckets
     .flatMap(({ items, label }) =>
-      items.map((x) => ({
+      (Array.isArray(items) ? items : []).filter((x) => typeof x?.link === 'string' && typeof x.title === 'string').map((x) => ({
         ...x,
         bucket: RECENT_TYPE_KEY[x.type] ?? label,
       })),
@@ -600,7 +604,7 @@ const FUNNEL_STEP_META: Record<string, { icon: ReactNode; color: string; bg: str
 };
 
 function FunnelSteps({ steps }: { steps: DashboardFunnelStep[] }) {
-  const list = steps.length ? steps : DEFAULT_FUNNEL;
+  const list = steps;
   const topCount = list[0]?.issue ? 0 : list[0]?.count ?? 0;
   const max = Math.max(...list.map((s) => s.issue ? 0 : s.count ?? 0), 1);
 
@@ -786,13 +790,13 @@ export default function ProductOperationsDashboardPage() {
 function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
   tabs: ReactNode; autoRefresh: boolean; onToggleRefresh: () => void;
 }) {
-  const language = useLanguage();
+  useLanguage();
   const dashboardEmptyLocale = useListEmptyLocale('dashboard');
   const { state: urlState, setState: setUrlState, clearState: clearUrlState } =
     useUrlQueryState<Record<(typeof DASHBOARD_QUERY_KEYS)[number], string | undefined>>(
       DASHBOARD_QUERY_KEYS,
     );
-  const { can } = usePermission();
+  const { can, user } = usePermission();
   const filters = useMemo(() => buildDashboardFiltersFromUrl(urlState), [urlState]);
   const shops = useDashboardRead(readShops, can(PERMISSIONS.STORE_VIEW));
   const [board, setBoard] = useState<ProductOperationDashboard | null>(null);
@@ -811,12 +815,16 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
   }, [filters]);
 
   const boardGuard = useMemo(createTenantReadGuard, []);
+  const pending = useRef<AbortController | null>(null);
   const loadBoard = useCallback(async () => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
     const current = boardGuard.begin();
     setLoading(true);
     setError(null);
     try {
-      const res = await queryProductOperationDashboard(queryParams);
+      const res = await queryProductOperationDashboard(queryParams, controller.signal);
       if (!current()) return;
       if ((Object.keys(EMPTY_SUMMARY) as (keyof DashboardSummary)[]).some((key) =>
         key !== 'configRiskCount' && !Number.isSafeInteger(res.summary[key]))) {
@@ -828,6 +836,7 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
       setBoard(null);
       setError(e instanceof Error ? e : new Error(String(e ?? 'load_failed')));
     } finally {
+      if (pending.current === controller) pending.current = null;
       if (current()) setLoading(false);
     }
   }, [queryParams, boardGuard]);
@@ -835,27 +844,46 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
   useEffect(() => {
     setBoard(null);
     void loadBoard();
-    return () => boardGuard.invalidate();
+    return () => {
+      boardGuard.invalidate();
+      pending.current?.abort();
+      pending.current = null;
+    };
   }, [loadBoard, boardGuard]);
 
-  const scopeDraftLink = useCallback(<T extends { link: string },>(item: T): T => {
+  const accessible = ({ link, issue }: { link: string; issue?: MetricIssue }) =>
+    issue !== 'restricted' && /^\/[a-z]/.test(link) && canAccessPath(link.split('?')[0], user?.role,
+      user?.permissions, user?.platformOperator, user?.tenantId, user?.isRoot);
+  const scopeLink = <T extends { link: string },>(item: T): T => {
     const [path, search] = item.link.split('?');
-    if (path !== '/product/drafts') return item;
     const params = new URLSearchParams(search);
-    if (queryParams.source) params.set('productSource', queryParams.source);
-    if (queryParams.start) params.set('updatedFrom', queryParams.start);
-    if (queryParams.end) params.set('updatedTo', queryParams.end);
+    if (path === '/product/drafts') {
+      if (queryParams.source) params.set('productSource', queryParams.source);
+      if (queryParams.start) params.set('updatedFrom', queryParams.start);
+      if (queryParams.end) params.set('updatedTo', queryParams.end);
+    }
+    const timed = ['/customer/conversations', '/product/publish-tasks', '/ops/task-center/failures', '/orders/exceptions'];
+    if (timed.includes(path) || ['/inventory/alerts', '/inventory/sync-tasks'].includes(path)) {
+      if (queryParams.shopId) params.set('shopId', queryParams.shopId);
+      if (queryParams.platform) params.set('platform', queryParams.platform);
+    }
+    if (timed.includes(path)) {
+      if (queryParams.start) params.set('start', queryParams.start);
+      if (queryParams.end) params.set('end', queryParams.end);
+    }
+    if (path === '/ops/task-center/failures') params.set('normalizedStatus', 'failed');
+    if (path === '/orders/exceptions') params.set('status', 'open');
     return { ...item, link: params.size ? `${path}?${params}` : path };
-  }, [queryParams]);
+  };
   const summary = board?.summary ?? EMPTY_SUMMARY;
-  const todos = useMemo(() => mergeTodos(board?.todos).map((item) => item.key === 'config_incomplete'
-    ? { ...item, count: summary.configRiskCount ?? 0, issue: summary.configRiskCount == null ? 'unavailable' as const : board?.metricIssues?.configRiskCount }
-    : scopeDraftLink(item)), [board, summary, language, scopeDraftLink]);
-  const funnelSteps = useMemo(() => mergeFunnel(board?.funnel).map(scopeDraftLink), [board?.funnel, language, scopeDraftLink]);
-  const exceptions = useMemo(() => mergeExceptions(board?.exceptions), [board?.exceptions, language]);
-  const quickLinks = DEFAULT_QUICK_LINKS;
-  const recentFlat = useMemo(() => mergeRecentItems(board?.recent), [board?.recent, language]);
-  const kpiCards = useMemo(() => buildKpiCards(summary, board?.metricIssues).map(scopeDraftLink), [summary, board?.metricIssues, language, scopeDraftLink]);
+  const bind = <T extends { key: string; count: number; link: string },>(item: T) =>
+    scopeLink(bindCard(item, summary, board?.metricIssues));
+  const todos = mergeTodos(board?.todos).map(bind).filter(accessible);
+  const funnelSteps = mergeFunnel(board?.funnel).map(bind).filter(accessible);
+  const exceptions = mergeExceptions(board?.exceptions).map(bind).filter(accessible);
+  const quickLinks = DEFAULT_QUICK_LINKS.filter(accessible);
+  const recentFlat = mergeRecentItems(board?.recent).filter(accessible).map(scopeLink);
+  const kpiCards = buildKpiCards(summary, board?.metricIssues).map(scopeLink).filter(accessible);
 
   const doRefresh = useCallback(() => {
     void loadBoard();
@@ -965,7 +993,7 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
         <DashboardSkeleton />
       ) : (
         <>
-          {Object.values(board.metricIssues ?? {}).some((v) => v !== 'restricted') && (
+          {([board.recentIssue, ...Object.values(board.metricIssues ?? {})].some((v) => v && v !== 'restricted')) && (
             <MetricWarning loading={loading} retry={doRefresh} />
           )}
           {/* 1. 顶部欢迎区 + KPI */}
@@ -978,8 +1006,8 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
               </Col>
               <Col>
                 <OperationToolbar>
-                  {welcomeActions.map((a) => (
-                    <Button key={a.link} icon={a.icon} onClick={() => history.push(appendSourceToUrl(scopeDraftLink(a).link))}>
+                  {welcomeActions.filter(accessible).map((a) => (
+                    <Button key={a.link} icon={a.icon} onClick={() => history.push(appendSourceToUrl(scopeLink(a).link))}>
                       {a.label}
                     </Button>
                   ))}
@@ -1045,7 +1073,9 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
                 ))}
               </div>
             ) : (
-              dashboardEmptyLocale.emptyText
+              board.recentIssue ? <Typography.Text type="secondary">
+                {board.recentIssue === 'restricted' ? tr('无可见店铺') : tr('数据暂不可用')}
+              </Typography.Text> : dashboardEmptyLocale.emptyText
             )}
           </ProCard>
 

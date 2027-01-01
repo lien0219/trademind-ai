@@ -77,7 +77,7 @@ func (s *Service) listCollect(ctx context.Context, p ListFailureParams, now time
 			prodIDs = append(prodIDs, *rows[i].ResultProductID)
 		}
 	}
-	titles := s.batchProductTitles(ctx, prodIDs)
+	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -120,7 +120,7 @@ func (s *Service) listImage(ctx context.Context, p ListFailureParams, now time.T
 			prodIDs = append(prodIDs, *rows[i].ProductID)
 		}
 	}
-	titles := s.batchProductTitles(ctx, prodIDs)
+	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -140,7 +140,7 @@ func (s *Service) listOrderSync(ctx context.Context, p ListFailureParams, now ti
 	q := s.DB.WithContext(ctx).Model(&ordersync.OrderSyncTask{})
 	q = s.applyTenantListFilter(q, p)
 	q = failureRowFilter(s.applyTimeRange(q, p), now, p.IncludeResolved, false)
-	q = s.applyMarkFilters(q, TaskTypeOrderSync, "order_sync_tasks.id::text", p)
+	q = s.applyMarkFilters(q, TaskTypeOrderSync, "CAST(order_sync_tasks.id AS text)", p)
 	if sid := strings.TrimSpace(p.ShopID); sid != "" {
 		if u, err := uuid.Parse(sid); err == nil {
 			q = q.Where("shop_id = ?", u)
@@ -169,7 +169,7 @@ func (s *Service) listOrderSync(ctx context.Context, p ListFailureParams, now ti
 	for i := range rows {
 		shopIDs = append(shopIDs, rows[i].ShopID)
 	}
-	names := s.batchShopNames(ctx, shopIDs)
+	names := s.batchShopNames(ctx, p.TenantID, shopIDs)
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -218,7 +218,7 @@ func (s *Service) listCustomerSync(ctx context.Context, p ListFailureParams, now
 	for i := range rows {
 		shopIDs = append(shopIDs, rows[i].ShopID)
 	}
-	names := s.batchShopNames(ctx, shopIDs)
+	names := s.batchShopNames(ctx, p.TenantID, shopIDs)
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -269,8 +269,8 @@ func (s *Service) listProductPublish(ctx context.Context, p ListFailureParams, n
 		shopIDs = append(shopIDs, rows[i].ShopID)
 		prodIDs = append(prodIDs, rows[i].ProductID)
 	}
-	names := s.batchShopNames(ctx, shopIDs)
-	titles := s.batchProductTitles(ctx, prodIDs)
+	names := s.batchShopNames(ctx, p.TenantID, shopIDs)
+	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -321,8 +321,8 @@ func (s *Service) listInventorySync(ctx context.Context, p ListFailureParams, no
 		shopIDs = append(shopIDs, rows[i].ShopID)
 		prodIDs = append(prodIDs, rows[i].ProductID)
 	}
-	names := s.batchShopNames(ctx, shopIDs)
-	titles := s.batchProductTitles(ctx, prodIDs)
+	names := s.batchShopNames(ctx, p.TenantID, shopIDs)
+	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -380,7 +380,7 @@ func (s *Service) listAIProductText(ctx context.Context, p ListFailureParams, no
 	for i := range rows {
 		prodIDs = append(prodIDs, rows[i].ProductID)
 	}
-	titles := s.batchProductTitles(ctx, prodIDs)
+	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -443,7 +443,7 @@ func (s *Service) listAIProductImage(ctx context.Context, p ListFailureParams, n
 	for i := range rows {
 		prodIDs = append(prodIDs, rows[i].ProductID)
 	}
-	titles := s.batchProductTitles(ctx, prodIDs)
+	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()

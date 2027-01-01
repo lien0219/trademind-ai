@@ -2,7 +2,7 @@ package operationdashboard
 
 import (
 	"context"
-	"errors"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -22,7 +22,14 @@ const (
 )
 
 func (m MetricIssues) count(key string, query *gorm.DB, target *int64) {
-	if err := query.Count(target).Error; err != nil {
+	n, err := dashboardRead(query.Statement.Context, key, func(ctx context.Context) (int64, error) {
+		var n int64
+		err := query.WithContext(ctx).Count(&n).Error
+		return n, err
+	})
+	if err == nil {
+		*target = n
+	} else {
 		m[key] = unavailable
 	}
 }
@@ -50,110 +57,127 @@ func (m MetricIssues) derive(key string, inputs ...string) {
 	}
 }
 
-// An empty restricted scope must never be converted to a tenant-wide query.
+// A slow optional dependency has its own deadline. The parent still owns
+// request cancellation. Log fixed source names, never SQL or error contents.
+func dashboardRead[T any](ctx context.Context, source string, load func(context.Context) (T, error)) (T, error) {
+	started := time.Now()
+	child, cancel := context.WithTimeout(ctx, 4*time.Second)
+	defer cancel()
+	var result T
+	err := child.Err()
+	if err == nil {
+		result, err = load(child)
+		if err == nil {
+			err = child.Err()
+		}
+	}
+	elapsed := time.Since(started)
+	if ctx.Err() == nil && (err != nil || elapsed >= time.Second) {
+		slog.WarnContext(ctx, "dashboard source", "source", source, "duration_ms", elapsed.Milliseconds(), "failed", err != nil, "timeout", child.Err() == context.DeadlineExceeded)
+	}
+	return result, err
+}
+
 func inventoryTotals(ctx context.Context, q Query, shop *uuid.UUID, out *ProductOperationsDTO,
-	count func(context.Context, inventory.AlertsListQuery, string) (int64, error)) {
+	read func(context.Context, inventory.AlertSummaryQuery) (inventory.AlertSummary, error)) []RecentItem {
+	query := inventory.AlertSummaryQuery{TenantID: dashboardTenantID(q), Platform: strings.TrimSpace(q.Platform), AllShops: q.Scope.IsAdmin, ShopIDs: q.Scope.AllowedShopIDs}
+	if shop != nil {
+		query.AllShops = false
+		query.ShopIDs = []uuid.UUID{*shop}
+	}
+	if !q.summaryOnly {
+		query.SampleLimit = recentLimit
+	}
 	sum := &out.Summary
-	base := inventory.AlertsListQuery{TenantID: dashboardTenantID(q), Platform: strings.TrimSpace(q.Platform), ShopID: shop, Page: 1, PageSize: 1}
+	denied := !query.AllShops && len(query.ShopIDs) == 0 || q.Scope.denyInventory
+	var result inventory.AlertSummary
+	var err error
+	if !denied {
+		result, err = dashboardRead(ctx, "inventory", func(ctx context.Context) (inventory.AlertSummary, error) { return read(ctx, query) })
+	}
 	for _, metric := range []struct {
-		key, kind string
-		target    *int64
+		key    string
+		count  inventory.AlertCount
+		target *int64
 	}{
-		{"lowStockSkus", inventory.AlertTypeLowStock, &sum.LowStockSKUs},
-		{"outOfStockSkus", inventory.AlertTypeOutOfStock, &sum.OutOfStockSKUs},
-		{"platformStockMismatchCount", inventory.AlertTypePlatformStockMismatch, &sum.PlatformStockMismatchCount},
-		{"inventorySyncFailedCount", inventory.AlertTypeInventorySyncFailed, &sum.InventorySyncFailedCount},
+		{"lowStockSkus", result.Low, &sum.LowStockSKUs},
+		{"outOfStockSkus", result.Out, &sum.OutOfStockSKUs},
+		{"platformStockMismatchCount", result.Mismatch, &sum.PlatformStockMismatchCount},
+		{"inventorySyncFailedCount", result.SyncFailed, &sum.InventorySyncFailedCount},
 	} {
-		if shop != nil || q.Scope.IsAdmin {
-			n, err := count(ctx, base, metric.kind)
-			if err != nil {
-				out.MetricIssues[metric.key] = unavailable
-			} else {
-				*metric.target = n
-			}
-			continue
-		}
-		shops := q.Scope.AllowedShopIDs
-		if len(shops) == 0 {
+		switch {
+		case denied:
 			out.MetricIssues[metric.key] = restricted
-			continue
-		}
-		successes := 0
-		for _, id := range shops {
-			if ctx.Err() != nil {
-				break
-			}
-			if id == uuid.Nil {
-				continue
-			}
-			scoped := base
-			scoped.ShopID = &id
-			n, err := count(ctx, scoped, metric.kind)
-			if err == nil {
-				*metric.target += n
-				successes++
-			}
-		}
-		if successes == 0 {
+		case err != nil && (err != context.DeadlineExceeded || result.Batches == 0) || metric.count.SuccessfulBatches == 0 || metric.count.Total < 0:
 			out.MetricIssues[metric.key] = unavailable
-		} else if successes < len(shops) {
-			out.MetricIssues[metric.key] = partial
+		default:
+			*metric.target = metric.count.Total
+			// An optional sample may hit the deadline after all counts succeeded.
+			if metric.count.FailedBatches > 0 || metric.count.SuccessfulBatches < result.Batches {
+				out.MetricIssues[metric.key] = partial
+			}
+		}
+		if metric.count.FailedBatches > 0 {
+			slog.WarnContext(ctx, "dashboard inventory incomplete", "metric", metric.key, "failed_batches", metric.count.FailedBatches)
 		}
 	}
 	out.MetricIssues.derive("inventoryAlerts", "lowStockSkus", "outOfStockSkus")
+	if q.summaryOnly || denied {
+		return nil
+	}
+	if result.SampleFailed || err != nil || out.MetricIssues["lowStockSkus"] != "" {
+		out.RecentIssue = partial
+	}
+	if result.SampleFailed {
+		slog.WarnContext(ctx, "dashboard inventory sample unavailable")
+	}
+	var recent []RecentItem
+	for _, r := range result.Recent {
+		recent = append(recent, RecentItem{Type: "inventory_alert", Title: clip(r.ProductTitle, 80) + " · " + r.SKUCode, Subtitle: "低库存", Status: "预警", OccurredAt: r.OccurredAt, Link: "/inventory/alerts?alertType=low_stock"})
+	}
+	return recent
 }
 
-// Use the same scoped reads for totals and the bounded low-stock sample.
-// A separate, unfiltered sample could disclose products outside the grant.
-func (s *Service) inventorySummary(ctx context.Context, q Query, shop *uuid.UUID, out *ProductOperationsDTO) []RecentItem {
-	var sample []RecentItem
-	inventoryTotals(ctx, q, shop, out, func(ctx context.Context, query inventory.AlertsListQuery, kind string) (int64, error) {
-		if s.Inventory == nil {
-			return 0, errors.New("inventory unavailable")
-		}
-		query.AlertType = kind
-		collect := kind == inventory.AlertTypeLowStock && !q.summaryOnly && len(sample) < recentLimit
-		if collect {
-			query.PageSize = recentLimit - len(sample)
-		}
-		res, err := s.Inventory.ListInventoryAlerts(ctx, query)
-		if err != nil {
-			return 0, err
-		}
-		if res == nil || res.Total < 0 {
-			return 0, errors.New("invalid inventory summary")
-		}
-		if collect {
-			for _, entry := range res.Items {
-				if len(sample) == recentLimit {
-					break
-				}
-				var ts time.Time
-				if entry.LastInventoryChangeAt != nil {
-					ts = *entry.LastInventoryChangeAt
-				}
-				if entry.LastSyncAt != nil && entry.LastSyncAt.After(ts) {
-					ts = *entry.LastSyncAt
-				}
-				if ts.IsZero() {
-					continue
-				}
-				sample = append(sample, RecentItem{Type: "inventory_alert", Title: clip(entry.ProductTitle, 80) + " · " + entry.SKUCode,
-					Subtitle: "低库存", Status: "预警", OccurredAt: ts, Link: "/inventory/alerts"})
-			}
-		}
-		return res.Total, nil
+func (b *RecentBuckets) track(err error) {
+	if err != nil {
+		b.incomplete = true
+	}
+}
+
+func readRecent[T any](tx *gorm.DB, source, fields string, dst *[]T) error {
+	if fields != "" {
+		tx = tx.Select(fields)
+	}
+	rows, err := dashboardRead(tx.Statement.Context, "recent."+source, func(ctx context.Context) ([]T, error) {
+		var rows []T
+		err := tx.WithContext(ctx).Scan(&rows).Error
+		return rows, err
 	})
-	return sample
+	if err == nil {
+		*dst = rows
+	}
+	return err
 }
 
 // Items reuse the same status as their source metric, including aliases.
 func (m MetricIssues) item(key string) string {
 	switch key {
+	case "draft", "product_drafts":
+		return m["draftTotal"]
+	case "missing_ai_title":
+		return m["missingAiTitleCount"]
+	case "missing_ai_description":
+		return m["missingAiDescriptionCount"]
+	case "readiness_pass":
+		return m["readinessPassedCount"]
+	case "published":
+		return m["published"]
+	case "product", "readiness_blocked":
+		return m["readinessBlocked"]
 	case "collect_today", "collect_failed", "collect":
 		return m["collectFailedCount"]
 	case "ai_pending_review":
-		return m["aiReplySuggestionPendingCount"]
+		return m.issue("aiPendingProducts", "aiReplySuggestionPendingCount")
 	case "ai_text_review":
 		return m["aiBatchRunningCount"]
 	case "ai_image_review":
@@ -173,7 +197,7 @@ func (m MetricIssues) item(key string) string {
 	case "inventory":
 		return m.issue("inventoryAlerts", "inventorySyncFailedCount")
 	case "customer":
-		if m["customerSendFailedCount"] == restricted {
+		if m["customerSendFailedCount"] == restricted && m["customerPendingReplyCount"] != "" {
 			return m["customerPendingReplyCount"]
 		}
 		return m.issue("customerPendingReplyCount", "customerSendFailedCount")

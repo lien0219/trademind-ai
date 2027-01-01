@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -93,29 +94,34 @@ func markKey(exceptionType, sourceType, sourceID string) string {
 	return strings.TrimSpace(exceptionType) + "|" + strings.TrimSpace(sourceType) + "|" + strings.TrimSpace(sourceID)
 }
 
-func appendUniqueAgg(dst *[]aggRow, r aggRow) {
-	key := r.exceptionType + "|" + r.sourceType + "|" + r.sourceID.String()
-	for _, x := range *dst {
-		if x.exceptionType+"|"+x.sourceType+"|"+x.sourceID.String() == key {
-			return
+// Only hydrate labels for the current page. A stale shop reference must
+// never resolve to a name from a different tenant.
+func (s *Service) shopNames(ctx context.Context, tenantID *int64, rows []aggRow) map[uuid.UUID]string {
+	if tenantID == nil {
+		return nil
+	}
+	ids := make([]uuid.UUID, 0, len(rows))
+	names := make(map[uuid.UUID]string)
+	for _, row := range rows {
+		if id := row.shopID; id != nil && *id != uuid.Nil {
+			if _, seen := names[*id]; !seen {
+				ids = append(ids, *id)
+				names[*id] = ""
+			}
 		}
 	}
-	*dst = append(*dst, r)
-}
-
-func (s *Service) shopName(ctx context.Context, sid *uuid.UUID) string {
-	if s == nil || s.DB == nil || sid == nil || *sid == uuid.Nil {
-		return ""
+	if len(ids) == 0 {
+		return nil
 	}
-	var row shop.Shop
-	tx := s.DB.WithContext(ctx).Select("shop_name").Where("id = ?", *sid)
-	if tc := security.FromContext(ctx); tc != nil {
-		tx = tx.Where("tenant_id = ?", tc.TenantID)
+	var shops []shop.Shop
+	if err := s.DB.WithContext(ctx).Select("id", "shop_name").
+		Where("tenant_id = ? AND id IN ?", *tenantID, ids).Find(&shops).Error; err != nil {
+		return nil
 	}
-	if err := tx.First(&row).Error; err != nil {
-		return ""
+	for _, row := range shops {
+		names[row.ID] = strings.TrimSpace(row.ShopName)
 	}
-	return strings.TrimSpace(row.ShopName)
+	return names
 }
 
 // ListOrderExceptions aggregates exceptions from local tables (no platform HTTP).
@@ -150,13 +156,21 @@ func (s *Service) ListOrderExceptions(ctx context.Context, req ListOrderExceptio
 	marks := buildMarkIndex(markRows)
 
 	var rows []aggRow
+	seen := map[string]bool{}
+	add := func(r aggRow) {
+		key := markKey(r.exceptionType, r.sourceType, r.sourceID.String())
+		if !seen[key] {
+			rows = append(rows, r)
+			seen[key] = true
+		}
+	}
 	if req.ExceptionType == "" || req.ExceptionType == TypeSKUUnmatched {
 		xs, err := s.collectSKUUnmatched(ctx, req)
 		if err != nil {
 			return nil, err
 		}
 		for _, x := range xs {
-			appendUniqueAgg(&rows, x)
+			add(x)
 		}
 	}
 	if req.ExceptionType == "" || req.ExceptionType == TypeSKUAmbiguous {
@@ -165,7 +179,7 @@ func (s *Service) ListOrderExceptions(ctx context.Context, req ListOrderExceptio
 			return nil, err
 		}
 		for _, x := range xs {
-			appendUniqueAgg(&rows, x)
+			add(x)
 		}
 	}
 	if req.ExceptionType == "" || req.ExceptionType == TypeInsufficientStock || req.ExceptionType == TypeInventoryDeductFailed {
@@ -175,7 +189,7 @@ func (s *Service) ListOrderExceptions(ctx context.Context, req ListOrderExceptio
 				return nil, err
 			}
 			for _, x := range xs {
-				appendUniqueAgg(&rows, x)
+				add(x)
 			}
 		}
 	}
@@ -185,7 +199,7 @@ func (s *Service) ListOrderExceptions(ctx context.Context, req ListOrderExceptio
 			return nil, err
 		}
 		for _, x := range xs {
-			appendUniqueAgg(&rows, x)
+			add(x)
 		}
 	}
 	if req.ExceptionType == "" || req.ExceptionType == TypeInventorySyncFailed {
@@ -194,7 +208,7 @@ func (s *Service) ListOrderExceptions(ctx context.Context, req ListOrderExceptio
 			return nil, err
 		}
 		for _, x := range xs {
-			appendUniqueAgg(&rows, x)
+			add(x)
 		}
 	}
 	if req.ExceptionType == "" || req.ExceptionType == TypeOrderSyncPartialFailed {
@@ -203,7 +217,7 @@ func (s *Service) ListOrderExceptions(ctx context.Context, req ListOrderExceptio
 			return nil, err
 		}
 		for _, x := range xs {
-			appendUniqueAgg(&rows, x)
+			add(x)
 		}
 	}
 
@@ -211,7 +225,7 @@ func (s *Service) ListOrderExceptions(ctx context.Context, req ListOrderExceptio
 	rows = filterAllowedShopRows(rows, req.AllowedShopIDs)
 	for _, r := range rows {
 		mp := marks[markKey(r.exceptionType, r.sourceType, r.sourceID.String())]
-		if mp.handled || mp.ignored {
+		if mp.handled || mp.ignored || req.Start != nil && r.createdAt.Before(*req.Start) || req.End != nil && r.createdAt.After(*req.End) {
 			continue
 		}
 		sum.TotalOpen++
@@ -247,9 +261,10 @@ func (s *Service) ListOrderExceptions(ctx context.Context, req ListOrderExceptio
 	}
 	pageRows := filtered[start:end]
 
+	names := s.shopNames(ctx, req.TenantID, pageRows)
 	out := make([]OrderExceptionDTO, 0, len(pageRows))
 	for _, r := range pageRows {
-		dto := exceptionToDTO(ctx, s, r)
+		dto := exceptionToDTO(r, names)
 		mp := marks[markKey(r.exceptionType, r.sourceType, r.sourceID.String())]
 		dto.Handled = mp.handled
 		dto.Ignored = mp.ignored
@@ -364,16 +379,10 @@ func shopAllowed(shopID *uuid.UUID, allowed []uuid.UUID) bool {
 }
 
 func sortAggRows(rows []aggRow) {
-	for i := 1; i < len(rows); i++ {
-		j := i
-		for j > 0 && rows[j-1].updatedAt.Before(rows[j].updatedAt) {
-			rows[j-1], rows[j] = rows[j], rows[j-1]
-			j--
-		}
-	}
+	sort.SliceStable(rows, func(i, j int) bool { return rows[i].updatedAt.After(rows[j].updatedAt) })
 }
 
-func exceptionToDTO(ctx context.Context, s *Service, r aggRow) OrderExceptionDTO {
+func exceptionToDTO(r aggRow, names map[uuid.UUID]string) OrderExceptionDTO {
 	d := OrderExceptionDTO{
 		ID:              r.sourceID.String(),
 		ExceptionType:   r.exceptionType,
@@ -431,7 +440,7 @@ func exceptionToDTO(ctx context.Context, s *Service, r aggRow) OrderExceptionDTO
 	}
 	if r.shopID != nil && *r.shopID != uuid.Nil {
 		d.ShopID = r.shopID.String()
-		d.ShopName = s.shopName(ctx, r.shopID)
+		d.ShopName = names[*r.shopID]
 	}
 	if r.orderItemID != nil {
 		d.OrderItemID = r.orderItemID.String()
@@ -464,6 +473,8 @@ func (s *Service) collectSKUUnmatched(ctx context.Context, req ListOrderExceptio
 		SellerSKU    string     `gorm:"column:seller_sku"`
 		ProductTitle string     `gorm:"column:product_title"`
 		Quantity     int        `gorm:"column:quantity"`
+		ItemCreated  time.Time  `gorm:"column:item_created"`
+		ItemUpdated  time.Time  `gorm:"column:item_updated"`
 		MCreated     time.Time  `gorm:"column:m_created"`
 		MUpdated     time.Time  `gorm:"column:m_updated"`
 	}
@@ -482,18 +493,9 @@ SELECT
   oi.seller_sku AS seller_sku,
   oi.product_title AS product_title,
   oi.quantity AS quantity,
-  COALESCE(m.created_at, oi.created_at) AS m_created,
-  COALESCE(m.updated_at, oi.updated_at) AS m_updated
-FROM order_items oi
-JOIN orders o ON o.id = oi.order_id AND o.deleted_at IS NULL
-LEFT JOIN order_item_sku_matches m ON m.order_item_id = oi.id
-WHERE LOWER(TRIM(o.platform)) NOT IN ('', 'manual')
-  AND (
-    (oi.product_sku_id IS NULL OR oi.product_sku_id = '00000000-0000-0000-0000-000000000000')
-    OR m.match_status IN ('unmatched','skipped')
-  )
-  AND (m.id IS NULL OR m.match_status <> 'ambiguous')
-`
+  oi.created_at AS item_created, oi.updated_at AS item_updated,
+  m.created_at AS m_created, m.updated_at AS m_updated
+` + unmatchedFrom
 	args := []any{}
 	if req.TenantID != nil {
 		q += ` AND o.tenant_id = ?`
@@ -529,6 +531,7 @@ WHERE LOWER(TRIM(o.platform)) NOT IN ('', 'manual')
 		} else {
 			srcType = SourceOrderItem
 			srcID = h.OrderItemID
+			h.MCreated, h.MUpdated = h.ItemCreated, h.ItemUpdated
 		}
 		extOid := ""
 		if h.ExternalOID != nil {
@@ -744,13 +747,7 @@ func (s *Service) collectInventorySyncFailed(ctx context.Context, req ListOrderE
 	hasEffectSKU := s.DB.Migrator().HasTable(&inventory.OrderInventoryEffect{}) &&
 		s.DB.Migrator().HasColumn(&inventory.OrderInventoryEffect{}, "product_sku_id")
 	if hasTaskSKU && hasEffectSKU {
-		tx = tx.Where("product_sku_id IS NOT NULL").Where(`EXISTS (
-			SELECT 1 FROM order_inventory_effects oie
-			WHERE oie.product_sku_id = inventory_sync_tasks.product_sku_id
-			  AND oie.tenant_id = inventory_sync_tasks.tenant_id
-			  AND oie.effect_type = ?
-			  AND oie.status = ?
-		)`, inventory.EffectTypeDeduct, inventory.InventoryEffectSuccess)
+		tx = tx.Where("product_sku_id IS NOT NULL").Where(deductedSKU, inventory.EffectTypeDeduct, inventory.InventoryEffectSuccess)
 	}
 
 	if req.Platform != "" {
@@ -839,8 +836,15 @@ func (s *Service) GetOrderExceptionDetail(ctx context.Context, tenantID *int64, 
 
 	var markRows []OrderExceptionMark
 	markTx := applyTenant(s.DB.WithContext(ctx), tenantID, "tenant_id")
-	_ = markTx.Find(&markRows).Error
+	if err := markTx.Where("source_type = ? AND source_id = ?", st, sid.String()).Find(&markRows).Error; err != nil {
+		return nil, err
+	}
 	marks := buildMarkIndex(markRows)
+	detail := func(r aggRow) *OrderExceptionDTO {
+		d := exceptionToDTO(r, s.shopNames(ctx, tenantID, []aggRow{r}))
+		applyMarkDTO(&d, marks)
+		return &d
+	}
 
 	switch st {
 	case SourceOrderItemSKUMatch:
@@ -856,9 +860,7 @@ func (s *Service) GetOrderExceptionDetail(ctx context.Context, tenantID *int64, 
 		if err != nil {
 			return nil, err
 		}
-		d := exceptionToDTO(ctx, s, r)
-		applyMarkDTO(&d, marks)
-		return &d, nil
+		return detail(r), nil
 	case SourceOrderItem:
 		var oi order.OrderItem
 		itemTx := s.DB.WithContext(ctx).Where("order_items.id = ?", sid)
@@ -872,9 +874,7 @@ func (s *Service) GetOrderExceptionDetail(ctx context.Context, tenantID *int64, 
 		if err != nil {
 			return nil, err
 		}
-		d := exceptionToDTO(ctx, s, r)
-		applyMarkDTO(&d, marks)
-		return &d, nil
+		return detail(r), nil
 	case SourceOrderInventoryEffect:
 		var e inventory.OrderInventoryEffect
 		effectTx := s.DB.WithContext(ctx).Where("id = ?", sid)
@@ -889,9 +889,7 @@ func (s *Service) GetOrderExceptionDetail(ctx context.Context, tenantID *int64, 
 		}
 		for _, r := range xs {
 			if r.sourceID == e.ID {
-				d := exceptionToDTO(ctx, s, r)
-				applyMarkDTO(&d, marks)
-				return &d, nil
+				return detail(r), nil
 			}
 		}
 		return nil, gorm.ErrRecordNotFound
@@ -912,9 +910,7 @@ func (s *Service) GetOrderExceptionDetail(ctx context.Context, tenantID *int64, 
 		}
 		for _, r := range xs {
 			if r.sourceID == t.ID {
-				d := exceptionToDTO(ctx, s, r)
-				applyMarkDTO(&d, marks)
-				return &d, nil
+				return detail(r), nil
 			}
 		}
 		return nil, gorm.ErrRecordNotFound
@@ -1224,18 +1220,6 @@ func (s *Service) ResolveOrderItemForBind(ctx context.Context, tenantID *int64, 
 
 // DashboardSummary returns open-exception counts for the board (read-only).
 func (s *Service) DashboardSummary(ctx context.Context, tenantID *int64, platform, shopID string, start, end *time.Time) (ExceptionSummaryDTO, error) {
-	req := ListOrderExceptionsRequest{
-		TenantID: tenantID,
-		Platform: strings.TrimSpace(platform),
-		ShopID:   strings.TrimSpace(shopID),
-		Start:    start,
-		End:      end,
-		Page:     1,
-		PageSize: 1,
-	}
-	res, err := s.ListOrderExceptions(ctx, req)
-	if err != nil || res == nil {
-		return ExceptionSummaryDTO{}, err
-	}
-	return res.Summary, nil
+	result, err := s.OpenSummary(ctx, ListOrderExceptionsRequest{TenantID: tenantID, Platform: platform, ShopID: shopID, Start: start, End: end}, false)
+	return result.Counts, err
 }

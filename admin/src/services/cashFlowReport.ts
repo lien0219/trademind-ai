@@ -35,11 +35,12 @@ export function ledgerLink(row: Detail) {
   const id = encodeURIComponent(row.id);
   return row.direction === 'in' ? `/finance/receivables?drawer=receivable&id=${id}` : `/procurement/purchase-orders/${id}?drawer=payable&id=${id}`;
 }
-const integer = (n: unknown) => typeof n === 'string' && /^-?(0|[1-9]\d{0,34})$/.test(n);
+const integer = (n: unknown) => typeof n === 'string' && n !== '-0' && /^-?(0|[1-9]\d{0,34})$/.test(n);
 function validStats(s?: Stats) {
   if (!s) return true;
   return [s.count, s.blocked, s.review, s.unconfirmed, s.missing, s.lateCount, s.dueCount, s.settled, s.partial, s.unpaid].every((n) => Number.isSafeInteger(n) && n >= 0) &&
     Array.isArray(s.aging) && s.aging.length === 7 && [s.open, s.confirmed, s.excess, s.paid, s.dueAmount, s.overdue, s.period, s.prior, s.weight, s.weightedDays, s.today, s.seven, s.thirty, ...s.aging].every(integer) &&
+    [s.open, s.confirmed, s.excess, s.paid, s.dueAmount, s.weight, ...s.aging].every((v) => BigInt(v) >= 0n) &&
     BigInt(s.confirmed) - BigInt(s.paid) === BigInt(s.open) - BigInt(s.excess) && s.aging.reduce((n, v) => n + BigInt(v), 0n) === BigInt(s.open);
 }
 export function excludedForecastCount(s?: Stats) {
@@ -48,16 +49,26 @@ export function excludedForecastCount(s?: Stats) {
 
 // Match the cash-flow service's per-currency suppression rules. A missing
 // side, or an unverified zero, must never turn into a computed net amount.
-function validForecast(s: Summary) {
+function validPairs(s: Summary, basis: string) {
   const complete = !!s.incoming && !!s.outgoing && !excludedForecastCount(s.incoming) && !excludedForecastCount(s.outgoing);
-  return (['today', 'seven', 'thirty'] as const).every((key) => {
+  const actual = basis === 'registered' || (!s.incoming?.missing && !s.outgoing?.missing);
+  const fields = { today: 'today', seven: 'seven', thirty: 'thirty', current: 'period', previous: 'prior' } as const;
+  return (Object.keys(fields) as (keyof typeof fields)[]).every((key) => {
+    const period = key === 'current' || key === 'previous';
     const expected = (stats?: Stats) => {
-      if (!stats || (excludedForecastCount(stats) && (!stats.count || stats[key] === '0'))) return undefined;
-      return stats[key];
+      if (!stats) return undefined;
+      const value = stats[fields[key]];
+      if (excludedForecastCount(stats) && (!stats.count || value === '0')) return undefined;
+      if (period && basis === 'actual' && stats.missing && value === '0') return undefined;
+      return value;
     };
     const pair = s[key];
-    return pair.in === expected(s.incoming) && pair.out === expected(s.outgoing) && (pair.net !== undefined) === complete;
-  });
+    return pair.in === expected(s.incoming) && pair.out === expected(s.outgoing) &&
+      (pair.net !== undefined) === (complete && (!period || actual));
+  }) && s.trend.every((point) => (point.net !== undefined) === (complete && actual) &&
+    (s.incoming || point.in === undefined) && (s.outgoing || point.out === undefined) &&
+    (point.in !== '0' || (actual && !excludedForecastCount(s.incoming))) &&
+    (point.out !== '0' || (actual && !excludedForecastCount(s.outgoing))));
 }
 
 export function validCash(data: CashReport, q: CashParams) {
@@ -65,17 +76,20 @@ export function validCash(data: CashReport, q: CashParams) {
     (a.net === undefined || (data.enterprise && a.in != null && a.out != null && BigInt(a.net) === BigInt(a.in) - BigInt(a.out)));
   const statsMatch = (s?: Stats) => !s || (validStats(s) && s.settled + s.partial + s.unpaid === s.count &&
     BigInt(s.today) >= 0n && BigInt(s.today) <= BigInt(s.seven) && BigInt(s.seven) <= BigInt(s.thirty) && BigInt(s.overdue) >= 0n && BigInt(s.thirty) + BigInt(s.overdue) <= BigInt(s.open));
+  const visible = (row: { currency: string; direction: Side }) => data.currencies.some((s) =>
+    s.currency === row.currency && (row.direction === 'in' ? !!s.incoming : row.direction === 'out' && !!s.outgoing));
   return data?.start === q.start && data.end === q.end && data.basis === (q.basis ?? 'actual') && typeof data.enterprise === 'boolean' &&
     typeof data.asOf === 'string' && data.asOf.endsWith('Z') && Number.isFinite(Date.parse(data.asOf)) &&
     (!data.enterprise || !(q.platform || q.shopId || q.direction || q.supplierId || q.warehouseId)) &&
     Array.isArray(data.currencies) && new Set(data.currencies.map((s) => s.currency)).size === data.currencies.length && data.currencies.every((s) =>
       /^[A-Z]{3}$/.test(s.currency) && (!q.currency || q.currency === s.currency) && s.scale === Math.max(2, currencyMinorExponent(s.currency)) &&
       (s.incoming || s.outgoing) && data.enterprise === !!(s.incoming && s.outgoing) && statsMatch(s.incoming) && statsMatch(s.outgoing) &&
-      (s.current?.in == null || s.current.in === s.incoming?.period) && (s.current?.out == null || s.current.out === s.outgoing?.period) && Array.isArray(s.trend) &&
-      [s.current, s.previous, s.today, s.seven, s.thirty, ...s.trend].every(valid) && validForecast(s)) && Array.isArray(data.groups) && data.groups.every((g) => !!g && statsMatch(g) && data.currencies.some((s) => s.currency === g.currency)) &&
+      (!q.direction || (q.direction === 'in' ? !!s.incoming : q.direction === 'out' && !!s.outgoing)) &&
+      (!(q.platform || q.shopId) || !!s.incoming) && (!(q.supplierId || q.warehouseId) || !!s.outgoing) && Array.isArray(s.trend) &&
+      [s.current, s.previous, s.today, s.seven, s.thirty, ...s.trend].every(valid) && validPairs(s, data.basis)) && Array.isArray(data.groups) && data.groups.every((g) => !!g && statsMatch(g) && visible(g)) &&
     Number.isSafeInteger(data.total) && data.total >= 0 && (q.view !== 'summary' || (data.total === 0 && data.groups.length === 0)) &&
     Array.isArray(data.rows) && data.rows.length === Math.min(20, Math.max(0, data.total - ((q.page ?? 1) - 1) * 20)) &&
-    data.rows.every((r) => [r.open, r.amount, r.excess, r.confirmed, r.adjusted].every((v) => v === undefined || integer(v)));
+    data.rows.every((r) => visible(r) && [r.open, r.amount, r.excess, r.confirmed, r.adjusted].every((v) => v === undefined || integer(v)));
 }
 export async function readCash(q: CashParams) {
   const data = await queryCashFlow(q);
@@ -86,7 +100,7 @@ export async function readCash(q: CashParams) {
 // A single repeatable-read report supplies all three windows and both ledgers.
 export async function readCashSummary(direction?: Side) {
   const report = await readCash({ ...range('today'), direction, view: 'summary' });
-  if (report.enterprise !== !direction || report.currencies.some((s) =>
+  if (report.asOf.slice(0, 10) !== report.end || report.enterprise !== !direction || report.currencies.some((s) =>
     direction === 'in' ? !s.incoming : direction === 'out' ? !s.outgoing : !s.incoming || !s.outgoing)) {
     throw new Error('Unexpected cash scope');
   }

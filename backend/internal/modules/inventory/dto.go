@@ -321,18 +321,20 @@ type InventoryAlertEntry struct {
 
 // AlertsListQuery filters GET /inventory/alerts.
 type AlertsListQuery struct {
-	TenantID      int64
-	Keyword       string
-	ProductID     *uuid.UUID
-	ProductSKUID  *uuid.UUID
-	Platform      string
-	ShopID        *uuid.UUID
-	AlertType     string
-	StockStatus   string
-	OnlyPublished bool
-	IncludeNormal bool
-	Page          int
-	PageSize      int
+	// Set only by the authenticated caller. nil denotes tenant-wide access.
+	AllowedShopIDs []uuid.UUID
+	TenantID       int64
+	Keyword        string
+	ProductID      *uuid.UUID
+	ProductSKUID   *uuid.UUID
+	Platform       string
+	ShopID         *uuid.UUID
+	AlertType      string
+	StockStatus    string
+	OnlyPublished  bool
+	IncludeNormal  bool
+	Page           int
+	PageSize       int
 }
 
 // AlertsListResult paginates alert rows.

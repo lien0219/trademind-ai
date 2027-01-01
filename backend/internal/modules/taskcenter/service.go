@@ -41,6 +41,7 @@ type Service struct {
 
 // ListFailureParams binds list query options.
 type ListFailureParams struct {
+	pageIDs          []string
 	TaskType         string // single-type filter (empty=all)
 	Status           string // raw status on source row
 	NormalizedStatus string // filter mapped norm
@@ -267,6 +268,10 @@ func (s *Service) marksSubquery(tx *gorm.DB, taskType string, idSQL string, tena
 }
 
 func (s *Service) applyMarkFilters(db *gorm.DB, taskType string, idSQL string, p ListFailureParams) *gorm.DB {
+	return s.markedRows(p.filterDashboardSource(db, taskType), taskType, idSQL, p)
+}
+
+func (s *Service) markedRows(db *gorm.DB, taskType string, idSQL string, p ListFailureParams) *gorm.DB {
 	switch {
 	case p.RequireIgnored:
 		sub := db.Session(&gorm.Session{NewDB: true}).Table("task_failure_marks AS m").Select("1").
@@ -352,7 +357,7 @@ func (s *Service) fetchMarks(ctx context.Context, tenantID int64, taskType strin
 	return out, nil
 }
 
-func (s *Service) batchShopNames(ctx context.Context, ids []uuid.UUID) map[uuid.UUID]string {
+func (s *Service) batchShopNames(ctx context.Context, tenantID int64, ids []uuid.UUID) map[uuid.UUID]string {
 	out := map[uuid.UUID]string{}
 	if s == nil || s.DB == nil || len(ids) == 0 {
 		return out
@@ -361,7 +366,7 @@ func (s *Service) batchShopNames(ctx context.Context, ids []uuid.UUID) map[uuid.
 	if err := s.DB.WithContext(ctx).
 		Model(&shop.Shop{}).
 		Select("id", "shop_name").
-		Where("id IN ?", ids).
+		Where("tenant_id = ? AND id IN ?", tenantID, ids).
 		Find(&rows).Error; err != nil {
 		return out
 	}
@@ -371,7 +376,7 @@ func (s *Service) batchShopNames(ctx context.Context, ids []uuid.UUID) map[uuid.
 	return out
 }
 
-func (s *Service) batchProductTitles(ctx context.Context, ids []uuid.UUID) map[uuid.UUID]string {
+func (s *Service) batchProductTitles(ctx context.Context, tenantID int64, ids []uuid.UUID) map[uuid.UUID]string {
 	out := map[uuid.UUID]string{}
 	if len(ids) == 0 {
 		return out
@@ -380,7 +385,7 @@ func (s *Service) batchProductTitles(ctx context.Context, ids []uuid.UUID) map[u
 	if err := s.DB.WithContext(ctx).
 		Model(&product.Product{}).Unscoped().
 		Select("id", "title").
-		Where("id IN ?", ids).
+		Where("tenant_id = ? AND id IN ?", tenantID, ids).
 		Find(&rows).Error; err != nil {
 		return out
 	}
@@ -531,11 +536,9 @@ func (s *Service) ListFailures(ctx context.Context, p ListFailureParams) (ListFa
 	if _, err := pagination.NormalizePage(page, pageSize); err != nil {
 		return zero, err
 	}
-	merged, err := s.collectMerged(ctx, p, mergeFetchLimit(page, pageSize))
+	sourceLimit := mergeFetchLimit(page, pageSize)
+	merged, err := s.collectMerged(ctx, p, sourceLimit)
 	if err != nil {
-		return zero, err
-	}
-	if err := s.attachAlertStatuses(ctx, merged); err != nil {
 		return zero, err
 	}
 	summary := FailuresSummary{ByType: map[string]int64{}, ByPlatform: map[string]int64{}}
@@ -550,13 +553,41 @@ func (s *Service) ListFailures(ctx context.Context, p ListFailureParams) (ListFa
 		end = len(merged)
 	}
 	pageRows := merged[start:end]
-
+	total := int64(len(merged))
+	if p.dashboardFailures() {
+		// Only a saturated source could have truncated the total.
+		for _, n := range summary.ByType {
+			if n < int64(sourceLimit) {
+				continue
+			}
+			byType, countErr := s.failedCounts(ctx, p)
+			if countErr != nil {
+				return zero, countErr
+			}
+			summary.ByType = byType
+			total = 0
+			for _, count := range byType {
+				total += count
+			}
+			summary.TotalFailed = total
+			if total > int64(len(merged)) && page*pageSize > maxMergeFetchPerTbl {
+				pageRows, err = s.failedPage(ctx, p, (page-1)*pageSize)
+				if err != nil {
+					return zero, err
+				}
+			}
+			break
+		}
+	}
+	if err := s.attachAlertStatuses(ctx, pageRows); err != nil {
+		return zero, err
+	}
 	return ListFailuresResult{
 		List:    pageRows,
-		Total:   int64(len(merged)),
+		Total:   total,
 		Summary: summary,
 		Limit:   pageSize,
-		HasMore: end < len(merged),
+		HasMore: int64(page*pageSize) < total,
 	}, nil
 }
 

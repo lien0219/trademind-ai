@@ -7,16 +7,27 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/customerchat"
+	"gorm.io/gorm"
 )
+
+// An event does not carry a tenant. Its conversation must belong to the
+// tenant and, for a store-scoped user, to the same authorized shop.
+func customerFailureScope(tx *gorm.DB, p ListFailureParams) *gorm.DB {
+	if p.RestrictShopScope || p.ShopID != "" {
+		tx = tx.Where("EXISTS (SELECT 1 FROM customer_conversations c WHERE c.id=customer_failure_events.conversation_id AND c.tenant_id=? AND (c.shop_id=customer_failure_events.shop_id OR (c.shop_id IS NULL AND customer_failure_events.shop_id IS NULL)))", p.TenantID)
+		if p.RestrictShopScope {
+			return tx.Where("(shop_id IS NULL OR shop_id IN ?)", p.AllowedShopIDs)
+		}
+		return tx
+	}
+	return tx.Where("conversation_id IN (SELECT id FROM customer_conversations WHERE tenant_id = ?)", p.TenantID)
+}
 
 func (s *Service) listCustomerFailures(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
 	q := s.DB.WithContext(ctx).Model(&customerchat.CustomerFailureEvent{})
-	q = q.Where("conversation_id IN (SELECT id FROM customer_conversations WHERE tenant_id = ?)", p.TenantID)
+	q = customerFailureScope(q, p)
 	q = q.Where("status = ?", customerchat.FailureEventStatusOpen)
-	if !p.IncludeResolved {
-		q = q.Where("status = ?", customerchat.FailureEventStatusOpen)
-	}
-	q = s.applyMarkFilters(q, TaskTypeCustomerFailure, "customer_failure_events.id::text", p)
+	q = s.applyMarkFilters(q, TaskTypeCustomerFailure, "CAST(customer_failure_events.id AS text)", p)
 	if sid := strings.TrimSpace(p.ShopID); sid != "" {
 		if u, err := uuid.Parse(sid); err == nil {
 			q = q.Where("shop_id = ?", u)
@@ -52,7 +63,9 @@ func (s *Service) listCustomerFailures(ctx context.Context, p ListFailureParams,
 	}
 	out := make([]UnifiedTaskDTO, 0, len(rows))
 	for i := range rows {
-		out = append(out, mapCustomerFailureEvent(&rows[i], ms, now))
+		dto := mapCustomerFailureEvent(&rows[i], ms, now)
+		dto.TenantID = p.TenantID
+		out = append(out, dto)
 	}
 	return out, nil
 }

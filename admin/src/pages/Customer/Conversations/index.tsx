@@ -12,7 +12,8 @@ import { useListEmptyLocale } from '@/hooks/useListEmptyLocale';
 import { useUrlQueryState } from '@/hooks/useUrlState';
 import { useKeywordSearchField } from '@/hooks/useKeywordSearchField';
 import KeywordSafetyHint from '@/components/common/KeywordSafetyHint';
-import { parsePositiveInt } from '@/utils/urlState';
+import dayjs from 'dayjs';
+import { parsePositiveInt, queryTimeRange } from '@/utils/urlState';
 import {
   CUSTOMER_CONVERSATION_STATUS,
   CUSTOMER_SEND_STATUS,
@@ -45,6 +46,8 @@ const CONVERSATION_QUERY_KEYS = [
   'sendFailed',
   'hasOrder',
   'status',
+  'start',
+  'end',
 ] as const;
 
 function readConversationLegacyFilters(search: string) {
@@ -125,6 +128,7 @@ export default function CustomerConversationsPage() {
     setTablePageSize(parsePositiveInt(urlState.pageSize, 20));
     formRef.current?.setFieldsValue?.({
       keyword: urlState.keyword,
+      updatedRange: queryTimeRange(urlState.start, urlState.end),
       platform: urlState.platform,
       shopId: urlState.shopId,
       pendingReply: urlFilters.pendingReply ? 'true' : undefined,
@@ -138,6 +142,8 @@ export default function CustomerConversationsPage() {
     urlFilters.pendingReply,
     urlFilters.sendFailed,
     urlState.keyword,
+    urlState.start,
+    urlState.end,
     urlState.page,
     urlState.pageSize,
     urlState.platform,
@@ -188,6 +194,18 @@ export default function CustomerConversationsPage() {
       hideInTable: true,
       valueType: 'select',
       valueEnum: { true: { text: tr("是") }, false: { text: tr("否") } },
+    },
+    {
+      title: tr('更新时间'),
+      dataIndex: 'updatedRange',
+      hideInTable: true,
+      valueType: 'dateTimeRange',
+      search: {
+        transform: ([start, end]: [unknown, unknown]) => ({
+          start: start ? dayjs(start as string).toISOString() : undefined,
+          end: end ? dayjs(end as string).toISOString() : undefined,
+        }),
+      },
     },
     {
       title: tr("有关联订单"),
@@ -339,6 +357,8 @@ export default function CustomerConversationsPage() {
           current: tablePage,
           pageSize: tablePageSize,
           keyword: urlState.keyword,
+          start: urlState.start,
+          end: urlState.end,
           platform: urlState.platform,
           shopId: urlState.shopId,
           pendingReply: urlFilters.pendingReply ? 'true' : undefined,
@@ -392,6 +412,8 @@ export default function CustomerConversationsPage() {
             platform: (params.platform as string | undefined)?.trim(),
             shopId: (params.shopId as string | undefined)?.trim(),
             keyword: prepareKeyword(params.keyword),
+            start: typeof params.start === 'string' ? params.start : undefined,
+            end: typeof params.end === 'string' ? params.end : undefined,
             pendingReply: params.pendingReply as boolean | string | undefined,
             hasAiSuggestion: params.hasAiSuggestion as boolean | string | undefined,
             sendFailed: params.sendFailed as boolean | string | undefined,
@@ -408,6 +430,8 @@ export default function CustomerConversationsPage() {
               page: Number(qp.page) > 1 ? qp.page : undefined,
               pageSize: Number(qp.pageSize) !== 20 ? qp.pageSize : undefined,
               keyword: qp.keyword,
+              start: qp.start,
+              end: qp.end,
               platform: qp.platform,
               shopId: qp.shopId,
               replyStatus,
@@ -431,6 +455,8 @@ export default function CustomerConversationsPage() {
             shopId: qp.shopId,
             customerName: params.customerName as string | undefined,
             keyword: qp.keyword,
+            updatedStart: qp.start,
+            updatedEnd: qp.end,
             pendingReply: qp.pendingReply,
             hasAiSuggestion: qp.hasAiSuggestion,
             sendFailed: qp.sendFailed,

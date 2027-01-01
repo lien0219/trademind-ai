@@ -1009,16 +1009,22 @@ func (h *Handler) ListAlerts(c *gin.Context) {
 		response.Fail(c, http.StatusUnauthorized, response.CodeUnauthorized, "tenant context required")
 		return
 	}
+	principal, err := adminperm.LoadPrincipal(c, h.Svc.DB)
+	if err != nil || principal == nil || principal.Disabled || principal.TenantID != tenantID {
+		response.Fail(c, http.StatusForbidden, response.CodeForbidden, "inventory permission denied")
+		return
+	}
 	q := AlertsListQuery{
-		TenantID:      tenantID,
-		Keyword:       strings.TrimSpace(c.Query("keyword")),
-		Platform:      strings.TrimSpace(c.Query("platform")),
-		AlertType:     strings.TrimSpace(c.Query("alertType")),
-		StockStatus:   strings.TrimSpace(c.Query("stockStatus")),
-		OnlyPublished: parseBoolQuery(c, "onlyPublished"),
-		IncludeNormal: parseBoolQuery(c, "includeNormal"),
-		Page:          atoiQ(c, "page", 1),
-		PageSize:      atoiQ(c, "pageSize", 20),
+		AllowedShopIDs: principal.AllowedStoreIDs(),
+		TenantID:       tenantID,
+		Keyword:        strings.TrimSpace(c.Query("keyword")),
+		Platform:       strings.TrimSpace(c.Query("platform")),
+		AlertType:      strings.TrimSpace(c.Query("alertType")),
+		StockStatus:    strings.TrimSpace(c.Query("stockStatus")),
+		OnlyPublished:  parseBoolQuery(c, "onlyPublished"),
+		IncludeNormal:  parseBoolQuery(c, "includeNormal"),
+		Page:           atoiQ(c, "page", 1),
+		PageSize:       atoiQ(c, "pageSize", 20),
 	}
 	if raw := strings.TrimSpace(c.Query("productId")); raw != "" {
 		if u, err := uuid.Parse(raw); err == nil {
@@ -1031,9 +1037,12 @@ func (h *Handler) ListAlerts(c *gin.Context) {
 		}
 	}
 	if raw := strings.TrimSpace(c.Query("shopId")); raw != "" {
-		if u, err := uuid.Parse(raw); err == nil {
-			q.ShopID = &u
+		u, parseErr := uuid.Parse(raw)
+		if parseErr != nil || u == uuid.Nil || !principal.CanViewStore(u) {
+			response.Fail(c, http.StatusForbidden, response.CodeForbidden, "inventory permission denied")
+			return
 		}
+		q.ShopID = &u
 	}
 	res, err := h.Svc.ListInventoryAlerts(c.Request.Context(), q)
 	if err != nil {

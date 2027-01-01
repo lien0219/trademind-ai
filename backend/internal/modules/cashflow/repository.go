@@ -5,6 +5,7 @@ import (
 	"database/sql"
 	"time"
 
+	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/cashplan"
 	"gorm.io/gorm"
 )
@@ -12,12 +13,17 @@ import (
 func (s *Service) read(ctx context.Context, tx *gorm.DB, a Scope, q Query, now time.Time) ([]cashplan.Document, error) {
 	f := cashplan.Filter{Tenant: a.Tenant, AsOf: now, Stores: a.Stores, Platform: q.Platform, Currency: q.Currency, Shop: q.Shop, Supplier: q.Supplier, Warehouse: q.Warehouse, Suppliers: a.Suppliers, Warehouses: a.Warehouses}
 	var docs []cashplan.Document
+	events := 0
 	for _, src := range []struct {
+		side    string
 		enabled bool
 		load    Provider
-	}{{a.Incoming, s.Receipts}, {a.Outgoing, s.Payments}} {
+	}{{"in", a.Incoming, s.Receipts}, {"out", a.Outgoing, s.Payments}} {
 		if !src.enabled {
 			continue
+		}
+		if err := ctx.Err(); err != nil {
+			return nil, err
 		}
 		if src.load == nil {
 			return nil, errConflict
@@ -26,22 +32,32 @@ func (s *Service) read(ctx context.Context, tx *gorm.DB, a Scope, q Query, now t
 		if err != nil {
 			return nil, err
 		}
+		// IDs are unique within their source ledger, not across ledgers.
+		seen := make(map[uuid.UUID]bool, len(batch))
+		movements := make(map[uuid.UUID]bool)
 		for _, d := range batch {
-			if !consistent(d) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			events += len(d.Movements)
+			if events > 100000 {
+				return nil, cashplan.ErrLimit
+			}
+			if d.Direction != src.side || d.ID == uuid.Nil || seen[d.ID] || !currencyPattern.MatchString(d.Currency) || q.Currency != "" && d.Currency != q.Currency || !consistent(d) {
 				return nil, errConflict
+			}
+			seen[d.ID] = true
+			for _, m := range d.Movements {
+				if m.ID == uuid.Nil || movements[m.ID] || m.CreatedAt.IsZero() || m.CreatedAt.After(now) || !cashplan.ValidOccurrence(m.OccurredOn, true, m.CreatedAt) {
+					return nil, errConflict
+				}
+				movements[m.ID] = true
 			}
 		}
 		docs = append(docs, batch...)
 	}
-	events := 0
-	for _, d := range docs {
-		events += len(d.Movements)
-		if events > 100000 {
-			return nil, cashplan.ErrLimit
-		}
-		if !currencyPattern.MatchString(d.Currency) || q.Currency != "" && d.Currency != q.Currency {
-			return nil, errConflict
-		}
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	return docs, nil
 }
@@ -65,7 +81,24 @@ func consistent(d cashplan.Document) bool {
 	if d.Direction != "in" && d.Direction != "out" {
 		return false
 	}
-	if d.Due == "" && d.State != "blocked" && d.State != "review" && d.State != "unconfirmed" {
+	switch d.State {
+	case "blocked", "review", "unconfirmed", "settled", "credit", "open", "overdue", "due_today", "pending", "partial", "excess":
+	default:
+		return false
+	}
+	excluded := d.State == "blocked" || d.State == "review" || d.State == "unconfirmed"
+	if excluded != (d.Due == "") || d.Confirmed < 0 || d.Adjusted < 0 || d.Open < 0 || d.Excess < 0 || d.Paid < 0 {
+		return false
+	}
+	if excluded {
+		if d.Confirmed != 0 || d.Paid != 0 || d.Open != 0 || d.Excess != 0 || d.Adjusted != 0 {
+			return false
+		}
+	} else if date, err := time.Parse(time.DateOnly, d.Due); err != nil || date.Year() < 1900 {
+		return false
+	}
+	// Both operands are non-negative, so neither subtraction can overflow.
+	if d.Open != max(d.Confirmed-d.Paid, 0) || d.Excess != max(d.Paid-d.Confirmed, 0) {
 		return false
 	}
 	if d.Paid < d.Opening || d.Opening < 0 {
@@ -73,10 +106,13 @@ func consistent(d cashplan.Document) bool {
 	}
 	remaining := d.Paid - d.Opening
 	for _, m := range d.Movements {
+		if m.Amount <= 0 {
+			return false
+		}
 		if m.Reversal != "" {
 			continue
 		}
-		if m.Amount <= 0 || m.Amount > remaining {
+		if m.Amount > remaining {
 			return false
 		}
 		remaining -= m.Amount

@@ -242,6 +242,15 @@ func (s *Service) Receivables(ctx context.Context, tenant int64, scope Scope, q 
 	defer cancel()
 	out := &ReceivableReport{Rows: []Receivable{}, Forecast: cashplan.Plan{}, AllStores: !scope.RestrictStoreScope && q.ShopID == nil && q.ID == uuid.Nil}
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Fix the UTC day before paging through the repeatable-read snapshot.
+		if s.Clock == nil && tx.Dialector.Name() == "postgres" {
+			if err := tx.Raw("SELECT statement_timestamp()").Scan(&out.AsOf).Error; err != nil {
+				return err
+			}
+			out.AsOf = out.AsOf.UTC()
+		} else {
+			out.AsOf = s.now()
+		}
 		repo := repository{db: tx}
 		var groups []groupFact
 		if q.ID != uuid.Nil {
@@ -267,7 +276,6 @@ func (s *Service) Receivables(ctx context.Context, tenant int64, scope Scope, q 
 				return ErrConflict
 			}
 		}
-		out.AsOf = s.now()
 		out.Total = len(groups)
 		for first := 0; first < len(groups); first += 200 {
 			rows, err := readReceivables(ctx, tx, tenant, groups[first:min(first+200, len(groups))], out.AsOf, false)

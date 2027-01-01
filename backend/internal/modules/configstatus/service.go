@@ -7,6 +7,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/config"
 	"github.com/trademind-ai/trademind/backend/internal/modules/customersync"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
@@ -60,6 +61,47 @@ type Service struct {
 	Redis    *rdb.Client
 	Config   *config.Config
 	Shops    *shop.Service
+	read     *statusRead
+}
+
+// Each build owns its read set. Three status items consume each of image,
+// storage and Douyin settings. Never retain decrypted values on the service.
+type statusRead struct {
+	tenant  *int64
+	shops   []uuid.UUID
+	summary bool
+	groups  map[string]map[string]string
+	err     error
+}
+
+func (s *Service) group(ctx context.Context, name string) (map[string]string, error) {
+	if s.read == nil {
+		return s.Settings.PlainByGroup(ctx, 0, name)
+	}
+	if s.read.err != nil && s.read.summary {
+		return nil, s.read.err
+	}
+	if values, ok := s.read.groups[name]; ok {
+		return values, nil
+	}
+	values, err := s.Settings.PlainByGroup(ctx, 0, name)
+	if err != nil {
+		s.read.err = err
+	} else if name == "image" || name == "storage" || name == "platform_douyin_shop" {
+		s.read.groups[name] = values
+	}
+	return values, err
+}
+
+func (s *Service) shopQuery(ctx context.Context) *gorm.DB {
+	tx := s.DB.WithContext(ctx).Model(&shop.Shop{})
+	if s.read != nil && s.read.tenant != nil {
+		tx = tx.Where("tenant_id = ?", *s.read.tenant)
+		if s.read.shops != nil {
+			tx = tx.Where("id IN ?", s.read.shops)
+		}
+	}
+	return tx
 }
 
 // Handler serves config status HTTP API.
@@ -80,7 +122,12 @@ func (h *Handler) GetOverview(c *gin.Context) {
 	if !h.requireView(c) {
 		return
 	}
-	out, err := h.Svc.Build(c.Request.Context())
+	p, err := adminperm.LoadPrincipal(c, h.Svc.DB)
+	if err != nil || p == nil || p.Disabled {
+		response.Fail(c, 403, response.CodeForbidden, "permission denied")
+		return
+	}
+	out, err := h.Svc.build(c.Request.Context(), statusRead{tenant: &p.TenantID, shops: p.AllowedStoreIDs()})
 	if err != nil {
 		response.HandleError(c, err)
 		return
@@ -90,9 +137,17 @@ func (h *Handler) GetOverview(c *gin.Context) {
 
 // Build returns config status center snapshot.
 func (s *Service) Build(ctx context.Context) (*Overview, error) {
+	return s.build(ctx, statusRead{})
+}
+
+func (s *Service) build(ctx context.Context, snapshot statusRead) (*Overview, error) {
 	if s == nil || s.Settings == nil {
 		return nil, fmt.Errorf("configstatus: unavailable")
 	}
+	local := *s
+	snapshot.groups = make(map[string]map[string]string, 3)
+	local.read = &snapshot
+	s = &local
 	out := &Overview{
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		Items:       make([]Item, 0, 20),
@@ -162,6 +217,12 @@ func (s *Service) Build(ctx context.Context) (*Overview, error) {
 	out.Items = append(out.Items, s.webhookRaceVerificationItem(ctx))
 	out.Items = appendSecurityItems(out.Items, s.Config)
 	out.Items = appendTenantSecurityItems(out.Items, s.Config)
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	if snapshot.summary && snapshot.err != nil {
+		return nil, snapshot.err
+	}
 	return out, nil
 }
 
@@ -172,7 +233,7 @@ func (s *Service) aiTextItem(ctx context.Context) Item {
 		SettingsURL: "/settings/ai",
 		NextAction:  "前往 AI 设置配置 Provider、Base URL 与 API Key",
 	}
-	ai, err := s.Settings.PlainByGroup(ctx, 0, "ai")
+	ai, err := s.group(ctx, "ai")
 	if err != nil {
 		it.Status = StatusConfigError
 		it.Summary = "读取 AI 配置失败"
@@ -200,7 +261,7 @@ func (s *Service) aiImageItem(ctx context.Context) Item {
 		NextAction:  "前往图片 AI 设置选择 Provider 并填写密钥",
 		ImpactScope: "影响去背景、白底图、去水印、图片翻译等批量处理能力",
 	}
-	img, err := s.Settings.PlainByGroup(ctx, 0, "image")
+	img, err := s.group(ctx, "image")
 	if err != nil {
 		it.Status = StatusConfigError
 		it.Summary = "读取图片 AI 配置失败"
@@ -232,7 +293,7 @@ func (s *Service) dashscopeWhiteBgItem(ctx context.Context) Item {
 		NextAction:  "在图片 AI 设置中填写 dashscope_image_api_key",
 		ImpactScope: "影响白底图、背景优化；缺失时相关批次项将标记为配置阻断",
 	}
-	img, err := s.Settings.PlainByGroup(ctx, 0, "image")
+	img, err := s.group(ctx, "image")
 	if err != nil {
 		it.Status = StatusConfigError
 		return it
@@ -260,7 +321,7 @@ func (s *Service) ocrItem(ctx context.Context) Item {
 		SettingsURL: "/settings/image",
 		NextAction:  "在图片 AI 设置中配置 OCR Provider 凭证",
 	}
-	img, err := s.Settings.PlainByGroup(ctx, 0, "image")
+	img, err := s.group(ctx, "image")
 	if err != nil {
 		it.Status = StatusConfigError
 		return it
@@ -288,7 +349,7 @@ func (s *Service) storageItem(ctx context.Context) Item {
 		SettingsURL: "/settings/storage",
 		NextAction:  "配置存储 Provider；本地存储默认可用",
 	}
-	st, err := s.Settings.PlainByGroup(ctx, 0, "storage")
+	st, err := s.group(ctx, "storage")
 	if err != nil {
 		it.Status = StatusConfigError
 		return it
@@ -340,7 +401,7 @@ func (s *Service) storagePublicItem(ctx context.Context) Item {
 		NextAction:  "在存储设置填写 public_base 并执行公网访问测试",
 		ImpactScope: "抖店图片上传、平台刊登外链图片需公网 HTTPS 可访问",
 	}
-	st, err := s.Settings.PlainByGroup(ctx, 0, "storage")
+	st, err := s.group(ctx, "storage")
 	if err != nil {
 		it.Status = StatusConfigError
 		return it
@@ -425,7 +486,7 @@ func (s *Service) douyinCredentialItem(ctx context.Context) Item {
 		NextAction:  "配置抖店开放平台应用并完成店铺 OAuth 授权",
 		ImpactScope: "真实抖店 E2E、平台草稿创建、订单/库存同步；缺失时仅可本地 Demo 与前置检查",
 	}
-	plain, err := s.Settings.PlainByGroup(ctx, 0, "platform_douyin_shop")
+	plain, err := s.group(ctx, "platform_douyin_shop")
 	if err != nil {
 		it.Status = StatusConfigError
 		return it
@@ -438,8 +499,15 @@ func (s *Service) douyinCredentialItem(ctx context.Context) Item {
 	}
 	var authed int64
 	if s.DB != nil {
-		_ = s.DB.WithContext(ctx).Model(&shop.Shop{}).
-			Where("platform = ? AND auth_status = ?", "douyin_shop", "authorized").Count(&authed).Error
+		tx := s.shopQuery(ctx).Where("platform = ? AND auth_status = ?", "douyin_shop", "authorized")
+
+		if err := tx.Count(&authed).Error; err != nil {
+			if s.read != nil {
+				s.read.err = err
+			}
+			it.Status = StatusConfigError
+			return it
+		}
 	}
 	if authed > 0 {
 		it.Status = StatusConfigured
@@ -457,7 +525,7 @@ func (s *Service) platformPublishItem(ctx context.Context) Item {
 		Title:       "平台发布能力",
 		SettingsURL: "/settings/platform-publish",
 	}
-	sys, err := s.Settings.PlainByGroup(ctx, 0, "system")
+	sys, err := s.group(ctx, "system")
 	if err != nil {
 		it.Status = StatusConfigError
 		return it
@@ -501,7 +569,7 @@ func (s *Service) inventorySyncItem(ctx context.Context) Item {
 		Title:       "库存同步开关",
 		SettingsURL: "/settings/inventory",
 	}
-	inv, err := s.Settings.PlainByGroup(ctx, 0, "inventory")
+	inv, err := s.group(ctx, "inventory")
 	if err != nil {
 		it.Status = StatusConfigError
 		return it

@@ -9,6 +9,7 @@ import (
 // Query binds GET /dashboard/product-operations.
 type Query struct {
 	summaryOnly bool
+	healthOnly  bool
 	Start       *time.Time
 	End         *time.Time
 	Platform    string
@@ -131,6 +132,7 @@ type RecentItem struct {
 
 // RecentBuckets groups last activity lists (each ≤10).
 type RecentBuckets struct {
+	incomplete            bool
 	Products              []RecentItem `json:"products,omitempty"`
 	CollectedProducts     []RecentItem `json:"collectedProducts,omitempty"`
 	AiTasks               []RecentItem `json:"aiTasks,omitempty"`
@@ -145,6 +147,7 @@ type RecentBuckets struct {
 
 // ProductOperationsDTO is the HTTP envelope for the admin board.
 type ProductOperationsDTO struct {
+	RecentIssue  string `json:"recentIssue,omitempty"`
 	config       *configstatus.DashboardSummary
 	MetricIssues MetricIssues    `json:"metricIssues"`
 	Summary      Summary         `json:"summary"`

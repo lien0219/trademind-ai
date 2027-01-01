@@ -12,6 +12,7 @@ import (
 )
 
 type alertSKUScan struct {
+	ShopID       uuid.UUID `gorm:"column:shop_id"`
 	ID           uuid.UUID `gorm:"column:id"`
 	ProductID    uuid.UUID `gorm:"column:product_id"`
 	SKUCode      string    `gorm:"column:sku_code"`
@@ -67,20 +68,6 @@ type skuAlertBaseQuery struct {
 	OnlyPublished bool
 }
 
-func (s *Service) buildAlertsBaseTX(ctx context.Context, q AlertsListQuery) *gorm.DB {
-	return s.buildSKUAlertBaseTX(ctx, skuAlertBaseQuery{
-		TenantID:      q.TenantID,
-		Keyword:       q.Keyword,
-		ProductID:     q.ProductID,
-		ProductSKUID:  q.ProductSKUID,
-		ProductSKUIDs: nil,
-		Platform:      q.Platform,
-		ShopID:        q.ShopID,
-		StockStatus:   q.StockStatus,
-		OnlyPublished: q.OnlyPublished,
-	})
-}
-
 func (s *Service) buildSKUAlertBaseTX(ctx context.Context, q skuAlertBaseQuery) *gorm.DB {
 	tx := s.DB.WithContext(ctx).Table("product_skus AS sk").
 		Select(`sk.id, sk.product_id, sk.sku_code, sk.sku_name, sk.stock, sk.warning_stock, sk.safety_stock, sk.updated_at, p.title AS product_title`).
@@ -124,15 +111,17 @@ func (s *Service) buildSKUAlertBaseTX(ctx context.Context, q skuAlertBaseQuery) 
 	if q.ShopID != nil && *q.ShopID != uuid.Nil {
 		warningLine = "COALESCE(tso.warning_stock, sk.warning_stock)"
 	}
-	switch strings.TrimSpace(q.StockStatus) {
+	return filterStockStatus(tx, q.StockStatus, warningLine)
+}
+
+func filterStockStatus(tx *gorm.DB, status, warningLine string) *gorm.DB {
+	switch strings.TrimSpace(status) {
 	case product.StockStatusOutOfStock:
-		tx = tx.Where("COALESCE(sk.stock,0) <= 0")
+		tx = tx.Where(outOfStockSQL)
 	case product.StockStatusBelowSafetyStock:
-		tx = tx.Where("sk.safety_stock > 0 AND COALESCE(sk.stock,0) > 0 AND COALESCE(sk.stock,0) <= sk.safety_stock")
+		tx = tx.Where(belowSafetySQL)
 	case product.StockStatusLowStock:
-		tx = tx.Where(`COALESCE(sk.stock,0) > 0
-			AND (sk.safety_stock = 0 OR COALESCE(sk.stock,0) > sk.safety_stock)
-			AND COALESCE(sk.stock,0) <= ` + warningLine)
+		tx = tx.Where(lowStockSQL(warningLine))
 	case product.StockStatusNormal:
 		tx = tx.Where("COALESCE(sk.stock,0) > " + warningLine)
 	}
@@ -153,13 +142,13 @@ func (s *Service) applyAlertsSQLAlertTypesOR(tx *gorm.DB, alertTypes []string, t
 		}
 		switch at {
 		case AlertTypeOutOfStock:
-			parts = append(parts, "COALESCE(sk.stock,0) <= 0")
+			parts = append(parts, outOfStockSQL)
 		case AlertTypeLowStock:
 			parts = append(parts, `(COALESCE(sk.stock,0) > 0
 			AND (sk.safety_stock = 0 OR COALESCE(sk.stock,0) > sk.safety_stock)
 			AND COALESCE(sk.stock,0) <= sk.warning_stock)`)
 		case AlertTypeBelowSafetyStock:
-			parts = append(parts, "sk.safety_stock > 0 AND COALESCE(sk.stock,0) > 0 AND COALESCE(sk.stock,0) <= sk.safety_stock")
+			parts = append(parts, belowSafetySQL)
 		case AlertTypePlatformStockUnknown:
 			parts = append(parts, `EXISTS (
 			SELECT 1 FROM product_publication_skus ppsu
@@ -205,13 +194,11 @@ func (s *Service) applyAlertsSQLAlertType(tx *gorm.DB, alertType string, th int,
 	at := strings.TrimSpace(strings.ToLower(alertType))
 	switch at {
 	case AlertTypeOutOfStock:
-		return tx.Where("COALESCE(sk.stock,0) <= 0")
+		return tx.Where(outOfStockSQL)
 	case AlertTypeLowStock:
-		return tx.Where(`COALESCE(sk.stock,0) > 0
-			AND (sk.safety_stock = 0 OR COALESCE(sk.stock,0) > sk.safety_stock)
-			AND COALESCE(sk.stock,0) <= ` + warningLine)
+		return tx.Where(lowStockSQL(warningLine))
 	case AlertTypeBelowSafetyStock:
-		return tx.Where("sk.safety_stock > 0 AND COALESCE(sk.stock,0) > 0 AND COALESCE(sk.stock,0) <= sk.safety_stock")
+		return tx.Where(belowSafetySQL)
 	case AlertTypePlatformStockUnknown:
 		return tx.Where(`EXISTS (
 			SELECT 1 FROM product_publication_skus ppsu
@@ -300,6 +287,30 @@ ORDER BY publication_sku_id, created_at DESC
 	return out
 }
 
+func (s *Service) latestAlertTasks(ctx context.Context, tenantID int64, pubIDs []uuid.UUID) (map[uuid.UUID]latestTaskScan, error) {
+	out := map[uuid.UUID]latestTaskScan{}
+	if len(pubIDs) == 0 {
+		return out, nil
+	}
+	var rows []latestTaskScan
+	err := s.DB.WithContext(ctx).Raw(`
+ SELECT publication_sku_id, id, status, error_message, finished_at, created_at FROM (
+ SELECT tf.publication_sku_id, tf.id, tf.status, tf.error_message, tf.finished_at, tf.created_at,
+ ROW_NUMBER() OVER (PARTITION BY tf.publication_sku_id ORDER BY tf.created_at DESC, CASE WHEN tf.status = ? THEN 0 ELSE 1 END, tf.id DESC) AS rn
+ FROM inventory_sync_tasks tf
+ JOIN product_publication_skus ps ON ps.id = tf.publication_sku_id
+ JOIN product_publications pp ON pp.id = ps.publication_id AND pp.tenant_id = tf.tenant_id AND pp.shop_id = tf.shop_id AND pp.deleted_at IS NULL
+ WHERE tf.publication_sku_id IN ? AND tf.tenant_id = ?
+ ) ranked WHERE rn = 1`, StatusFailed, pubIDs, tenantID).Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		out[r.PublicationSKUID] = r
+	}
+	return out, nil
+}
+
 func (s *Service) loadMaxLogTimeBySKU(ctx context.Context, tenantID int64, skuIDs []uuid.UUID) map[uuid.UUID]time.Time {
 	out := map[uuid.UUID]time.Time{}
 	if len(skuIDs) == 0 || s == nil || s.DB == nil {
@@ -350,6 +361,15 @@ func appendUnique(slice []string, v string) []string {
 	return append(slice, v)
 }
 
+// Explicit filters count stock facts independently of notification switches.
+func explicitAlertFilter(kind string) bool {
+	switch strings.ToLower(strings.TrimSpace(kind)) {
+	case AlertTypeLowStock, AlertTypeOutOfStock, AlertTypeBelowSafetyStock, AlertTypePlatformStockMismatch, AlertTypePlatformStockUnknown, AlertTypeInventorySyncFailed, "low_or_out":
+		return true
+	}
+	return false
+}
+
 // ListInventoryAlerts pages SKU rows with stock / platform / sync alert context.
 func (s *Service) ListInventoryAlerts(ctx context.Context, q AlertsListQuery) (*AlertsListResult, error) {
 	if s == nil || s.DB == nil {
@@ -362,38 +382,28 @@ func (s *Service) ListInventoryAlerts(ctx context.Context, q AlertsListQuery) (*
 	if ps < 1 || ps > 100 {
 		ps = 20
 	}
+	if q.AllowedShopIDs != nil && len(q.AllowedShopIDs) == 0 && q.ShopID == nil {
+		return &AlertsListResult{Items: []InventoryAlertEntry{}, Page: page, PageSize: ps}, nil
+	}
 	pol, err := s.loadInventoryAlertPolicy(ctx)
 	if err != nil {
 		return nil, err
 	}
-	shopScoped := q.ShopID != nil && *q.ShopID != uuid.Nil
-	if shopScoped && !s.DB.Migrator().HasTable("tenant_shop_inventory_overrides") {
-		return nil, fmt.Errorf("shop inventory settings migration missing")
+	scope, err := listAlertScope(q)
+	if err != nil {
+		return nil, err
 	}
 	th := pol.PlatformStockMismatchThresh
-	if th < 0 {
-		th = 0
-	}
-
-	base := s.buildAlertsBaseTX(ctx, q)
-	if strings.TrimSpace(q.AlertType) != "" {
-		base = s.applyAlertsSQLAlertType(base, q.AlertType, th, q.TenantID, shopScoped)
-	} else if !q.IncludeNormal {
-		base = s.applyNonNormalAlertScope(base, pol, th, q.TenantID, shopScoped)
-	}
-	base = base.Group("sk.id, sk.product_id, sk.sku_code, sk.sku_name, sk.stock, sk.warning_stock, sk.safety_stock, sk.updated_at, p.title")
-	if shopScoped {
-		base = base.Group("tso.warning_stock")
-	}
-
+	base := scope.filtered(ctx, s, q, pol)
 	var total int64
-	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+	if err := countAlertKeys(ctx, s.DB, base, scope.key(), &total); err != nil {
 		return nil, err
 	}
 
 	offset := (page - 1) * ps
 	var scans []alertSKUScan
-	if err := base.Order("sk.updated_at DESC").Offset(offset).Limit(ps).Scan(&scans).Error; err != nil {
+	columns := "DISTINCT " + scope.key() + ", sk.product_id, sk.sku_code, sk.sku_name, sk.stock, " + scope.warning() + " AS warning_stock, sk.safety_stock, sk.updated_at, p.title AS product_title"
+	if err := base.Select(columns).Order("sk.updated_at DESC, " + scope.key()).Offset(offset).Limit(ps).Scan(&scans).Error; err != nil {
 		return nil, err
 	}
 
@@ -402,31 +412,42 @@ func (s *Service) ListInventoryAlerts(ctx context.Context, q AlertsListQuery) (*
 		skuIDs = append(skuIDs, r.ID)
 	}
 
-	pubBySKU := map[uuid.UUID][]pubJoinScan{}
+	type alertKey struct{ sku, shop uuid.UUID }
+	pubBySKU := map[alertKey][]pubJoinScan{}
+	var pubIDs []uuid.UUID
 	if len(skuIDs) > 0 {
 		var pubs []pubJoinScan
-		_ = s.DB.WithContext(ctx).Table("product_publication_skus AS ps").
+		tx := scope.publications(s.DB.WithContext(ctx)).
 			Select(`ps.id AS publication_sku_id, ps.product_sku_id, ps.stock AS platform_stock, ps.sku_code,
-				ps.external_sku_id, pp.shop_id, sh.shop_name, pp.platform, pp.external_product_id, pp.last_synced_at`).
-			Joins("INNER JOIN product_publications pp ON pp.id = ps.publication_id AND pp.tenant_id = ? AND pp.deleted_at IS NULL", q.TenantID).
-			Joins("INNER JOIN shops sh ON sh.id = pp.shop_id AND sh.tenant_id = ?", q.TenantID).
-			Where("ps.product_sku_id IN ?", skuIDs).
-			Scan(&pubs).Error
+   ps.external_sku_id, pp.shop_id, sh.shop_name, pp.platform, pp.external_product_id, pp.last_synced_at`).
+			Joins("JOIN product_skus sk ON sk.id = ps.product_sku_id AND sk.product_id = pp.product_id").
+			Where("ps.product_sku_id IN ?", skuIDs)
+		if scope.shops != nil {
+			pairs := make([][]any, 0, len(scans))
+			for _, row := range scans {
+				pairs = append(pairs, []any{row.ID, row.ShopID})
+			}
+			tx = tx.Where("(ps.product_sku_id, pp.shop_id) IN ?", pairs)
+		}
+		if err := tx.Order("pp.shop_id, ps.id").Scan(&pubs).Error; err != nil {
+			return nil, err
+		}
 		for _, p := range pubs {
 			if p.ProductSKUID == nil {
 				continue
 			}
-			pubBySKU[*p.ProductSKUID] = append(pubBySKU[*p.ProductSKUID], p)
-		}
-	}
-
-	pubIDs := make([]uuid.UUID, 0, 32)
-	for _, r := range scans {
-		for _, p := range pubBySKU[r.ID] {
+			key := alertKey{sku: *p.ProductSKUID}
+			if scope.shops != nil {
+				key.shop = p.ShopID
+			}
+			pubBySKU[key] = append(pubBySKU[key], p)
 			pubIDs = append(pubIDs, p.PublicationSKUID)
 		}
 	}
-	taskByPub := s.loadLatestTasksByPubSKU(ctx, q.TenantID, pubIDs)
+	taskByPub, err := s.latestAlertTasks(ctx, q.TenantID, pubIDs)
+	if err != nil {
+		return nil, err
+	}
 	lastLog := s.loadMaxLogTimeBySKU(ctx, q.TenantID, skuIDs)
 
 	items := make([]InventoryAlertEntry, 0, len(scans))
@@ -446,9 +467,9 @@ func (s *Service) ListInventoryAlerts(ctx context.Context, q AlertsListQuery) (*
 			}
 		}
 
-		stocks := make([]PlatformStockAlertEntry, 0, len(pubBySKU[row.ID]))
+		stocks := make([]PlatformStockAlertEntry, 0, len(pubBySKU[alertKey{row.ID, row.ShopID}]))
 		var worstFail *latestTaskScan
-		for _, p := range pubBySKU[row.ID] {
+		for _, p := range pubBySKU[alertKey{row.ID, row.ShopID}] {
 			pl := strings.TrimSpace(strings.ToLower(p.Platform))
 			pst := platformLineStatus(derefStock(row.Stock), p.PlatformStock, th, pol.AlertPlatformStockMismatch)
 			switch pst {
@@ -511,7 +532,7 @@ func (s *Service) ListInventoryAlerts(ctx context.Context, q AlertsListQuery) (*
 			ca := worstFail.CreatedAt
 			entry.LastSyncAt = &ca
 		}
-		if q.IncludeNormal || len(entry.AlertTypes) > 0 {
+		if q.IncludeNormal || len(entry.AlertTypes) > 0 || explicitAlertFilter(q.AlertType) {
 			items = append(items, entry)
 		}
 	}

@@ -1,6 +1,7 @@
 package operationdashboard
 
 import (
+	"context"
 	"errors"
 	"net/http"
 	"strings"
@@ -71,6 +72,10 @@ func (e *parseTimeErr) Error() string {
 }
 
 func dashboardError(c *gin.Context, err error) {
+	if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+		response.Fail(c, http.StatusGatewayTimeout, response.CodeInternalError, "dashboard request interrupted")
+		return
+	}
 	if errors.Is(err, errDashboardScope) {
 		response.Fail(c, http.StatusForbidden, response.CodePermissionDenied, "dashboard access denied")
 		return

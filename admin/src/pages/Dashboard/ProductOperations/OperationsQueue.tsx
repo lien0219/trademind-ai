@@ -78,13 +78,13 @@ export default function OperationsQueue() {
   const alerts = (domain && domain !== 'finance' ? [] : cash.data?.currencies)?.flatMap((s) => {
     const links = [];
     const missing = (s.incoming?.missing ?? 0) + (s.outgoing?.missing ?? 0);
-    const url = `/finance/cash-flow?currency=${s.currency}&tab=details`;
+    const url = `/finance/cash-flow?currency=${s.currency}&tab=details&start=${cash.data?.start}&end=${cash.data?.end}`;
     const excluded = excludedForecastCount(s.incoming) + excludedForecastCount(s.outgoing);
     if (excluded) links.push(<Link key={`excluded:${url}`} to={`${url}&view=excluded`}>{tr('来源数据不完整')} · {s.currency} ({excluded})</Link>);
     if (s.incoming && s.incoming.aging[6] !== '0') links.push(<Link key={`late:${url}`} to={`${url}&direction=in&view=long`}>{tr('逾期超过 90 天')} · {amount(s.incoming.aging[6], s.currency)}</Link>);
     if (s.seven.out && s.seven.out !== '0') links.push(<Link key={`due:${url}`} to={`${url}&direction=out&view=due7`}>{tr('采购付款')} · {tr('今日及未来 7 天')} · {amount(s.seven.out, s.currency)}</Link>);
     if (missing) links.push(<Link key={url} to={`${url}&view=missing`}>{tr('缺少实际发生日')} · {s.currency} · {missing}</Link>);
-    if (canCompare && s.seven.net?.startsWith('-')) links.push(<span key={`7:${url}`}>{tr('已确认收支缺口（今日及未来 7 天）')} · <Link to="/finance/receivables?view=forecast">{amount(s.seven.net.slice(1), s.currency)}</Link></span>);
+    if (canCompare && s.seven.net?.startsWith('-')) links.push(<span key={`7:${url}`}>{tr('已确认收支缺口（今日及未来 7 天）')} · <Link to={`/finance/receivables?view=forecast&currency=${s.currency}`}>{amount(s.seven.net.slice(1), s.currency)}</Link></span>);
     if (canCompare && s.thirty.net?.startsWith('-')) links.push(<Link key={`30:${url}`} to={`${url}&view=due30`}>{tr('今日及未来 30 天')} · {amount(s.thirty.net.slice(1), s.currency)}</Link>);
     return links;
   }) ?? [];

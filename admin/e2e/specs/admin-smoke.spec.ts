@@ -394,8 +394,8 @@ test.describe("@smoke Admin route smoke", () => {
     await expect(low).not.toContainText('37');
     await expect(page.getByRole('link', { name: /库存同步失败/ })).toContainText('数据暂不可用');
     await expect(page.getByRole('link', { name: /订单异常/ })).toHaveCount(0);
-    for (const width of [1920, 1440, 1280, 1024, 768, 375]) {
-      await page.setViewportSize({ width, height: 900 });
+    for (const [width, height] of [[1920, 900], [1440, 900], [1280, 800], [1024, 768], [768, 900], [375, 812]]) {
+      await page.setViewportSize({ width, height });
       await expectNoRootOverflow(page);
     }
     await page.getByRole('button', { name: '重置筛选' }).click();
@@ -412,11 +412,29 @@ test.describe("@smoke Admin route smoke", () => {
     await admin.writeGuard.expectNoUnexpectedWrites();
   });
 
+  test('keeps legacy counts unverified and restores the queue after a drill-down', async ({ admin, page }) => {
+    await page.route('**/api/v1/dashboard/product-operations*', (route) => route.fulfill({
+      json: ok({ summary: { ...EMPTY_SUMMARY, failedTaskTotal: 714 } }),
+    }));
+    await admin.goto('/dashboard/product-operations?view=todos&queueDomain=ops&queuePriority=urgent');
+    const failures = page.getByRole('link', { name: /失败任务待处理/ });
+    await expect(failures).toContainText('数据暂不可用');
+    await expect(failures).not.toContainText('714');
+    await expect(failures).toHaveAttribute('href', /normalizedStatus=failed/);
+    await failures.click();
+    await expect(page).toHaveURL(/failures\?.*normalizedStatus=failed/);
+    await page.goBack();
+    await expect(failures).toBeVisible();
+    expect(new URL(page.url()).searchParams.get('queueDomain')).toBe('ops');
+    expect(new URL(page.url()).searchParams.get('queuePriority')).toBe('urgent');
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
   test('retries only a missing procurement summary and keeps the other queue links', async ({ admin, page }) => {
     let failed = true;
     let profitReads = 0;
     await page.route('**/api/v1/dashboard/product-operations*', (route) => route.fulfill({ json: ok({
-      summary: { ...EMPTY_SUMMARY, orderExceptionTotal: 5, outOfStockSkus: 2 },
+      summary: { ...EMPTY_SUMMARY, orderExceptionTotal: 5, outOfStockSkus: 2 }, metricIssues: {},
     }) }));
     await page.route('**/api/v1/purchase-orders*', (route) => failed ? route.fulfill({ json: ok({ list: [] }) }) : route.fallback());
     page.on('request', (request) => { if (request.url().includes('/finance/profit-analysis')) profitReads++; });
@@ -447,6 +465,18 @@ test.describe("@smoke Admin route smoke", () => {
     await page.getByRole('button', { name: '重新加载' }).click();
     await expect(page.getByText('暂无符合条件的订单')).toBeVisible();
     await expect(page.locator('.tm-metric-card')).toHaveCount(0);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
+  test('does not show an empty recent activity state after a partial read', async ({ admin, page }) => {
+    await page.route('**/api/v1/dashboard/product-operations*', (route) => route.fulfill({ json: ok({
+      summary: EMPTY_SUMMARY, metricIssues: {}, recent: {}, recentIssue: 'partial',
+    }) }));
+    await admin.goto('/dashboard/product-operations');
+    await expect(page.getByText('部分指标未能完整加载')).toBeVisible();
+    await expect(page.getByText('数据暂不可用', { exact: true })).toBeVisible();
+    await expect(page.getByText('暂无最近动态', { exact: true })).toHaveCount(0);
+    await expect(page.locator('.tm-metric-card').first()).toBeVisible();
     await admin.writeGuard.expectNoUnexpectedWrites();
   });
 

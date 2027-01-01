@@ -20,7 +20,9 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/admin"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/order"
+	"github.com/trademind-ai/trademind/backend/internal/modules/orderexception"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
+	"github.com/trademind-ai/trademind/backend/internal/modules/taskcenter"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehouse"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/model"
@@ -442,4 +444,67 @@ func TestOrderWarehouseAllocationRejectsConcurrentStaleCandidate(t *testing.T) {
 	var assignedCount int64
 	require.NoError(t, db.Model(&order.Order{}).Where("id IN ? AND warehouse_id = ?", orderIDs, warehouseRow.ID).Count(&assignedCount).Error)
 	require.EqualValues(t, 1, assignedCount, "rejected confirmation must roll back its warehouse binding")
+}
+
+func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
+	db := postgrestest.Require(t).DB
+	require.NoError(t, database.AutoMigrate(db))
+	tenant := int64(910303)
+	_, skus := seedInventoryTenantSKUs(t, db, tenant, "SUMMARY")
+	require.NoError(t, db.Model(&product.ProductSKU{}).Where("product_id = ?", skus[0].ProductID).Update("warning_stock", 9).Error)
+	changedAt := time.Date(2026, 12, 31, 23, 0, 0, 0, time.UTC)
+	for _, sku := range skus {
+		require.NoError(t, db.Create(&inventory.InventoryChangeLog{
+			HardDeleteBase: model.HardDeleteBase{CreatedAt: changedAt},
+			TenantID:       tenant, ProductID: sku.ProductID, ProductSKUID: sku.ID,
+			ChangeType: "adjust", BeforeStock: 6, AfterStock: 5, Delta: -1, BusinessEventKey: uuid.NewString(),
+		}).Error)
+	}
+	// Capture only parameterized statements from this isolated read. Do not
+	// interpolate binds or print raw plans. Tiny fixtures cannot predict cost.
+	type query struct {
+		sql  string
+		args []any
+	}
+	var queries []query
+	capture := func(tx *gorm.DB) {
+		if !tx.DryRun {
+			queries = append(queries, query{tx.Statement.SQL.String(), append([]any(nil), tx.Statement.Vars...)})
+		}
+	}
+	require.NoError(t, db.Callback().Row().After("gorm:row").Register("inventory:aggregate_rows", capture))
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("inventory:aggregate_counts", capture))
+	svc := inventory.Service{DB: db}
+	result, err := svc.ReadAlertSummary(t.Context(), inventory.AlertSummaryQuery{TenantID: tenant, ShopIDs: []uuid.UUID{uuid.New(), uuid.New()}})
+	require.NoError(t, err)
+	require.Len(t, queries, 3)
+	for _, metric := range []inventory.AlertCount{result.Low, result.Out, result.Mismatch, result.SyncFailed} {
+		require.Equal(t, inventory.AlertCount{SuccessfulBatches: 1}, metric)
+	}
+	pool, err := db.DB()
+	require.NoError(t, err)
+	for _, q := range queries {
+		var raw []byte
+		require.NoError(t, pool.QueryRowContext(t.Context(), "EXPLAIN (FORMAT JSON) "+q.sql, q.args...).Scan(&raw))
+		var plans []struct {
+			Plan struct {
+				Node string `json:"Node Type"`
+				Rows int    `json:"Plan Rows"`
+			}
+		}
+		require.NoError(t, json.Unmarshal(raw, &plans))
+		require.Len(t, plans, 1)
+		require.Equal(t, "Aggregate", plans[0].Plan.Node)
+		require.Equal(t, 1, plans[0].Plan.Rows)
+	}
+	result, err = svc.ReadAlertSummary(t.Context(), inventory.AlertSummaryQuery{TenantID: tenant, AllShops: true, SampleLimit: 1})
+	require.NoError(t, err)
+	require.EqualValues(t, 2, result.Low.Total)
+	require.False(t, result.SampleFailed)
+	require.Len(t, result.Recent, 1)
+	require.True(t, changedAt.Equal(result.Recent[0].OccurredAt))
+	_, err = (&taskcenter.Service{DB: db}).DashboardFailedCount(t.Context(), taskcenter.ListFailureParams{TenantID: tenant, TenantScopeSet: true})
+	require.NoError(t, err)
+	_, err = (&orderexception.Service{DB: db}).OpenSummary(t.Context(), orderexception.ListOrderExceptionsRequest{TenantID: &tenant}, true)
+	require.NoError(t, err)
 }

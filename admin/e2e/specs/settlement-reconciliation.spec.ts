@@ -261,6 +261,7 @@ test.describe('@smoke sales receivables', () => {
     reads.length = 0;
     await page.getByRole('link', { name: 'CNY 13.96', exact: true }).click();
     await expect(page).toHaveURL(/receivables\?view=forecast/);
+    expect(new URL(page.url()).searchParams.get('currency')).toBe('CNY');
     await expect(page.getByText('CNY -13.96', { exact: true })).toHaveCount(2);
     await expect(page.getByText('USD -93.96', { exact: true })).toHaveCount(3);
     await expect(page.getByText(/未计入 1 笔/)).toBeVisible();

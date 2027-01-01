@@ -2,12 +2,11 @@ package operationdashboard
 
 import (
 	"context"
-	"errors"
 	"fmt"
+	"net/url"
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/configstatus"
 	"github.com/trademind-ai/trademind/backend/internal/modules/taskcenter/failureclassifier"
 )
@@ -79,7 +78,7 @@ func (s *Service) GetOverview(ctx context.Context, q Query, sc Scope) (*Overview
 	}
 	sum := dash.Summary
 	cards := []OverviewSection{
-		overviewCard("collect_today", "采集失败", sum.CollectFailedCount, sumStatus(sum.CollectFailedCount), priorityFromCount(sum.CollectFailedCount, "P1"), "/collect/tasks", "暂无采集失败"),
+		overviewCard("collect_today", "采集失败", sum.CollectFailedCount, sumStatus(sum.CollectFailedCount), priorityFromCount(sum.CollectFailedCount, "P1"), "/collect/tasks?status=failed", "暂无采集失败"),
 		overviewCard("product_drafts", "商品草稿", sum.DraftTotal, "normal", "P2", "/product/drafts", "还没有商品草稿，可先采集或手动创建"),
 		overviewCard("ai_pending_review", "AI 待复核", sum.AiPendingProducts+sum.AiReplySuggestionPendingCount, sumStatus(sum.AiPendingProducts+sum.AiReplySuggestionPendingCount), priorityFromCount(sum.AiPendingProducts, "P1"), "/ai/operation-workbench", "暂无待复核 AI 文案或图片"),
 		overviewCard("readiness_blocked", "基础资料异常", sum.ReadinessBlocked, sumStatus(sum.ReadinessBlocked), priorityFromCount(sum.ReadinessBlocked, "P1"), "/product/drafts?readiness=blocked", "暂无基础资料缺失"),
@@ -87,7 +86,7 @@ func (s *Service) GetOverview(ctx context.Context, q Query, sc Scope) (*Overview
 		overviewCard("order_exceptions", "订单异常", sum.OrderExceptionTotal, sumStatus(sum.OrderExceptionTotal), priorityFromCount(sum.OrderExceptionTotal, "P0"), "/orders/exceptions", "暂无订单异常"),
 		overviewCard("inventory_alerts", "库存异常", sum.LowStockSKUs+sum.OutOfStockSKUs+sum.InventorySyncFailedCount, sumStatus(sum.LowStockSKUs+sum.OutOfStockSKUs+sum.InventorySyncFailedCount), priorityFromCount(sum.InventorySyncFailedCount, "P1"), "/inventory/alerts", "库存状态正常"),
 		overviewCard("customer_pending", "客服待回复", sum.CustomerPendingReplyCount, sumStatus(sum.CustomerPendingReplyCount), priorityFromCount(sum.CustomerPendingReplyCount, "P1"), "/customer/conversations?status=pending_reply", "暂无待回复会话"),
-		overviewCard("failed_tasks", "失败任务", sum.FailedTaskTotal, sumStatus(sum.FailedTaskTotal), priorityFromCount(sum.FailedTaskTotal, "P0"), "/ops/task-center/failures", "暂无失败任务"),
+		overviewCard("failed_tasks", "失败任务", sum.FailedTaskTotal, sumStatus(sum.FailedTaskTotal), priorityFromCount(sum.FailedTaskTotal, "P0"), "/ops/task-center/failures?normalizedStatus=failed", "暂无失败任务"),
 	}
 	cfgSum := dash.config
 	if s.ConfigStatus != nil {
@@ -95,6 +94,7 @@ func (s *Service) GetOverview(ctx context.Context, q Query, sc Scope) (*Overview
 		cards = append(cards, overviewCard("config_risk", "配置风险", n, sumStatus(n), priorityFromCount(n, "P1"), "/settings/config-status", "核心配置已完成"))
 	}
 	for i, card := range cards {
+		cards[i].Link = q.drillDown(card.Link)
 		key := card.Key
 		if key == "inventory_alerts" {
 			key = "inventory"
@@ -139,18 +139,19 @@ func (s *Service) GetTodos(ctx context.Context, q Query, sc Scope) (*TodosDTO, e
 		unifiedTodo("ai_image_review", "P1", "AI 图片待复核", "图片批次或任务待确认", "ai", "", "/ai/image-batches?status=pending_review", sum.ImageTaskPending),
 		unifiedTodo("readiness_blocked", "P1", "基础资料待完善", "缺标题、主图、规格或价格等", "product", "", "/product/drafts?readiness=blocked", sum.ReadinessBlocked),
 		unifiedTodo("publish_failed", "P0", "刊登失败", "刊登到平台时出错", "publish", "", "/product/publish-tasks?status=failed", sum.PublishFailedTasks),
-		unifiedTodo("order_sku_unmatched", "P0", "订单 SKU 未匹配", "平台订单行尚未绑定本地 SKU", "order", "", "/orders/exceptions?type=sku_unmatched", sum.SKUUnmatchedOrderItems),
-		unifiedTodo("inventory_sync_failed", "P1", "库存同步失败", "平台库存同步未成功", "inventory", "", "/inventory/sync-tasks?status=failed", sum.InventorySyncFailedCount),
-		unifiedTodo("low_stock", "P1", "低库存 / 零库存", "建议补货或调整预警线", "inventory", "", "/inventory/alerts", sum.LowStockSKUs+sum.OutOfStockSKUs),
+		unifiedTodo("order_sku_unmatched", "P0", "订单 SKU 未匹配", "平台订单行尚未绑定本地 SKU", "order", "", "/orders/exceptions?exceptionType=sku_unmatched", sum.SKUUnmatchedOrderItems),
+		unifiedTodo("inventory_sync_failed", "P1", "库存同步失败", "平台库存同步未成功", "inventory", "", "/inventory/alerts?alertType=inventory_sync_failed", sum.InventorySyncFailedCount),
+		unifiedTodo("low_stock", "P1", "低库存 / 零库存", "建议补货或调整预警线", "inventory", "", "/inventory/alerts?alertType=low_or_out", sum.LowStockSKUs+sum.OutOfStockSKUs),
 		unifiedTodo("customer_pending", "P1", "客服待回复", "买家消息等待人工处理", "customer", "", "/customer/conversations?status=pending_reply", sum.CustomerPendingReplyCount),
 		unifiedTodo("customer_send_failed", "P0", "客服发送失败", "查看未解决的发送异常", "customer", "", "/customer/conversations?sendFailed=1", sum.CustomerSendFailedCount),
-		unifiedTodo("failed_tasks", "P0", "失败任务待处理", "统一失败任务中心有待处理项", "taskCenter", "", "/ops/task-center/failures", sum.FailedTaskTotal),
+		unifiedTodo("failed_tasks", "P0", "失败任务待处理", "统一失败任务中心有待处理项", "taskCenter", "", "/ops/task-center/failures?normalizedStatus=failed", sum.FailedTaskTotal),
 	}
 	if sum.ConfigRiskCount > 0 || (s.ConfigStatus != nil && dash.MetricIssues["configRiskCount"] != "") {
 		items = append(items, unifiedTodo("config_incomplete", "P1", "配置未完成", "系统配置存在未完成或异常项", "config", "", "/settings/config-status", sum.ConfigRiskCount))
 	}
 	for i, item := range items {
 		items[i].Issue = dash.MetricIssues.item(item.Type)
+		items[i].Link = q.drillDown(item.Link)
 	}
 	// Sort: P0 first, then by count desc
 	sortTodos(items)
@@ -168,38 +169,33 @@ func (s *Service) GetHealth(ctx context.Context, q Query, sc Scope) (*HealthDTO,
 		Modules:     []HealthModule{},
 	}
 	q.summaryOnly = true
+	q.healthOnly = true
 	dash, err := s.GetProductOperationDashboard(ctx, q, sc)
-	if err != nil && !errors.Is(err, errDraftQualityUnavailable) {
+	if err != nil {
 		return nil, err
 	}
-	if err == nil && dash != nil {
-		sum := dash.Summary
-		out.Modules = append(out.Modules,
-			healthMod("collect", "采集", healthFromCount(sum.CollectFailedCount), "/collect/tasks"),
-			healthMod("product", "商品草稿", healthFromCount(sum.ReadinessBlocked), "/product/drafts"),
-			healthMod("publish", "刊登", healthFromCount(sum.PublishFailedTasks), "/product/publish-tasks"),
-			healthMod("order", "订单", healthFromCount(sum.OrderExceptionTotal), "/orders/exceptions"),
-			healthMod("inventory", "库存", healthFromCount(sum.InventorySyncFailedCount+sum.InventoryAlerts), "/inventory/alerts"),
-			healthMod("customer", "客服", healthFromCount(sum.CustomerPendingReplyCount+sum.CustomerSendFailedCount), "/customer/hub"),
-			healthMod("tasks", "失败任务", healthFromCount(sum.FailedTaskTotal), "/ops/task-center/failures"),
-		)
-		for i, mod := range out.Modules {
-			if status := dash.MetricIssues.item(mod.Key); status != "" {
-				out.Modules[i].Status = status
-			}
-		}
-		out.Config = dash.config
-	} else {
-		out.Modules = append(out.Modules, healthMod("product", "商品草稿", unavailable, "/product/drafts"))
-		if s.ConfigStatus != nil {
-			if cfg, cfgErr := s.ConfigStatus.DashboardSummary(ctx); cfgErr == nil {
-				out.Config = cfg
-			}
+	sum := dash.Summary
+	out.Modules = append(out.Modules,
+		healthMod("collect", "采集", healthFromCount(sum.CollectFailedCount), "/collect/tasks"),
+		healthMod("product", "商品草稿", healthFromCount(sum.ReadinessBlocked), "/product/drafts"),
+		healthMod("publish", "刊登", healthFromCount(sum.PublishFailedTasks), "/product/publish-tasks"),
+		healthMod("order", "订单", healthFromCount(sum.OrderExceptionTotal), "/orders/exceptions"),
+		healthMod("inventory", "库存", healthFromCount(sum.InventorySyncFailedCount+sum.InventoryAlerts), "/inventory/alerts"),
+		healthMod("customer", "客服", healthFromCount(sum.CustomerPendingReplyCount+sum.CustomerSendFailedCount), "/customer/hub"),
+		healthMod("tasks", "失败任务", healthFromCount(sum.FailedTaskTotal), "/ops/task-center/failures"),
+	)
+	for i, mod := range out.Modules {
+		out.Modules[i].Link = q.drillDown(mod.Link)
+		if status := dash.MetricIssues.item(mod.Key); status != "" {
+			out.Modules[i].Status = status
 		}
 	}
+	out.Config = dash.config
 	if s.ConfigStatus != nil {
 		mod := healthMod("config", "配置状态", unavailable, "/settings/config-status")
-		if out.Config != nil {
+		if issue := dash.MetricIssues["configRiskCount"]; issue != "" {
+			mod.Status = issue
+		} else if out.Config != nil {
 			mod.Status = healthFromCount(int64(out.Config.RiskCount))
 			mod.Summary = fmt.Sprintf("风险项 %d", out.Config.RiskCount)
 		}
@@ -275,13 +271,42 @@ func severityToPriority(severity string) string {
 	}
 }
 
-// shopFilterUUID returns explicit shop filter or first allowed shop when scoped.
-func shopFilterUUID(q Query, sc Scope) *uuid.UUID {
-	if raw := strings.TrimSpace(q.ShopID); raw != "" {
-		u, err := uuid.Parse(raw)
-		if err == nil {
-			return &u
+// Only pass filters consumed by the destination. Current inventory is a
+// stock snapshot, independent of the time window used for tasks.
+func (q Query) drillDown(link string) string {
+	u, err := url.Parse(link)
+	if err != nil {
+		return link
+	}
+	values := u.Query()
+	from, to := "start", "end"
+	switch u.Path {
+	case "/product/drafts":
+		from, to = "updatedFrom", "updatedTo"
+		if source := strings.TrimSpace(q.Source); source != "" {
+			values.Set("productSource", source)
+		}
+	case "/customer/conversations", "/product/publish-tasks", "/orders/exceptions", "/ops/task-center/failures", "/inventory/alerts":
+		if shop := strings.TrimSpace(q.ShopID); shop != "" {
+			values.Set("shopId", shop)
+		}
+		if platform := strings.TrimSpace(q.Platform); platform != "" {
+			values.Set("platform", platform)
+		}
+		if u.Path == "/orders/exceptions" {
+			values.Set("status", "open")
+		}
+	default:
+		return link
+	}
+	if u.Path != "/inventory/alerts" {
+		if q.Start != nil {
+			values.Set(from, q.Start.UTC().Format(time.RFC3339Nano))
+		}
+		if q.End != nil {
+			values.Set(to, q.End.UTC().Format(time.RFC3339Nano))
 		}
 	}
-	return nil
+	u.RawQuery = values.Encode()
+	return u.String()
 }

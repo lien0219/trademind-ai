@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { validateDashboard } from '@/services/dashboard';
-import { metricIssue } from './metricStatus';
+import { bindCard, metricIssue } from './metricStatus';
 import { EMPTY_SUMMARY } from '@/constants/dashboardDefaults';
 import { dashboardTasks, groupTasks, payableTasks, purchaseTasks, receivableTasks } from './operatingTasks';
 
@@ -15,6 +15,21 @@ describe('current operating queue', () => {
     expect(metricIssue(metricIssues, 'aiTaskFailedCount')).toBeUndefined();
     expect(() => validateDashboard({ summary: { ...data, orderExceptionTotal: -1 } })).toThrow();
     expect(() => validateDashboard({ summary: data, metricIssues: JSON.parse('{"lowStockSkus":"wrong"}') })).toThrow();
+  });
+
+  it('distinguishes missing metadata, a verified zero and a restricted source', () => {
+    const legacy = validateDashboard({ summary: data, metricIssues: undefined });
+    expect(() => validateDashboard({ summary: data, recentIssue: 'unknown' })).toThrow();
+    expect(dashboardTasks(data, () => true, { orderExceptions: 'partial' }).find((item) => item.link.startsWith('/orders/'))?.issue).toBe('partial');
+    expect(legacy.metricIssues).toMatchObject({ lowStockSkus: 'unavailable', imageTaskFailed: 'unavailable' });
+    expect(validateDashboard({ summary: data, metricIssues: {} }).metricIssues).toEqual({});
+    const template = { key: 'inventory_alerts', count: 0, issue: 'partial' as const };
+    expect(bindCard(template, { ...data, inventoryAlerts: 14 }, { outOfStockSkus: 'restricted' }))
+      .toMatchObject({ count: 14, issue: 'restricted' });
+    expect(bindCard({ key: 'draft', count: 0 }, data, { readyProducts: 'unavailable' }))
+      .toMatchObject({ issue: 'unavailable' });
+    expect(() => validateDashboard({ summary: data, metricIssues: {}, todos: [{ key: 'draft', count: -1, link: '/product/drafts' }] })).toThrow();
+    expect(() => validateDashboard({ summary: data, metricIssues: {}, exceptions: [{ key: 'draft', count: 1, issue: 'unknown', link: '/product/drafts' }] })).toThrow();
   });
 
   it('keeps receivable alerts disjoint and links to the scoped ledger', () => {

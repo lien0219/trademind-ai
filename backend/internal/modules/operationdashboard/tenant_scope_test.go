@@ -2,7 +2,6 @@ package operationdashboard
 
 import (
 	"context"
-	"errors"
 	"testing"
 	"time"
 
@@ -97,6 +96,7 @@ func TestProductOperationDashboardScopesAITasksAndImageTasksToTenant(t *testing.
 	require.Equal(t, int64(0), out.Summary.ImageTaskPending)
 	require.Equal(t, int64(1), out.Summary.AiTaskFailedCount)
 	require.Equal(t, int64(1), out.Summary.ImageTaskFailed)
+	require.Equal(t, partial, out.RecentIssue)
 	require.Len(t, out.Recent.AiTasks, 1)
 	require.Len(t, out.Recent.ImageTasks, 1)
 	sc := Scope{TenantID: &tenantID, IsAdmin: true}
@@ -105,6 +105,7 @@ func TestProductOperationDashboardScopesAITasksAndImageTasksToTenant(t *testing.
 	require.Equal(t, out.Summary, summary.Summary)
 	require.Equal(t, out.MetricIssues, summary.MetricIssues)
 	require.Empty(t, summary.Recent)
+	require.Empty(t, summary.RecentIssue)
 	require.Empty(t, summary.Exceptions)
 	overview, err := svc.GetOverview(t.Context(), Query{}, sc)
 	require.NoError(t, err)
@@ -178,24 +179,20 @@ func TestInventoryTotalsDistinguishPartialUnavailableAndVerifiedZero(t *testing.
 	q := Query{Scope: Scope{TenantID: &tenant, AllowedShopIDs: []uuid.UUID{first, second}}}
 	out := &ProductOperationsDTO{MetricIssues: MetricIssues{}}
 	calls := 0
-	inventoryTotals(t.Context(), q, nil, out, func(_ context.Context, query inventory.AlertsListQuery, kind string) (int64, error) {
+	inventoryTotals(t.Context(), q, nil, out, func(_ context.Context, query inventory.AlertSummaryQuery) (inventory.AlertSummary, error) {
 		calls++
 		require.Equal(t, tenant, query.TenantID)
-		require.NotNil(t, query.ShopID)
-		require.Contains(t, q.Scope.AllowedShopIDs, *query.ShopID)
-		switch kind {
-		case inventory.AlertTypeLowStock:
-			if *query.ShopID == first {
-				return 3, nil
-			}
-			return 0, errors.New("one store offline")
-		case inventory.AlertTypeInventorySyncFailed:
-			return 0, errors.New("sync unavailable")
-		default:
-			return 0, nil
-		}
+		require.False(t, query.AllShops)
+		require.Equal(t, q.Scope.AllowedShopIDs, query.ShopIDs)
+		require.Equal(t, recentLimit, query.SampleLimit)
+		return inventory.AlertSummary{
+			Low:        inventory.AlertCount{Total: 3, SuccessfulBatches: 1, FailedBatches: 1},
+			Out:        inventory.AlertCount{SuccessfulBatches: 2},
+			Mismatch:   inventory.AlertCount{SuccessfulBatches: 2},
+			SyncFailed: inventory.AlertCount{FailedBatches: 2},
+		}, nil
 	})
-	require.Equal(t, 8, calls)
+	require.Equal(t, 1, calls)
 	require.Equal(t, int64(3), out.Summary.LowStockSKUs)
 	require.Equal(t, partial, out.MetricIssues["lowStockSkus"])
 	require.Equal(t, partial, out.MetricIssues.item("inventory_alerts"))
@@ -208,9 +205,9 @@ func TestDashboardDoesNotWidenMissingStoreOrTenantScope(t *testing.T) {
 	tenant := int64(41)
 	sc := Scope{TenantID: &tenant, AllowedShopIDs: []uuid.UUID{}}
 	out := &ProductOperationsDTO{MetricIssues: MetricIssues{}}
-	inventoryTotals(t.Context(), Query{Scope: sc}, nil, out, func(context.Context, inventory.AlertsListQuery, string) (int64, error) {
+	inventoryTotals(t.Context(), Query{Scope: sc}, nil, out, func(context.Context, inventory.AlertSummaryQuery) (inventory.AlertSummary, error) {
 		t.Fatal("must not send an unscoped inventory query")
-		return 0, nil
+		return inventory.AlertSummary{}, nil
 	})
 	require.Equal(t, restricted, out.MetricIssues.item("inventory"))
 	svc := &Service{DB: &gorm.DB{}}
@@ -250,4 +247,52 @@ func TestCustomerSendFailureCountsScopedConversationsOnce(t *testing.T) {
 	require.Equal(t, int64(1), count())
 	require.NoError(t, db.Model(&customerchat.CustomerFailureEvent{}).Where("conversation_id = ?", visible).Update("status", customerchat.FailureEventStatusResolved).Error)
 	require.Zero(t, count())
+}
+
+func TestHealthIsolatesDraftFailureAndHonorsCancellation(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:health_"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{Logger: logger.Default.LogMode(logger.Silent)})
+	require.NoError(t, err)
+	require.NoError(t, db.AutoMigrate(&productpublish.ProductPublishTask{}))
+	tenant := int64(41)
+	sc := Scope{TenantID: &tenant, AllowedShopIDs: []uuid.UUID{uuid.New()}, denyInventory: true, denyOrders: true, denyTasks: true, denyConfig: true}
+	svc := Service{DB: db}
+	out, err := svc.GetHealth(t.Context(), Query{}, sc)
+	require.NoError(t, err)
+	statuses := map[string]string{}
+	for _, mod := range out.Modules {
+		statuses[mod.Key] = mod.Status
+	}
+	require.Equal(t, unavailable, statuses["product"])
+	require.Equal(t, healthFromCount(0), statuses["publish"])
+	for _, key := range []string{"inventory", "order", "customer", "tasks"} {
+		require.Equal(t, restricted, statuses[key])
+	}
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = svc.GetHealth(ctx, Query{}, sc)
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = dashboardRead(ctx, "canceled", func(context.Context) (int, error) { t.Fatal("read after cancellation"); return 0, nil })
+	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestInventoryDeadlineKeepsVerifiedCountsAndScopedLinks(t *testing.T) {
+	tenant := int64(44)
+	now := time.Date(2027, 1, 1, 0, 0, 0, 123000000, time.UTC)
+	q := Query{Scope: Scope{TenantID: &tenant, IsAdmin: true}, ShopID: uuid.NewString(), Platform: "demo", Start: &now}
+	out := &ProductOperationsDTO{MetricIssues: MetricIssues{}}
+	inventoryTotals(t.Context(), q, nil, out, func(ctx context.Context, query inventory.AlertSummaryQuery) (inventory.AlertSummary, error) {
+		return inventory.AlertSummary{Batches: 2, Low: inventory.AlertCount{Total: 11, SuccessfulBatches: 2}, Out: inventory.AlertCount{SuccessfulBatches: 1}}, context.DeadlineExceeded
+	})
+	require.EqualValues(t, 11, out.Summary.LowStockSKUs)
+	require.NotContains(t, out.MetricIssues, "lowStockSkus")
+	require.Equal(t, partial, out.MetricIssues["inventoryAlerts"])
+	require.Equal(t, unavailable, out.MetricIssues["inventorySyncFailedCount"])
+	link := q.drillDown("/inventory/alerts?alertType=low_stock")
+	require.Contains(t, link, "alertType=low_stock")
+	require.Contains(t, link, "shopId="+q.ShopID)
+	require.NotContains(t, link, "start=")
+	link = q.drillDown("/orders/exceptions?exceptionType=sku_unmatched")
+	require.Contains(t, link, "status=open")
+	require.Contains(t, link, "exceptionType=sku_unmatched")
+	require.Contains(t, link, ".123Z")
 }

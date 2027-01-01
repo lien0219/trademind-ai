@@ -12,10 +12,11 @@ import (
 
 // Scope carries RBAC store filters for dashboard aggregation.
 type Scope struct {
-	CanViewCustomer bool
-	AllowedShopIDs  []uuid.UUID // nil = admin (all stores)
-	IsAdmin         bool
-	TenantID        *int64
+	denyInventory, denyOrders, denyTasks, denyConfig, denyAlerts, denyCustomer bool
+	CanViewCustomer                                                            bool
+	AllowedShopIDs                                                             []uuid.UUID // nil = admin (all stores)
+	IsAdmin                                                                    bool
+	TenantID                                                                   *int64
 }
 
 var errDashboardScope = errors.New("dashboard scope unavailable")
@@ -30,6 +31,10 @@ func scopeFromContext(c *gin.Context, db *gorm.DB) (Scope, error) {
 		return Scope{}, errDashboardScope
 	}
 	return Scope{
+		denyInventory: !p.Can(adminperm.PermInventoryView), denyOrders: !p.Can(adminperm.PermOrderView),
+		denyCustomer: !p.Can(adminperm.PermCustomerView),
+		denyAlerts:   !p.Can(adminperm.PermAlertsRead) && !p.Can(adminperm.PermTaskRetry),
+		denyTasks:    !p.Can(adminperm.PermTaskRetry), denyConfig: !p.Can(adminperm.PermSettingsManage),
 		IsAdmin: p.IsAdmin(), CanViewCustomer: p.Can(adminperm.PermCustomerView),
 		AllowedShopIDs: p.AllowedStoreIDs(), TenantID: &tenantID,
 	}, nil
@@ -61,10 +66,10 @@ func (sc Scope) applyProductScope(tx *gorm.DB) *gorm.DB {
 		return tx.Where("1 = 0")
 	}
 	return tx.Where(`products.id IN (
-		SELECT DISTINCT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
+		SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
 		UNION
-		SELECT DISTINCT product_id FROM product_publications WHERE shop_id IN ? AND deleted_at IS NULL
-	)`, sc.AllowedShopIDs, sc.AllowedShopIDs)
+		SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
+	)`, sc.AllowedShopIDs, sc.TenantID, sc.AllowedShopIDs)
 }
 
 // applyProductIDScope restricts a child query that carries a product ID but
@@ -85,9 +90,9 @@ func (sc Scope) applyProductIDScope(tx *gorm.DB, tenantID int64, column string) 
 		WHERE p.tenant_id = ? AND p.id IN (
 			SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
 			UNION
-			SELECT product_id FROM product_publications WHERE shop_id IN ? AND deleted_at IS NULL
+			SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
 		)
-	)`, tenantID, sc.AllowedShopIDs, sc.AllowedShopIDs)
+	)`, tenantID, sc.AllowedShopIDs, sc.TenantID, sc.AllowedShopIDs)
 }
 
 // applyBatchScope restricts batches through their product-linked tasks. A
@@ -109,30 +114,19 @@ func (sc Scope) applyBatchScope(tx *gorm.DB, tenantID int64) *gorm.DB {
 			  AND p.id IN (
 				SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
 				UNION
-				SELECT product_id FROM product_publications WHERE shop_id IN ? AND deleted_at IS NULL
+				SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
 			  )
 		)
 		OR EXISTS (
 			SELECT 1 FROM image_tasks it
-			JOIN products p2 ON p2.id = it.product_id
+			JOIN products p2 ON p2.id = it.product_id AND it.tenant_id = p2.tenant_id
 			WHERE it.batch_id = ai_operation_batches.id
 			  AND p2.tenant_id = ?
 			  AND p2.id IN (
 				SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
 				UNION
-				SELECT product_id FROM product_publications WHERE shop_id IN ? AND deleted_at IS NULL
+				SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
 			  )
 		)
-	)`, tenantID, sc.AllowedShopIDs, sc.AllowedShopIDs, tenantID, sc.AllowedShopIDs, sc.AllowedShopIDs)
-}
-
-func (sc Scope) shopIDStrings() []string {
-	if len(sc.AllowedShopIDs) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(sc.AllowedShopIDs))
-	for _, id := range sc.AllowedShopIDs {
-		out = append(out, id.String())
-	}
-	return out
+	)`, tenantID, sc.AllowedShopIDs, tenantID, sc.AllowedShopIDs, tenantID, sc.AllowedShopIDs, sc.TenantID, sc.AllowedShopIDs)
 }

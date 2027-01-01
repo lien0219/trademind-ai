@@ -156,7 +156,7 @@ func TestFailClosedAndScopedProviders(t *testing.T) {
 	}, Payments: func(context.Context, *gorm.DB, cashplan.Filter) ([]cashplan.Document, error) {
 		return nil, cashplan.ErrLimit
 	}}
-	docs, err := svc.read(t.Context(), nil, tenant, Query{}, time.Now())
+	docs, err := svc.read(t.Context(), nil, tenant, Query{}, mustDate("2026-03-01"))
 	require.ErrorIs(t, err, cashplan.ErrLimit)
 	require.Nil(t, docs)
 }
@@ -177,4 +177,42 @@ func TestCurrentAgingAndUpcomingWindows(t *testing.T) {
 	require.Equal(t, "1", s.Today)
 	require.Equal(t, "2", s.Seven)
 	require.Equal(t, "3", s.Thirty)
+}
+
+func TestReadCashEvidenceRejectsDuplicatesAndCrossDayDrift(t *testing.T) {
+	now := mustDate("2026-02-01")
+	a := Scope{Tenant: 1, Incoming: true}
+	var rows []cashplan.Document
+	svc := Service{Receipts: func(ctx context.Context, tx *gorm.DB, f cashplan.Filter) ([]cashplan.Document, error) {
+		require.Equal(t, now, f.AsOf)
+		return rows, nil
+	}}
+	doc := sample("in", 100, 50, 25)
+	rows = []cashplan.Document{doc, doc}
+	_, err := svc.read(t.Context(), nil, a, Query{}, now)
+	require.ErrorIs(t, err, errConflict)
+	for _, change := range []func(*cashplan.Document){
+		func(d *cashplan.Document) { d.Direction = "out" },
+		func(d *cashplan.Document) { d.Movements[1].ID = d.Movements[0].ID },
+		func(d *cashplan.Document) { d.Movements[1].OccurredOn = "2026-02-02" },
+		func(d *cashplan.Document) { d.Movements[0].CreatedAt = now.Add(time.Nanosecond) },
+		func(d *cashplan.Document) { d.Open++ },
+		func(d *cashplan.Document) { d.Due = "" },
+		func(d *cashplan.Document) { d.State = "review" },
+	} {
+		d := sample("in", 100, 50, 25)
+		change(&d)
+		rows = []cashplan.Document{d}
+		_, err := svc.read(t.Context(), nil, a, Query{}, now)
+		require.ErrorIs(t, err, errConflict)
+	}
+	doc.Movements[0].OccurredOn = ""
+	rows = []cashplan.Document{doc}
+	got, err := svc.read(t.Context(), nil, a, Query{}, now)
+	require.NoError(t, err)
+	require.Empty(t, got[0].Movements[0].OccurredOn)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = svc.read(ctx, nil, a, Query{}, now)
+	require.ErrorIs(t, err, context.Canceled)
 }

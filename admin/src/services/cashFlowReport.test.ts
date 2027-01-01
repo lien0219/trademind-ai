@@ -40,6 +40,18 @@ describe('operating cash reporting', () => {
     expect(validCash(report, q)).toBe(true);
     expect(validCash({ ...report, currencies: [{ ...row, seven: { in: '700', out: '800', net: '-100' } }] }, q)).toBe(false);
     expect(validCash({ ...report, currencies: [{ ...row, today: { in: '0', out: '0' } }] }, q)).toBe(false);
+    expect(validCash({ ...report, currencies: [{ ...row, previous: { in: '1', out: '0', net: '1' } }] }, q)).toBe(false);
+    expect(validCash({ ...report, currencies: [{ ...row, incoming: { ...stats, aging: ['701', '-1', '0', '0', '0', '0', '0'] } }] }, q)).toBe(false);
+    const missing = { ...row, incoming: { ...stats, missing: 1 } };
+    expect(validCash({ ...report, currencies: [missing] }, q)).toBe(false);
+    const incomplete = { ...missing, current: { out: '0' }, previous: { out: '0' } };
+    expect(validCash({ ...report, currencies: [incomplete] }, q)).toBe(true);
+    expect(validCash({ ...report, currencies: [{ ...incomplete, trend: [{ date: q.start, ...zero }] }] }, q)).toBe(false);
+    const receiptOnly = { ...row, outgoing: undefined, today: { in: '0' }, current: { in: '0' }, previous: { in: '0' },
+      seven: { in: '700' }, thirty: { in: '700' } };
+    const scoped = { ...report, enterprise: false, currencies: [receiptOnly] };
+    expect(validCash(scoped, { ...q, direction: 'in' })).toBe(true);
+    expect(validCash(scoped, { ...q, direction: 'out' })).toBe(false);
     const pending = { ...row, incoming: { ...stats, review: 1 } };
     expect(validCash({ ...report, currencies: [pending] }, q)).toBe(false);
     const verified = { in: '700', out: '700' };

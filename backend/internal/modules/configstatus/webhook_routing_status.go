@@ -17,14 +17,17 @@ func (s *Service) webhookResolverItem(ctx context.Context) Item {
 		Status:      StatusCodeReady,
 		Summary:     "WebhookShopResolver 已接入；按已验签 payload/header 中的平台店铺 ID 与 appKey 解析店铺绑定",
 	}
-	if s == nil || s.DB == nil {
+	if s == nil || s.DB == nil || s.read != nil && s.read.summary {
 		return it
 	}
 	var active int64
-	_ = s.DB.WithContext(ctx).Model(&shop.Shop{}).
+	if err := s.shopQuery(ctx).
 		Where("platform IN ? AND status = ? AND auth_status IN ? AND external_shop_id <> ''",
 			[]string{"douyin_shop", "douyin"}, shop.StatusActive, []string{shop.AuthAuthorized, shop.AuthNeedCheck}).
-		Count(&active).Error
+		Count(&active).Error; err != nil {
+		it.Status = StatusConfigError
+		return it
+	}
 	it.Summary = fmt.Sprintf("%s；当前有效抖店绑定 %d 个", it.Summary, active)
 	return it
 }

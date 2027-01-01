@@ -8,6 +8,7 @@ export function productsResponse(path: string) {
   if (path === '/api/v1/dashboard/product-operations') {
     return ok<ProductOperationDashboard>({
       summary: EMPTY_SUMMARY,
+      metricIssues: {},
       todos: [],
       funnel: [],
       exceptions: [],

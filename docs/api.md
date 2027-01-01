@@ -387,6 +387,8 @@ external_transaction_id,order_no,currency,order_gross_minor,platform_fee_minor,s
 
 **资金预测。** 销售应收的资金预测、运营待办的收支差额和经营现金流共用下述 `GET /api/v1/finance/cash-flow`。前两者使用 `view=summary` 和当日 UTC 起止日期。每次响应的回款、付款与差额来自同一个只读事务，跨页面重新加载可能得到不同的 `asOf`。仅同时具备两侧读取权限的管理员可查看全企业差额。按原币展示 `today`、`seven`、`thirty`，分别累计今日、今日至第 7 天、今日至第 30 天。某币种存在待确认、待复核或异常单据时，该币种不提供净额，保留可核实的单侧金额并展示缺口。逾期、多收多付、期初现金及其他收支不参与预计收支，预测不代表银行余额。
 
+PostgreSQL 下应收、应付单侧台账与经营现金流分别以各自只读可重复读事务的第一条语句确定 UTC 截止时刻。经营日报与周报仍按企业时区划分。单侧请求只能返回该方向的明细与分组。汇总按来源检查单据和流水去重、实际发生日、入账时刻与余额守恒。缺失实际发生日仍计入缺失项，冲正沿用原账本回放。实际口径缺日时隐藏当期及上期净额，不影响凭据完整的未来到期窗口。客户端发现当日汇总的 UTC 日期与 `asOf` 不一致时提示重试，不自动重查。
+
 原应收 `mode=summary` 与应付 `mode=forecast` 的单侧 `forecast` 保持兼容。其中 `overdue`、`today`、`nextSeven`、`nextThirty` 是整数字符串。后两项从明日起算，窗口重叠，不可相加。应收按币种精度，采购按百分之一。运营待办的单侧笔数均用 `mode=summary` 查询，不能拼接独立请求推导跨来源差额。
 
 ## 经营现金流
@@ -902,7 +904,7 @@ L3 只代表上述 `save_as_platform_draft` 能力；不包含正式发布、上
 | `POST` | `/api/v1/product-publication-skus/:id/sync-inventory` | 单 SKU 库存同步；body：`stock`、`options`、`fromInventoryAlert`。要求 `product_publications.external_product_id` 与 `product_publication_skus.external_sku_id` 已绑定。 |
 | `POST` | `/api/v1/products/:id/sync-inventory` | 单商品多 SKU 库存同步；body：`shopId`、`skuIds[]`、`options`。 |
 | `GET` | `/api/v1/inventory` | 分仓可用库存中心；支持 `warehouseId`、`stockStatus`、`skuBindStatus`、`syncStatus`、`hasException`、分页和 cursor 等筛选。返回当前范围的在手、预占、在途、残次、可售、可用库存，以及全局兼容投影、仓库余额数和 `matched|unmigrated|mismatch` 对账状态。`stockStatus` 按当前仓库范围的可用库存计算；平台同步状态仍沿用兼容投影，不会因本查询自动写平台。 |
-| `GET` | `/api/v1/inventory/alerts` | 库存预警列表。 |
+| `GET` | `/api/v1/inventory/alerts` | 库存预警按租户、授权店铺和平台过滤。`alertType=low_or_out` 为低库存与缺货并集。显式未授权或非法店铺返回 403。 |
 | `GET` | `/api/v1/inventory/effects` | 订单库存扣减/回滚影响（扣减记录页数据源）。 |
 | `GET` | `/api/v1/inventory/logs` | 本地库存变更流水。 |
 | `GET` | `/api/v1/inventory-sync/tasks` | 库存同步任务列表。 |
@@ -1033,6 +1035,11 @@ List endpoints return `{items, nextCursor, hasMore, limit}` and never expose off
 - `unavailable` 表示查询或依赖不可用，`partial` 表示多店铺统计仅部分成功，`restricted` 表示没有可见店铺或没有该指标的读取权限。有标记时数值仅为兼容字段，禁止把它当作完整数量、健康状态或下游计算依据。仅在无标记且值为有效非负整数时显示零项。该状态不覆盖最近动态等抽样记录。
 - 商品运营的 `todos`、`exceptions`、`funnel` 与统一待办的 `items` 在受影响时附加 `issue`。模块总览卡片及健康摘要的 `status` 使用相同异常值。缺失指标不会覆盖其它已返回的结果。草稿质量查询失败仍按原有错误契约处理。
 - `customerSendFailedCount` 要求 `customer.view`，按当前租户及店铺范围统计存在未解决发送失败或发送权限异常的会话。同一会话只计一次，与 `/customer/conversations?sendFailed=1` 共用过滤条件。待办只跳转到会话列表，不会自动重发。
+
+- 商品运营完整响应可带 `recentIssue`。近期记录有来源读取失败或样本未能完整读取时返回 `partial`，保留可核实的记录，不改变已经核实的指标。无授权店铺时返回 `restricted`。汇总响应不读取近期记录。旧版客户端可忽略该字段。
+- 库存统计和预警分页共用同一范围。管理员不指定店铺时按本地 SKU 去重并使用本地阈值。指定店铺或受限账号按店铺和 SKU 去重，优先用该店预警线。同一 SKU 在两家可见店可计两次，单店多条刊登只计一次。平台、店铺、平台库存与最新同步失败必须落在同一刊登绑定。最新时间并列时存在失败就计入。缺货和低库存互斥，低于安全线单独分类。库存为当前状态，不套用任务时间筛选。
+- 订单异常以创建时间和未处理、未忽略的来源记录计数。失败任务按 `normalizedStatus=failed` 且未处理、未忽略计数，平台、店铺与更新时间同步到下钻。普通分页在这种筛选下可查询超过单来源 500 条的记录，`total`、`summary.totalFailed` 和 `byType` 使用完整范围。其他任务分类和游标接口沿用原语义。客服列表将页面 `start/end` 转为接口 `updatedStart/updatedEnd`。
+- 请求取消或总预算耗尽返回 504。可选来源超时独立降级。健康接口单独标记草稿模块异常。旧响应缺少 `metricIssues` 时，Admin 保留导航并将数量标为不可用。非法计数和非法状态会使该来源进入可重试状态。受限项不提供可执行入口。
 
 ### 首页经营日报、周报与运营待办
 

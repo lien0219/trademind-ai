@@ -6,6 +6,8 @@ import (
 	"testing"
 
 	"github.com/glebarez/sqlite"
+	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/order"
 	"github.com/trademind-ai/trademind/backend/internal/modules/ordersync"
@@ -47,9 +49,23 @@ func TestExceptionSourcesAndMarksAreTenantScoped(t *testing.T) {
 	}
 
 	ownerTenant := int64(101)
+	check := func(tenant *int64, allowed []uuid.UUID, n int64) {
+		req := ListOrderExceptionsRequest{TenantID: tenant, AllowedShopIDs: allowed, Platform: "douyin_shop", Status: "open"}
+		counts, err := svc.OpenSummary(t.Context(), req, false)
+		require.NoError(t, err)
+		require.EqualValues(t, n, counts.Counts.SKUUnmatched)
+		list, err := svc.ListOrderExceptions(t.Context(), req)
+		require.NoError(t, err)
+		require.Equal(t, list.Summary, counts.Counts)
+		require.EqualValues(t, n, list.Total)
+	}
+	check(&ownerTenant, nil, 1)
+	check(&ownerTenant, []uuid.UUID{uuid.New()}, 0)
+	check(&foreignTenant, nil, 0)
 	if err := svc.UpsertMark(context.Background(), &ownerTenant, TypeSKUUnmatched, SourceOrderItem, item.ID.String(), MarkHandled, "owner", nil); err != nil {
 		t.Fatal(err)
 	}
+	check(&ownerTenant, nil, 0)
 	var mark OrderExceptionMark
 	if err := db.Where("source_id = ?", item.ID.String()).First(&mark).Error; err != nil {
 		t.Fatal(err)

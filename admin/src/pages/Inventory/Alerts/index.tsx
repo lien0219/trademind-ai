@@ -125,7 +125,10 @@ export default function InventoryAlertsPage() {
     actionRef,
     setTablePage,
   });
-  const [selectedSkuIds, setSelectedSkuIds] = useState<string[]>([]);
+  const [selectedKeys, setSelectedKeys] = useState<string[]>([]);
+  // The list can contain one row per authorized shop for the same SKU.
+  // Batch actions still accept unique SKU ids only.
+  const selectedSkuIds = Array.from(new Set(selectedKeys.map((key) => key.split(':')[0])));
   const [bulkOpen, setBulkOpen] = useState(false);
   const [bulkIncludeLocalAlerts, setBulkIncludeLocalAlerts] = useState(false);
   const [bulkSubmitting, setBulkSubmitting] = useState(false);
@@ -171,7 +174,7 @@ export default function InventoryAlertsPage() {
   const buildStockBatchPayload = (): BatchStockSettingsPreviewPayload => {
     const fv = searchFormRef.current?.getFieldsValue?.() ?? {};
     const alertType = typeof fv.alertType === 'string' ? fv.alertType.trim() : '';
-    const alertTypes = alertType ? [alertType] : [];
+    const alertTypes = alertType === 'low_or_out' ? ['low_stock', 'out_of_stock'] : alertType ? [alertType] : [];
     const base = {
       keyword: (fv.keyword as string)?.trim() || undefined,
       platform: (fv.platform as string)?.trim().toLowerCase() || undefined,
@@ -236,6 +239,7 @@ export default function InventoryAlertsPage() {
         hideInTable: true,
         valueType: 'select',
         valueEnum: {
+          low_or_out: { text: tr('低库存与缺货提醒') },
           out_of_stock: { text: tr("售罄") },
           low_stock: { text: tr("低库存") },
           below_safety_stock: { text: tr("低于安全线") },
@@ -488,7 +492,7 @@ export default function InventoryAlertsPage() {
         <Link to="/inventory/sync-batches">{INVENTORY_SYNC_BATCHES_LABEL}</Link>。{INVENTORY_SKU_NOT_BOUND_MESSAGE}
       </Typography.Paragraph>
       <ProTable<InventoryAlertRow>
-        rowKey={(r) => r.productSkuId}
+        rowKey={(r) => `${r.productSkuId}:${r.platformStocks?.[0]?.shopId ?? ''}`}
         actionRef={actionRef}
         formRef={searchFormRef}
         columns={columns}
@@ -513,8 +517,8 @@ export default function InventoryAlertsPage() {
           },
         }}
         rowSelection={{
-          selectedRowKeys: selectedSkuIds,
-          onChange: (keys) => setSelectedSkuIds(keys.map(String)),
+          selectedRowKeys: selectedKeys,
+          onChange: (keys) => setSelectedKeys(keys.map(String)),
         }}
         tableAlertRender={false}
         toolBarRender={() => [
@@ -678,7 +682,7 @@ export default function InventoryAlertsPage() {
                 });
                 message.success(trFormat("已创建批次 {value0}（跳过 {value1}）", { value0: batch.batchNo, value1: batch.skippedCount }));
                 setBulkOpen(false);
-                setSelectedSkuIds([]);
+                setSelectedKeys([]);
                 actionRef.current?.reload();
                 history.push(`/inventory/sync-tasks?batchId=${encodeURIComponent(batch.id)}`);
                 resolve();
@@ -879,7 +883,7 @@ export default function InventoryAlertsPage() {
                       message.success(tr("已批量更新预警线"));
                       setBatchStockOpen(false);
                       setBatchMatched(null);
-                      setSelectedSkuIds([]);
+                      setSelectedKeys([]);
                       actionRef.current?.reload();
                       resolve();
                     } catch (e) {

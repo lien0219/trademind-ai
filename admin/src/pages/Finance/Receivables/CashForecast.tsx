@@ -15,7 +15,7 @@ async function readForecast() {
   return { plan, date: report.asOf.slice(0, 10), excluded };
 }
 
-export default function CashForecast() {
+export default function CashForecast({ currency }: { currency?: string }) {
   const { data, failed, retry, loading } = useTenantRead(readForecast);
   return <>
     <div className="tm-ar-heading">
@@ -27,7 +27,7 @@ export default function CashForecast() {
     {data && <>
       {data.excluded > 0 && <Alert type="warning" showIcon message={trFormat('未计入 {count} 笔待确认、待复核或异常单据', { count: data.excluded })} />}
       {!data.plan.length && <Empty description={tr('暂无已确认的未结余额')} />}
-      {data.plan.map((item) => <Card size="small" key={item.currency} title={`${item.currency} · ${data.date} UTC`}>
+      {[...data.plan].sort((a, b) => Number(b.currency === currency) - Number(a.currency === currency)).map((item) => <Card size="small" key={item.currency} title={`${item.currency} · ${data.date} UTC`}>
         {item.today.net == null && <Typography.Text type="warning">{tr('来源数据不完整')}</Typography.Text>}
         <div className="tm-ar-plan">{columns.map((key) => {
           const flow = item[key];

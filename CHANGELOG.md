@@ -4,6 +4,9 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- Batch inventory alert counts across authorized shops, preserve shop thresholds and scope list results to the matching publications. Dashboard summaries avoid loading detail pages.
+- Align open exceptions and failed task drill-downs with dashboard counts. Preserve incomplete metric states on legacy responses and validate cash movements against the UTC ledger snapshot.
+
 - The dashboard distinguishes incomplete store counts, unavailable metrics and missing store access. The operations queue supports filters by business area and priority and can reload one source at a time.
 - Receivables forecasts and queue alerts now read both ledgers in one cash-flow transaction per request. Currencies with unresolved evidence retain a visible gap.
 

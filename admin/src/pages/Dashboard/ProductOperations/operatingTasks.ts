@@ -4,6 +4,7 @@ import type { ReceivableReport } from '@/services/receivables';
 import type { PayableRegister } from '@/services/payables';
 import type { PurchaseFollowUp } from '@/services/procurement';
 import type { CurrencyOverview } from '@/types/profitAnalysis';
+import { metricIssue } from './metricStatus';
 
 export type Priority = 'urgent' | 'follow' | 'improve';
 export type OperatingTask = { issue?: MetricIssue; priority: Priority; title: () => string; count: number; link: string };
@@ -22,7 +23,7 @@ export function dashboardTasks(summary: DashboardSummary, allowed: (path: string
     ['urgent', 'orderExceptionTotal', () => tr('订单异常'), '/orders/exceptions?status=open'],
     ['urgent', 'outOfStockSkus', () => tr('可用库存为零'), '/inventory/alerts?alertType=out_of_stock'],
     ['urgent', 'publishFailedTasks', () => tr('刊登失败'), '/product/publish-tasks?status=failed'],
-    ['urgent', 'failedTaskTotal', () => tr('失败任务待处理'), '/ops/task-center/failures'],
+    ['urgent', 'failedTaskTotal', () => tr('失败任务待处理'), '/ops/task-center/failures?normalizedStatus=failed'],
     ['follow', 'lowStockSkus', () => tr('低库存'), '/inventory/alerts?alertType=low_stock'],
     ['follow', 'inventorySyncFailedCount', () => tr('库存同步失败'), '/inventory/alerts?alertType=inventory_sync_failed'],
     ['follow', 'customerPendingReplyCount', () => tr('客服待回复'), '/customer/conversations?status=pending_reply'],
@@ -33,7 +34,7 @@ export function dashboardTasks(summary: DashboardSummary, allowed: (path: string
     ['improve', 'missingAiDescriptionCount', () => tr('待补 AI 描述'), '/product/drafts?missingAiDescription=1'],
   ];
   const tasks: OperatingTask[] = defs.filter(([, , , link]) => allowed(link.split('?')[0])).map(([priority, key, title, link]) =>
-    ({ ...task(priority, summary[key], title, link), issue: issues[key] }));
+    ({ ...task(priority, summary[key], title, link), issue: metricIssue(issues, key) }));
   // Older servers do not have the conversation-level failure count.
   if (allowed('/customer/conversations') && summary.customerSendFailedCount !== undefined) {
     tasks.push({ ...task('urgent', summary.customerSendFailedCount, () => tr('客服发送失败'), '/customer/conversations?sendFailed=1'),

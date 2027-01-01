@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"strings"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
@@ -190,4 +191,116 @@ func TestInventoryAlertsUseShopOverrideWithoutCrossTenantLeak(t *testing.T) {
 	other, err := svc.ListInventoryAlerts(context.Background(), AlertsListQuery{TenantID: 22, ShopID: &shopID, AlertType: AlertTypeLowStock, Page: 1, PageSize: 20})
 	require.NoError(t, err)
 	require.Zero(t, other.Total)
+}
+
+func TestAlertSummaryMatchesScopedListsAndBoundsQueries(t *testing.T) {
+	db := newInventoryAlertsTestDB(t)
+	svc := &Service{DB: db}
+	item := product.Product{TenantID: 11, Title: "shared", Source: "manual"}
+	require.NoError(t, db.Create(&item).Error)
+	stock, zero, remote := 8, 0, 15
+	low := product.ProductSKU{ProductID: item.ID, SKUCode: "shared", Stock: &stock, WarningStock: 10}
+	empty := product.ProductSKU{ProductID: item.ID, SKUCode: "empty", Stock: &zero}
+	require.NoError(t, db.Create(&low).Error)
+	require.NoError(t, db.Create(&empty).Error)
+	var shops []uuid.UUID
+	for i, platform := range []string{"mock", "other", "denied"} {
+		sh := shop.Shop{TenantID: 11, Platform: platform, ShopName: platform, Status: "active"}
+		require.NoError(t, db.Create(&sh).Error)
+		shops = append(shops, sh.ID)
+		if i == 1 {
+			require.NoError(t, db.Create(&tenantconfig.ShopInventoryOverride{TenantID: 11, ShopID: sh.ID, WarningStock: 5, Version: 1, UpdatedBy: uuid.New()}).Error)
+		}
+		for j := 0; j < 2; j++ {
+			pub := productpublish.ProductPublication{TenantID: 11, ProductID: item.ID, ShopID: sh.ID, Platform: platform, Status: "published", ExternalProductID: uuid.NewString()}
+			require.NoError(t, db.Create(&pub).Error)
+			bind := productpublish.ProductPublicationSKU{PublicationID: pub.ID, ProductSKUID: &low.ID, Stock: &remote}
+			require.NoError(t, db.Create(&bind).Error)
+			require.NoError(t, db.Create(&productpublish.ProductPublicationSKU{PublicationID: pub.ID, ProductSKUID: &empty.ID, Stock: &zero}).Error)
+			task := InventorySyncTask{TenantID: 11, ProductID: item.ID, PublicationSKUID: &bind.ID, ShopID: sh.ID, Platform: platform, TaskType: TaskTypeInventorySync, Status: StatusFailed}
+			task.CreatedAt = time.Date(2026, 1, 1, 0, 0, 0, 0, time.UTC)
+			require.NoError(t, db.Create(&task).Error)
+			if i == 1 {
+				task.ID = uuid.New()
+				task.Status = StatusPending
+				task.CreatedAt = task.CreatedAt.Add(time.Second)
+				require.NoError(t, db.Create(&task).Error)
+			}
+		}
+	}
+	var statements []string
+	capture := func(tx *gorm.DB) {
+		// GORM invokes query callbacks while compiling nested SELECTs too.
+		if !tx.DryRun {
+			statements = append(statements, tx.Statement.SQL.String())
+		}
+	}
+	require.NoError(t, db.Callback().Row().After("gorm:row").Register("inventory:observe_rows", capture))
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("inventory:observe_count", capture))
+	for _, test := range []struct {
+		tenant   int64
+		ids      []uuid.UUID
+		platform string
+		want     [4]int64
+	}{
+		{11, nil, "", [4]int64{1, 1, 1, 1}},
+		{11, []uuid.UUID{shops[0], shops[1], shops[0]}, "", [4]int64{1, 2, 2, 1}},
+		{11, shops[:2], "OTHER", [4]int64{0, 1, 1, 0}},
+		{11, shops[:1], "other", [4]int64{}},
+		{22, shops, "", [4]int64{}},
+	} {
+		statements = nil
+		result, err := svc.ReadAlertSummary(t.Context(), AlertSummaryQuery{TenantID: test.tenant, AllShops: test.ids == nil, ShopIDs: test.ids, Platform: test.platform})
+		require.NoError(t, err)
+		require.Len(t, statements, 3)
+		for _, sql := range statements {
+			require.NotContains(t, sql, "inventory_change_logs")
+			require.NotContains(t, sql, "error_message")
+			require.NotContains(t, sql, "LIMIT")
+		}
+		for i, kind := range []string{AlertTypeLowStock, AlertTypeOutOfStock, AlertTypePlatformStockMismatch, AlertTypeInventorySyncFailed} {
+			n := []AlertCount{result.Low, result.Out, result.Mismatch, result.SyncFailed}[i]
+			require.Equal(t, AlertCount{Total: test.want[i], SuccessfulBatches: 1}, n, "%s %s", kind, test.platform)
+			list, err := svc.ListInventoryAlerts(t.Context(), AlertsListQuery{TenantID: test.tenant, AllowedShopIDs: test.ids, Platform: test.platform, AlertType: kind})
+			require.NoError(t, err)
+			require.Equal(t, n.Total, list.Total, kind)
+			require.Len(t, list.Items, int(n.Total))
+			for _, row := range list.Items {
+				for _, p := range row.PlatformStocks {
+					if test.ids != nil {
+						require.Contains(t, test.ids, p.ShopID)
+					}
+					if test.platform != "" {
+						require.Equal(t, strings.ToLower(test.platform), p.Platform)
+					}
+				}
+			}
+		}
+	}
+	list, err := svc.ListInventoryAlerts(t.Context(), AlertsListQuery{TenantID: 11, AllowedShopIDs: shops[:2], AlertType: "low_or_out"})
+	require.NoError(t, err)
+	require.EqualValues(t, 3, list.Total)
+	ids := append([]uuid.UUID{}, shops[:2]...)
+	for len(ids) <= alertShopBatchSize {
+		ids = append(ids, uuid.New())
+	}
+	statements = nil
+	result, err := svc.ReadAlertSummary(t.Context(), AlertSummaryQuery{TenantID: 11, ShopIDs: ids})
+	require.NoError(t, err)
+	require.Len(t, statements, 6)
+	require.Equal(t, 2, result.Low.SuccessfulBatches)
+	require.EqualValues(t, 2, result.Out.Total)
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = svc.ReadAlertSummary(ctx, AlertSummaryQuery{TenantID: 11, AllShops: true})
+	require.ErrorIs(t, err, context.Canceled)
+	_, err = svc.ReadAlertSummary(t.Context(), AlertSummaryQuery{TenantID: 11})
+	require.Error(t, err)
+	require.Len(t, statements, 6)
+	require.NoError(t, db.Migrator().DropTable(&InventorySyncTask{}))
+	result, err = svc.ReadAlertSummary(t.Context(), AlertSummaryQuery{TenantID: 11, ShopIDs: shops[:2]})
+	require.NoError(t, err)
+	require.Equal(t, 1, result.SyncFailed.FailedBatches)
+	require.EqualValues(t, 2, result.Out.Total)
+	require.EqualValues(t, 2, result.Mismatch.Total)
 }

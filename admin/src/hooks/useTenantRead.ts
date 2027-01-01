@@ -18,5 +18,7 @@ export function useTenantRead<T>(load: () => Promise<T>, enabled = true) {
     return () => guard.invalidate();
   }, [load, enabled, attempt]);
   const result = enabled && state?.load === load && state.attempt === attempt ? state : undefined;
-  return { data: result?.data, loading: enabled && !result, failed: !!result?.failed, retry: () => setAttempt((n) => n + 1) };
+  return { data: result?.data, loading: enabled && !result, failed: !!result?.failed, retry: () => {
+    if (result) setAttempt((n) => n === attempt ? n + 1 : n);
+  } };
 }

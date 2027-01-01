@@ -149,5 +149,5 @@ func (s *Service) readDouyinSettings(ctx context.Context) (map[string]string, er
 	if s == nil || s.Settings == nil {
 		return nil, nil
 	}
-	return s.Settings.PlainByGroup(ctx, 0, "platform_douyin_shop")
+	return s.group(ctx, "platform_douyin_shop")
 }

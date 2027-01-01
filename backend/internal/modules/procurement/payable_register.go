@@ -181,7 +181,16 @@ func (s *Service) PayableRegister(ctx context.Context, tenantID int64, q Payable
 		out.Forecast = &cashplan.Plan{}
 	}
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return walkRegister(tx, tenantID, q, out, time.Time{}, "", func(row Payable, po PurchaseOrder, vendor, warehouse string, products map[uuid.UUID]registerProduct) {
+		// Use the same first-statement cutoff as the enterprise cash report.
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Raw("SELECT statement_timestamp()").Scan(&out.AsOf).Error; err != nil {
+				return err
+			}
+			out.AsOf = out.AsOf.UTC()
+		} else {
+			out.AsOf = time.Now().UTC()
+		}
+		return walkRegister(tx, tenantID, q, out, out.AsOf, "", func(row Payable, po PurchaseOrder, vendor, warehouse string, products map[uuid.UUID]registerProduct) {
 			out.count(row)
 			if q.Forecast && row.Outstanding != nil {
 				out.Forecast.Add(out.AsOf, row.Currency, row.DueDate, *row.Outstanding)
@@ -230,8 +239,6 @@ func walkRegister(tx *gorm.DB, tenantID int64, q PayableRegisterQuery, out *Paya
 	}
 	if out != nil {
 		out.Total = len(ids)
-		out.AsOf = time.Now().UTC()
-		asOf = out.AsOf
 	}
 	for offset := 0; offset < len(ids); offset += 100 {
 		batch := ids[offset:min(offset+100, len(ids))]

@@ -49,6 +49,9 @@ func (a Scope) selectSources(q Query) (Scope, error) {
 		a.Incoming = false
 	}
 	if a.Stores != nil {
+		if len(a.Stores) == 0 {
+			return Scope{}, errForbidden
+		}
 		if q.Shop != uuid.Nil && !slices.Contains(a.Stores, q.Shop) {
 			return Scope{}, errForbidden
 		}
@@ -164,24 +167,27 @@ func analyze(ctx context.Context, a Scope, q Query, now time.Time, docs []cashpl
 			return nil, errConflict
 		}
 		base := describe(d)
-		key := base.Dimension
-		if q.Group == "party" {
-			if d.Direction == "in" {
-				key.Party = ""
-				key.PartyID = ""
-			} else {
-				key.Warehouse = ""
-				key.WarehouseID = ""
+		var g *Group
+		if q.View != "summary" {
+			key := base.Dimension
+			if q.Group == "party" {
+				if d.Direction == "in" {
+					key.Party = ""
+					key.PartyID = ""
+				} else {
+					key.Warehouse = ""
+					key.WarehouseID = ""
+				}
 			}
-		}
-		g := groups[key]
-		if g == nil {
-			g = &Group{Dimension: key, Stats: initStats()}
-			groups[key] = g
-			out.Groups = append(out.Groups, g)
+			g = groups[key]
+			if g == nil {
+				g = &Group{Dimension: key, Stats: initStats()}
+				groups[key] = g
+				out.Groups = append(out.Groups, g)
+			}
+			g.balance(d, today)
 		}
 		st.balance(d, today)
-		g.balance(d, today)
 		if documentMatch(d, q.View, today) {
 			base.date = base.Due
 			out.Rows = append(out.Rows, base)
@@ -189,6 +195,9 @@ func analyze(ctx context.Context, a Scope, q Query, now time.Time, docs []cashpl
 		last := ""
 		unknown := false
 		for _, m := range d.Movements {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			r := base
 			r.EntryID = m.ID.String()
 			r.Reference = m.Reference
@@ -220,7 +229,9 @@ func analyze(ctx context.Context, a Scope, q Query, now time.Time, docs []cashpl
 			}
 			last = max(last, m.OccurredOn)
 			st.movement(r, q, previous)
-			g.movement(r, q, previous)
+			if g != nil {
+				g.movement(r, q, previous)
+			}
 			if !inRange {
 				continue
 			}
@@ -238,16 +249,15 @@ func analyze(ctx context.Context, a Scope, q Query, now time.Time, docs []cashpl
 		}
 		if d.Due != "" {
 			st.close(d, last, unknown)
-			g.close(d, last, unknown)
+			if g != nil {
+				g.close(d, last, unknown)
+			}
 		}
 	}
 	for _, s := range out.Currencies {
 		s.finish(q)
 	}
 	sort.Slice(out.Currencies, func(i, j int) bool { return out.Currencies[i].Currency < out.Currencies[j].Currency })
-	if q.View == "summary" {
-		out.Groups = []*Group{}
-	}
 	sort.Slice(out.Rows, func(i, j int) bool {
 		x, y := out.Rows[i], out.Rows[j]
 		if q.View == "largest" {
