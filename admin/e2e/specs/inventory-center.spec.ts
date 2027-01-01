@@ -1,5 +1,7 @@
 import { test, expect } from '../fixtures/admin.fixture';
+import { e2eUser } from '../mocks/auth';
 import { ok } from '../mocks/envelope';
+import { e2eTenant } from '../mocks/tenants';
 import { expectHeaderContentAligned, expectNoRootOverflow } from '../utils/assertions';
 
 const viewports = [
@@ -87,6 +89,12 @@ test.describe('@smoke warehouse-aware inventory center', () => {
 });
 
 test.describe('@smoke inventory submission safety', () => {
+  test.beforeEach(async ({ page }) => {
+    await page.route('**/api/v1/auth/profile', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: ok({ ...e2eUser, tenantId: e2eTenant.id }) })
+      : route.fallback());
+  });
+
   test('cancels without writing and rechecks a same-size selection before applying', async ({ admin, page }) => {
     let sku = 'blue';
     admin.writeGuard.allow({
@@ -101,7 +109,8 @@ test.describe('@smoke inventory submission safety', () => {
     await admin.goto('/inventory/alerts');
     await page.getByRole('button', { name: '批量设置预警线' }).click();
     const editor = page.getByRole('dialog', { name: '批量设置预警线' });
-    const apply = editor.getByRole('button', { name: /^应\s*用$/ });
+    // The loading icon can prefix the accessible name while the preview is invalidated.
+    const apply = editor.getByRole('button').filter({ hasText: /^应\s*用$/ });
     const confirm = page.getByRole('dialog', { name: '确认仅修改预警线？' });
     await apply.click();
     await confirm.getByRole('button', { name: /取\s*消/ }).click();
@@ -111,6 +120,7 @@ test.describe('@smoke inventory submission safety', () => {
     sku = 'red';
     await confirm.getByRole('button', { name: '确认应用' }).click();
     await expect(confirm).toBeHidden();
+    await expect(editor).toContainText('影响数量：—');
     await expect(apply).toBeDisabled();
     await admin.writeGuard.expectRequestCount('threshold-write', 0);
     await editor.getByRole('button', { name: '刷新匹配数' }).click();
@@ -140,7 +150,9 @@ test.describe('@smoke inventory submission safety', () => {
     });
     await admin.goto('/inventory/sync-tasks');
     await expect(page.getByRole('row').filter({ hasText: '结果未知' }).getByRole('checkbox')).toBeDisabled();
-    await page.getByRole('row').filter({ hasText: 'confirmed rejection' }).getByRole('checkbox').check();
+    const rejected = page.getByRole('row').filter({ hasText: 'confirmed rejection' }).getByRole('checkbox');
+    await expect(rejected).toBeEnabled();
+    await rejected.check();
     const retry = page.getByRole('button', { name: /批量重试失败/ });
     const confirm = page.getByRole('dialog', { name: '重试失败任务', exact: true });
     await retry.click();
@@ -175,11 +187,12 @@ test.describe('@smoke inventory submission safety', () => {
       await page.getByRole('row').filter({ hasText: 'confirmed ' + id }).getByRole('checkbox').check();
     }
     await page.getByRole('button', { name: /批量重试失败/ }).click();
-    await page.getByRole('dialog', { name: '重试失败任务', exact: true }).getByRole('button', { name: '确认执行' }).click();
+    await page.getByRole('dialog', { name: '批量重试失败任务', exact: true }).getByRole('button', { name: '确认执行' }).click();
     const warning = page.getByText(/批次已提交，已确认调度 1\/2 项/);
     await expect(warning).toBeVisible();
     await expect(warning.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '/inventory/sync-tasks?batchId=' + batchID);
     await expect(page.getByRole('button', { name: /批量重试失败/ })).toBeDisabled();
     await admin.writeGuard.expectRequestCount('partial-retry', 1);
+    expect(admin.writeGuard.calls('partial-retry')[0].postDataJSON).toEqual({ taskIds: ['blue', 'red'] });
   });
 });
