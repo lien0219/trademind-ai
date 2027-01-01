@@ -920,9 +920,15 @@ L3 只代表上述 `save_as_platform_draft` 能力；不包含正式发布、上
 | `POST` | `/api/v1/inventory-sync/tasks/:id/retry` | 仅认领可重试的失败任务，保留原批次。 |
 | `POST` | `/api/v1/inventory-sync/batches/:id/retry-failed` | 仅处理原批次的失败任务。含未知结果时整组拒绝，可另选已明确失败的任务。 |
 | `POST` | `/api/v1/inventory-sync/batches/retry-failed-tasks` | `taskIds` 最多 100 项，认领和移入新批次在同一事务中。 |
-| `POST` | `/api/v1/inventory/stock-settings/batch-preview` | 按可操作范围返回数量与样本，每页最多 100 个规格。 |
-| `POST` | `/api/v1/inventory/stock-settings/batch-update` | 复查授权和筛选。固定 `productSkuIds` 必须全部匹配，动态条件在提交时重新计算，沿用 `confirm`、`confirmAll`、`confirmLarge`。 |
+| `POST` | `/api/v1/inventory/stock-settings/batch-preview` | 按可操作范围返回 `matchedCount`、`batchMaxSize`、`scopeDigest` 与分页 `sampleSkus`，每页最多 100 个规格。 |
+| `POST` | `/api/v1/inventory/stock-settings/batch-update` | 复查授权和筛选。固定 `productSkuIds` 必须全部匹配，动态条件在提交时重新计算。请求可附带上次预览的 `scopeDigest`。 |
 | `POST` | `/api/v1/inventory-sync/batches` | 批量库存同步（默认低并发）。 |
+
+预览按库存读取权限和可操作店铺筛选，提交还要求库存写权限。预览直接给出 `inventory_stock_settings_batch_max_size` 的生效值，普通操作员无需读取系统设置。合法整数范围 1 至 5000，缺省或无效值回退到 500，读取失败时停止。必须显式 `confirm`。仅在匹配数严格超过阈值时要求 `confirmLarge`。未指定规格、商品、平台、店铺、关键词、库存状态、预警类型或仅已刊登且包含正常规格时要求 `confirmAll`。
+
+`scopeDigest` 为 64 位小写十六进制摘要。它绑定租户、操作者、可写店铺、筛选条件、生效阈值、完整规格范围、预警线和刊登关联信息，分页参数不参与。提交沿用相同筛选和 ID 顺序。服务端仍独立校验权限、重算范围和确认条件。摘要失效时返回 HTTP 400，重新预览并确认。写请求超时先查预警线及操作日志，不自动重发。详情见[库存中心](INVENTORY_CENTER_DESIGN.md#预警线和同步确认)。
+
+兼容旧客户端省略摘要，此时没有跨请求变化校验。旧后端可能忽略新请求字段，须先更新全部后端实例，再发布 Admin。回滚先撤回新版 Admin，再回退后端。无需数据库迁移。
 
 批次创建或重试已提交后，部分调度失败仍可能返回错误。请按任务 ID 或批次 ID 刷新，确认已执行、未领取、失败与跳过项。`pending` 不保证消息已入队。`errorMessage` 以 `INVENTORY_SYNC_RESULT_UNKNOWN` 开头的失败任务须先核对平台。既有 HTTP 请求和状态枚举不变。
 

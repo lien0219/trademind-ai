@@ -1,3 +1,4 @@
+import StockSettingsBatchModal from '@/components/inventory/StockSettingsBatchModal';
 import { apiErrorReason } from '@/services/request';
 import { inventoryDispatchWarning, inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
 import { canAdministerShops, permissionScopeKey, hasShopWriteScope } from '@/utils/shopActionAccess';
@@ -13,7 +14,6 @@ import {
   InputNumber,
   Modal,
   Popover,
-  Radio,
   Select,
   Space,
   Switch,
@@ -51,42 +51,18 @@ import {
 import { confirmInventoryManualAdjust, confirmInventorySync } from '@/constants/sensitiveActions';
 import {
   adjustSkuStock,
-  batchUpdateStockSettings,
   createInventoryIdempotencyKey,
   createInventorySyncBatch,
   listInventoryWarehouses,
   listSkuWarehouseBalances,
-  previewBatchStockSettings,
   queryInventoryAlerts,
   syncPublicationSkuInventory,
   type BatchStockSettingsPreviewPayload,
-  type BatchStockSettingsPreviewResult,
   type InventoryAlertRow,
   type InventoryWarehouse,
   type WarehouseBalance,
 } from '@/services/inventory';
 import { updateProductSkuStockSettings } from '@/services/products';
-
-const BATCH_STOCK_DEFAULT_MAX = 500;
-
-// The API returns a page, not a snapshot token. Dynamic filters are always
-// applied by the server at submission, even beyond the first page.
-function previewSample(result: BatchStockSettingsPreviewResult) {
-  return result.sampleSkus.map((sku) => sku.productSkuId).sort().join(',');
-}
-
-function alertsStockBatchNeedsConfirmAll(p: BatchStockSettingsPreviewPayload): boolean {
-  if (p.productSkuIds?.length) return false;
-  if ((p.productId ?? '').trim()) return false;
-  if ((p.platform ?? '').trim()) return false;
-  if ((p.shopId ?? '').trim()) return false;
-  if ((p.keyword ?? '').trim()) return false;
-  if ((p.stockStatus ?? '').trim()) return false;
-  if (p.onlyPublished) return false;
-  if (p.alertTypes?.length) return false;
-  if (!p.includeNormal) return false;
-  return true;
-}
 
 const ALERT_TYPE_LABEL: Record<string, string> = {
   out_of_stock: '售罄',
@@ -152,15 +128,9 @@ function Workspace() {
   const canEditGlobal = canAdjustInventory && can(PERMISSIONS.PRODUCT_WRITE) && canAdministerShops(user) &&
     !!applied && !applied.shopId && !applied.platform;
   const canViewProduct = can(PERMISSIONS.PRODUCT_VIEW);
-  const preview = useRef<BatchStockSettingsPreviewPayload>();
-  const sample = useRef('');
-  const confirming = useRef(false);
-  const previewSequence = useRef(0);
   const listSequence = useRef(0);
   const submitting = useRef(false);
   useEffect(() => () => {
-    preview.current = undefined;
-    ++previewSequence.current;
     ++listSequence.current;
     ++adjustLoadSequence.current;
   }, []);
@@ -180,11 +150,6 @@ function Workspace() {
   const [adjustForm] = Form.useForm<{ warehouseId: string; stock: number }>();
   const [settingsForm] = Form.useForm<{ warningStock: number; safetyStock: number }>();
   const [batchStockOpen, setBatchStockOpen] = useState(false);
-  const [batchStockScope, setBatchStockScope] = useState<'selected' | 'filter'>('selected');
-  const [batchMatched, setBatchMatched] = useState<number | null>(null);
-  const [batchPreviewLoading, setBatchPreviewLoading] = useState(false);
-  const [batchStockSubmitting, setBatchStockSubmitting] = useState(false);
-  const [batchStockForm] = Form.useForm<{ warningStock: number; safetyStock: number }>();
 
   useEffect(() => {
     setTablePage(parsePositiveInt(urlState.page, 1));
@@ -205,38 +170,6 @@ function Workspace() {
     urlState.shopId,
     urlState.stockStatus,
   ]);
-
-  const runBatchPreview = async () => {
-    const sequence = ++previewSequence.current;
-    preview.current = undefined;
-    setBatchMatched(null);
-    if (!applied || (batchStockScope === 'selected' && !selectedSkuIds.length)) return;
-    const payload = batchStockScope === 'selected' ? { ...applied, productSkuIds: selectedSkuIds } : { ...applied };
-    setBatchPreviewLoading(true);
-    try {
-      const res = await previewBatchStockSettings({ ...payload, page: 1, pageSize: 100 });
-      if (sequence !== previewSequence.current) return;
-      if (payload.productSkuIds && res.matchedCount !== payload.productSkuIds.length) {
-        message.warning(tr('数据已被更新，请刷新后重试'));
-        return;
-      }
-      sample.current = previewSample(res);
-      preview.current = payload;
-      setBatchMatched(res.matchedCount);
-    } catch (e) {
-      if (sequence !== previewSequence.current) return;
-      message.error((e as Error)?.message || tr('预览失败'));
-    } finally {
-      if (sequence === previewSequence.current) setBatchPreviewLoading(false);
-    }
-  };
-
-  useEffect(() => {
-    if (!batchStockOpen) return;
-    void runBatchPreview();
-    return () => { ++previewSequence.current; preview.current = undefined; };
-    // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [batchStockOpen, batchStockScope, applied, selected]);
 
   const columns: ProColumns<InventoryAlertRow>[] = useMemo(
     () => [
@@ -473,7 +406,7 @@ function Workspace() {
                   })
                   .catch((error: unknown) => {
                     if (sequence !== adjustLoadSequence.current) return;
-                    message.error((error as Error)?.message || tr('仓库库存加载失败'));
+                    message.error(tr('仓库库存加载失败'));
                     setAdjustWarehouses([]);
                     setAdjustBalances([]);
                   })
@@ -554,9 +487,6 @@ function Workspace() {
             key="batch-stock"
             disabled={!applied}
             onClick={() => {
-              const scope = selectedSkuIds.length ? 'selected' : 'filter';
-              setBatchStockScope(scope);
-              batchStockForm.setFieldsValue({ warningStock: 10, safetyStock: 2 });
               setBatchStockOpen(true);
             }}
           >
@@ -613,8 +543,8 @@ function Workspace() {
                                 fromInventoryAlert: true,
                               });
                               if (sequence === listSequence.current) message.success(tr("已创建同步任务"));
-                            } catch {
-                              if (sequence === listSequence.current) message.warning(tr('请先核对同步任务，部分任务可能已提交。'));
+                            } catch (error) {
+                              if (sequence === listSequence.current) message.warning(inventoryDispatchWarning(apiErrorReason(error)), 8);
                             } finally {
                               if (sequence === listSequence.current) actionRef.current?.reload();
                               submitting.current = false;
@@ -635,12 +565,8 @@ function Workspace() {
         locale={emptyLocale}
         request={async (params, sort, filter) => {
           const sequence = ++listSequence.current;
-          ++previewSequence.current;
-          preview.current = undefined;
           setSelected([]);
           setApplied(undefined);
-          setBatchPreviewLoading(false);
-          setBatchMatched(null);
           setBulkOpen(false);
           setBatchStockOpen(false);
           setSettingsOpen(false);
@@ -693,9 +619,9 @@ function Workspace() {
               success: true,
               total: res.pagination?.total ?? 0,
             };
-          } catch (e: unknown) {
+          } catch {
             if (sequence !== listSequence.current) return { data: [], success: false, total: 0 };
-            message.error((e as Error)?.message || tr('加载失败'));
+            message.error(tr('加载失败'));
             return { data: [], success: false, total: 0 };
           }
         }}
@@ -798,6 +724,7 @@ function Workspace() {
                       reason: 'manual_adjust',
                       remark: 'from_inventory_alerts',
                     });
+                    if (sequence !== adjustLoadSequence.current) return resolve();
                     message.success(tr("已更新"));
                     adjustLoadSequence.current += 1;
                     setAdjustOpen(false);
@@ -808,7 +735,7 @@ function Workspace() {
                     actionRef.current?.reload();
                     resolve();
                   } catch (e: unknown) {
-                              message.error((e as Error)?.message || tr('失败'));
+                    if (sequence === adjustLoadSequence.current) message.error(tr('无法核对最新数据，请刷新后重试'));
                     reject(e);
                   } finally {
                     submitting.current = false;
@@ -862,16 +789,18 @@ function Workspace() {
           }
           submitting.current = true;
           setSettingsSubmitting(true);
+          const ticket = listSequence.current;
           try {
             await updateProductSkuStockSettings(active.productId, active.productSkuId, {
               warningStock: v.warningStock,
               safetyStock: v.safetyStock,
             });
+            if (ticket !== listSequence.current) return;
             message.success(tr("已保存"));
             setSettingsOpen(false);
             actionRef.current?.reload();
-          } catch (e: unknown) {
-            message.error((e as Error)?.message || tr('失败'));
+          } catch {
+            if (ticket === listSequence.current) message.error(tr('更新结果未确认，请先刷新并核对预警线。'));
           } finally {
             submitting.current = false;
             setSettingsSubmitting(false);
@@ -888,128 +817,17 @@ function Workspace() {
         </Form>
       </Modal>
 
-      <Modal
-        title={tr("批量设置预警线")}
-        open={batchStockOpen}
-        onCancel={() => {
-          if (submitting.current) return;
-          ++previewSequence.current;
-          preview.current = undefined;
-          setBatchStockOpen(false);
-          setBatchMatched(null);
-        }}
-        okText={tr("应用")}
-        okButtonProps={{ disabled: batchPreviewLoading || !batchMatched }}
-        confirmLoading={batchStockSubmitting}
-        onOk={async () => {
-          const payload = preview.current;
-          if (!canAdjustInventory || !payload || !batchMatched || submitting.current) return;
-          const v = await batchStockForm.validateFields().catch(() => undefined);
-          if (!v || payload !== preview.current || submitting.current || confirming.current) return;
-          if (v.safetyStock > v.warningStock) {
-            message.error(tr("安全线不能大于预警线"));
-            return;
-          }
-          if (batchStockScope === 'selected' && selectedSkuIds.length === 0) {
-            message.error(tr("请先勾选规格，或改用「当前筛选结果」"));
-            return;
-          }
-          const needAll = alertsStockBatchNeedsConfirmAll(payload);
-          confirming.current = true;
-          Modal.confirm({
-            afterClose: () => { confirming.current = false; },
-            title: tr("确认仅修改预警线？"),
-            width: 520,
-            content: (
-              <div>
-                <Typography.Paragraph>
-                  {trFormat("将修改 {value0} 个规格的预警线和安全线；不会调整本地实际库存、写入库存流水或创建平台同步任务。", { value0: batchMatched ?? '—' })}
-                </Typography.Paragraph>
-                {!payload.productSkuIds && (
-                  <Typography.Paragraph type="warning">
-                    {tr("筛选范围按提交时的数据确定，匹配的规格可能变化。")}
-                  </Typography.Paragraph>
-                )}
-                {needAll ? (
-                  <Typography.Paragraph type="warning">
-                    {tr("当前为「含正常规格的全表筛选」，将按全表确认提交。")}
-                  </Typography.Paragraph>
-                ) : null}
-                {(batchMatched ?? 0) > BATCH_STOCK_DEFAULT_MAX ? (
-                  <Typography.Paragraph type="warning">
-                    {trFormat("匹配数量超过默认单次上限 {value0}，提交时需额外确认大批量操作。", { value0: BATCH_STOCK_DEFAULT_MAX })}
-                  </Typography.Paragraph>
-                ) : null}
-              </div>
-            ),
-            okText: tr("确认应用"),
-            onOk: async () => {
-              if (payload !== preview.current || submitting.current) return;
-              submitting.current = true;
-              setBatchStockSubmitting(true);
-              try {
-                const latest = await previewBatchStockSettings({ ...payload, page: 1, pageSize: 100 });
-                if (payload !== preview.current) return;
-                if (latest.matchedCount !== batchMatched || previewSample(latest) !== sample.current) {
-                  preview.current = undefined;
-                  setBatchMatched(null);
-                  message.warning(tr('数据已被更新，请刷新后重试'));
-                  return;
-                }
-                const result = await batchUpdateStockSettings({
-                  ...payload,
-                  warningStock: v.warningStock,
-                  safetyStock: v.safetyStock,
-                  confirm: true,
-                  confirmLarge: (batchMatched ?? 0) > BATCH_STOCK_DEFAULT_MAX,
-                  confirmAll: needAll,
-                });
-                if (payload !== preview.current) return;
-                preview.current = undefined;
-                message.success(trFormat("已更新 {value0} 个规格的预警线", { value0: result.updatedCount }));
-                setBatchStockOpen(false);
-                setBatchMatched(null);
-                setSelected([]);
-                actionRef.current?.reload();
-              } catch (e) {
-                if (payload !== preview.current) return;
-                preview.current = undefined;
-                setBatchMatched(null);
-                message.error((e as Error)?.message || tr('无法核对最新数据，请刷新后重试'));
-              } finally {
-                submitting.current = false;
-                setBatchStockSubmitting(false);
-              }
-            },
-          });
-        }}
-      >
-        <Form disabled={batchStockSubmitting} form={batchStockForm} layout="vertical" initialValues={{ warningStock: 10, safetyStock: 2 }}>
-          <Form.Item label={tr("应用范围")}>
-            <Radio.Group
-              value={batchStockScope}
-              onChange={(e) => setBatchStockScope(e.target.value as 'selected' | 'filter')}
-            >
-              <Radio value="selected" disabled={selectedSkuIds.length === 0}>
-                {trFormat("仅选中行（{value0}）", { value0: selectedSkuIds.length })}
-              </Radio>
-              <Radio value="filter">{tr("当前筛选结果（含列表搜索条件）")}</Radio>
-            </Radio.Group>
-          </Form.Item>
-          <Typography.Paragraph type="secondary" style={{ fontSize: 12 }}>
-            {tr("影响数量：")}{batchPreviewLoading ? tr("计算中…") : batchMatched !== null ? trFormat("{value0} 个规格", { value0: String(batchMatched) }) : '—'}
-          </Typography.Paragraph>
-          <Form.Item name="warningStock" label={tr("预警库存线")} rules={[{ required: true }]}>
-            <InputNumber min={0} style={{ width: '100%' }} />
-          </Form.Item>
-          <Form.Item name="safetyStock" label={tr("安全库存线")} rules={[{ required: true }]}>
-            <InputNumber min={0} style={{ width: '100%' }} />
-          </Form.Item>
-          <Button type="link" size="small" onClick={() => void runBatchPreview()} loading={batchPreviewLoading}>
-            {tr("刷新匹配数")}
-          </Button>
-        </Form>
-      </Modal>
+      {batchStockOpen && applied && canAdjustInventory && (
+        <StockSettingsBatchModal
+          filter={applied}
+          selected={selectedSkuIds}
+          onClose={() => setBatchStockOpen(false)}
+          onSaved={() => {
+            setSelected([]);
+            actionRef.current?.reload();
+          }}
+        />
+      )}
     </TmPageContainer>
   );
 }

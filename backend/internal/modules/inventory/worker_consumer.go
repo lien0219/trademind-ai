@@ -30,12 +30,12 @@ func StartWorker(ctx context.Context, wg *sync.WaitGroup, log *slog.Logger, svc 
 	group, err := taskqueue.RegisterConsumerGroup(ctx, svc.Redis.Client, queueName)
 	if err != nil {
 		if log != nil {
-			log.Warn("inventory_sync_consumer_group_register_failed", "error", err)
+			log.Warn("inventory_sync_consumer_group_register_failed", "category", classifyInventoryError(err.Error()))
 		}
 		return
 	}
 	if _, err := group.RecoverIfIdle(ctx); err != nil && log != nil {
-		log.Warn("inventory_sync_queue_recovery_failed", "error", err)
+		log.Warn("inventory_sync_queue_recovery_failed", "category", classifyInventoryError(err.Error()))
 	}
 	var slots sync.WaitGroup
 	slots.Add(1) // registration barrier; prevents cleanup from racing the loop below
@@ -44,8 +44,10 @@ func StartWorker(ctx context.Context, wg *sync.WaitGroup, log *slog.Logger, svc 
 		defer wg.Done()
 		slots.Wait()
 		SetInventorySyncWorkersRunning(false)
-		if err := group.Stop(context.Background()); err != nil && log != nil {
-			log.Warn("inventory_sync_consumer_group_stop_failed", "error", err)
+		cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+		defer cancel()
+		if err := group.Stop(cleanup); err != nil && log != nil {
+			log.Warn("inventory_sync_consumer_group_stop_failed", "category", classifyInventoryError(err.Error()))
 		}
 	}()
 
@@ -53,7 +55,7 @@ func StartWorker(ctx context.Context, wg *sync.WaitGroup, log *slog.Logger, svc 
 		consumer, err := group.RegisterSlot(ctx)
 		if err != nil {
 			if log != nil {
-				log.Warn("inventory_sync_consumer_slot_register_failed", "worker", i+1, "error", err)
+				log.Warn("inventory_sync_consumer_slot_register_failed", "worker", i+1, "category", classifyInventoryError(err.Error()))
 			}
 			continue
 		}
@@ -64,8 +66,10 @@ func StartWorker(ctx context.Context, wg *sync.WaitGroup, log *slog.Logger, svc 
 			defer wg.Done()
 			defer slots.Done()
 			defer func() {
-				if err := consumer.Stop(context.Background()); err != nil && log != nil {
-					log.Warn("inventory_sync_consumer_slot_stop_failed", "worker", slot, "error", err)
+				cleanup, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+				defer cancel()
+				if err := consumer.Stop(cleanup); err != nil && log != nil {
+					log.Warn("inventory_sync_consumer_slot_stop_failed", "worker", slot, "category", classifyInventoryError(err.Error()))
 				}
 			}()
 			var wid string
@@ -102,7 +106,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 		}
 		ack := func() {
 			if err := taskqueue.Ack(ctx, svc.Redis.Client, queueName, consumerID, payload); err != nil && log != nil {
-				log.Warn("inventory_sync_worker_ack_failed", "worker", slot, "error", err)
+				log.Warn("inventory_sync_worker_ack_failed", "worker", slot, "category", classifyInventoryError(err.Error()))
 			}
 		}
 		requeue := func(cause error) {
@@ -119,7 +123,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 		var msg QueueMessage
 		if err := json.Unmarshal([]byte(payload), &msg); err != nil {
 			if log != nil {
-				log.Warn("inventory_sync_worker_bad_message", "worker", slot, "error", err)
+				log.Warn("inventory_sync_worker_bad_message", "worker", slot, "category", classifyInventoryError(err.Error()))
 			}
 			ack()
 			continue
@@ -127,7 +131,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 		tid, err := uuid.Parse(strings.TrimSpace(msg.TaskID))
 		if err != nil {
 			if log != nil {
-				log.Warn("inventory_sync_worker_bad_task_id", "worker", slot, "error", err)
+				log.Warn("inventory_sync_worker_bad_task_id", "worker", slot, "category", classifyInventoryError(err.Error()))
 			}
 			ack()
 			continue
@@ -147,7 +151,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 		{
 			if err := svc.DB.WithContext(jobCtx).Select("id, platform, shop_id, tenant_id, status, batch_id, lock_version, created_by, execution_id").First(&probe, "id = ?", tid).Error; err != nil {
 				if log != nil {
-					log.Warn("inventory_sync_worker_tenant_missing", "worker", slot, "taskId", tid.String(), "error", err)
+					log.Warn("inventory_sync_worker_tenant_missing", "worker", slot, "taskId", tid.String(), "category", classifyInventoryError(err.Error()))
 				}
 				if errors.Is(err, gorm.ErrRecordNotFound) {
 					ack()
@@ -168,7 +172,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 				if tasktenant.IsPermanentWorkerScopeError(terr) {
 					if _, err := svc.failUnclaimed(jobCtx, probe, tasktenant.WrapError(terr), nil); err != nil {
 						if log != nil {
-							log.Error("inventory_sync_worker_rejection_failed", "taskId", tid.String(), "error", err)
+							log.Error("inventory_sync_worker_rejection_failed", "taskId", tid.String(), "category", classifyInventoryError(err.Error()))
 						}
 						requeue(err)
 					} else {
@@ -178,7 +182,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 					requeue(terr)
 				}
 				if log != nil {
-					log.Warn("inventory_sync_worker_tenant_missing", "worker", slot, "taskId", tid.String(), "error", tasktenant.WrapError(terr))
+					log.Warn("inventory_sync_worker_tenant_missing", "worker", slot, "taskId", tid.String(), "category", classifyInventoryError(tasktenant.WrapError(terr)))
 				}
 				continue
 			}

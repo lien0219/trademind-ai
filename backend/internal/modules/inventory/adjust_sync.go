@@ -93,7 +93,7 @@ func (s *Service) enqueueSKUPublicationSyncTasks(ctx context.Context, productID 
 			Input:            taskInputSnap(ModeManual, target, psku.ID, ptrUUID(skuID), pub.ID, pub.ShopID, optCopy, nil, ""),
 			CreatedBy:        admin,
 		}
-		if err := s.persistTaskAndMaybeRun(ctx, t, admin, false); err != nil {
+		if err := s.persistTaskAndMaybeRun(ctx, t, admin); err != nil {
 			return n, err
 		}
 		if t.ID == uuid.Nil {
@@ -189,7 +189,7 @@ func (s *Service) CreatePublicationSKUInventoryTask(c *gin.Context, publicationS
 		Input:            taskInputSnap(ModePublication, body.Stock, psku.ID, psku.ProductSKUID, pub.ID, pub.ShopID, opCopy, nil, ""),
 		CreatedBy:        admin,
 	}
-	if err := s.persistTaskAndMaybeRun(ctx, &task, admin, body.FromInventoryAlert); err != nil {
+	if err := s.persistTaskAndMaybeRun(ctx, &task, admin); err != nil {
 		return nil, err
 	}
 	if body.FromInventoryAlert && s.OpLog != nil {
@@ -204,6 +204,9 @@ func (s *Service) CreatePublicationSKUInventoryTask(c *gin.Context, publicationS
 		})
 	}
 	out, err := s.GetDTO(ctx, task.TenantID, task.ID, prodSKU, psku.SKUCode)
+	if err != nil && task.ID != uuid.Nil {
+		return nil, &committedSyncError{message: fmt.Sprintf("inventory task %s committed, refresh task list", task.ID), cause: err}
+	}
 	return &out, err
 }
 
@@ -295,12 +298,12 @@ func (s *Service) CreateProductShopInventoryTasks(c *gin.Context, productID uuid
 			Input:            taskInputSnap(ModeSKU, target, psku.ID, ptrUUID(sid), pub.ID, shopID, optCopy, nil, ""),
 			CreatedBy:        admin,
 		}
-		if err := s.persistTaskAndMaybeRun(ctx, &t, admin, false); err != nil {
+		if err := s.persistTaskAndMaybeRun(ctx, &t, admin); err != nil {
 			return outDTOs, err
 		}
 		dto, err := s.GetDTO(ctx, t.TenantID, t.ID, sid, psku.SKUCode)
 		if err != nil {
-			return outDTOs, fmt.Errorf("inventory task %s committed, refresh task list", t.ID)
+			return outDTOs, &committedSyncError{message: fmt.Sprintf("inventory task %s committed, refresh task list", t.ID), cause: err}
 		}
 		outDTOs = append(outDTOs, dto)
 		createdAny = true

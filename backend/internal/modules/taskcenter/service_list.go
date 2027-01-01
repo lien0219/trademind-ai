@@ -133,7 +133,7 @@ func (s *Service) listOrderSync(ctx context.Context, p ListFailureParams, now ti
 	q = keyed
 
 	var rows []ordersync.OrderSyncTask
-	if err := q.Order("updated_at DESC, id DESC").Limit(fetchLimit).Find(&rows).Error; err != nil {
+	if err := q.Omit("Input").Order("updated_at DESC, id DESC").Limit(fetchLimit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	shopIDs := make([]uuid.UUID, 0, len(rows))
@@ -253,7 +253,7 @@ func (s *Service) listInventorySync(ctx context.Context, p ListFailureParams, no
 	q = keyed
 
 	var rows []inventory.InventorySyncTask
-	if err := q.Order("updated_at DESC, id DESC").Limit(fetchLimit).Find(&rows).Error; err != nil {
+	if err := q.Omit("Input").Order("updated_at DESC, id DESC").Limit(fetchLimit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	shopIDs := make([]uuid.UUID, 0, len(rows))

@@ -342,6 +342,15 @@ func (s *Service) RecordReceipt(ctx context.Context, tenant int64, scope Scope, 
 				!prior.valid() || prior.CommandHash != receiptDigest(tenant, id, actor, in, prior.Basis, prior.Net) {
 				return ErrConflict
 			}
+			// Check the stored order and sequence against the scoped chain.
+			// A later review or reversal does not invalidate the original entry.
+			rows, err := readReceivables(ctx, tx, tenant, []groupFact{*group}, s.now(), true)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || prior.Sequence > len(rows[0].Entries) || rows[0].Entries[prior.Sequence-1].ID != prior.ID {
+				return ErrConflict
+			}
 			result = prior
 			return nil
 		}

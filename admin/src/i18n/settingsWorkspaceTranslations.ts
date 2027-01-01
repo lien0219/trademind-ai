@@ -143,7 +143,7 @@ export const settingsWorkspaceTranslations: Record<string, [string, string, stri
   "区域 Region": ["zone Region", "ゾーン Region", "區域 Region", "구역 Region", "พื้นที่ Region"],
   "单次批量上限": ["single batch limit", "単一バッチの制限", "單次批次上限", "단일 배치 한도", "ขีดจำกัดชุดเดียว"],
   "单次批量定价上限": ["single batch pricing upper limit", "単一バッチの価格上限", "單次批量定價上限", "단일 배치 가격 상한", "การกำหนดราคาสูงสุดสำหรับชุดเดียว"],
-  "单次批量设置预警线上限": ["Set the upper limit of the warning line in a single batch", "警告ラインの上限値を一括設定", "單次批次設定預警線上限", "단일 배치에서 경고 라인의 상한 설정", "ตั้งค่าขีดจำกัดบนของบรรทัดเตือนในชุดเดียว"],
+  "预警线批量修改确认阈值": ["Confirmation threshold for bulk alert changes", "在庫アラートの一括変更時に確認が必要な件数", "預警線批次修改確認門檻", "재고 경고 기준 일괄 변경 시 확인 기준 건수", "เกณฑ์จำนวนรายการที่ต้องยืนยันเมื่อแก้ไขระดับแจ้งเตือนสต็อกเป็นชุด"],
   "历史 Key 数": ["History Key Number", "履歴 Key 番号", "歷史 Key 數", "내역 Key 번호", "ประวัติ หมายเลข Key"],
   "原因：{value0}": ["Reason: {value0}", "理由: {value0}", "原因：{value0}", "이유: {value0}", "เหตุผล: {value0}"],
   "原生 COS SDK（上传/下载/删除/获取链接），密钥仅存库 AES-GCM 加密": ["native COS SDK (upload/download/delete/get link), the key is only stored in the library AES-GCM encrypted", "ネイティブ COS SDK (アップロード/ダウンロード/削除/リンクの取得)、キーはライブラリにのみ保存されます AES-GCM 暗号化", "原生 COS SDK（上傳/下載/刪除/取得連結），金鑰僅存庫 AES-GCM 加密", "기본 COS SDK(링크 업로드/다운로드/삭제/가져오기), 키는 암호화된 라이브러리 AES-GCM에만 저장됩니다.", "Native COS SDK (อัปโหลด/ดาวน์โหลด/ลบ/รับลิงก์) คีย์จะถูกเก็บไว้ในไลบรารีการเข้ารหัส AES-GCM เท่านั้น"],

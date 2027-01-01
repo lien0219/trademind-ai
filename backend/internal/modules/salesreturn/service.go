@@ -450,6 +450,13 @@ func (s *Service) receiveTx(ctx context.Context, tx *gorm.DB, row *SalesReturn, 
 	if _, err := s.warehouseService().RequireActive(ctx, tx, row.TenantID, row.WarehouseID); err != nil {
 		return ErrWarehouseUnavailable
 	}
+	// Match the inventory order path's SKU lock order.
+	sort.Slice(row.Items, func(i, j int) bool {
+		if row.Items[i].ProductSKUID == row.Items[j].ProductSKUID {
+			return row.Items[i].OrderItemID.String() < row.Items[j].OrderItemID.String()
+		}
+		return row.Items[i].ProductSKUID.String() < row.Items[j].ProductSKUID.String()
+	})
 	for _, item := range row.Items {
 		eventKey := "sales_return:" + row.ID.String() + ":" + item.ID.String()
 		stockResult, err := s.Stock.ReceiveSalesReturn(ctx, tx, inventory.SalesReturnStockInput{

@@ -250,6 +250,15 @@ func (s *Service) RecordPayable(ctx context.Context, tenantID int64, id, actor u
 				!versionPattern.MatchString(prior.BasisHash) || prior.ReturnedMinor < 0 || !prior.validCommand() || prior.RequestHash != hash || prior.PurchaseOrderID != id || prior.ActorID != actor {
 				return ErrIdempotencyConflict
 			}
+			// Reuse the balance reader's historical validation, including
+			// the immutable receipt basis, sequence and cumulative returns.
+			rows, err := readPayables(tx, tenantID, []PurchaseOrder{*po}, true, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || prior.Sequence > len(rows[0].Entries) || rows[0].Entries[prior.Sequence-1].ID != prior.ID {
+				return ErrIdempotencyConflict
+			}
 			out = prior
 			return nil
 		}

@@ -1,6 +1,6 @@
 import { permissionScopeKey, hasShopWriteScope } from '@/utils/shopActionAccess';
 import { apiErrorReason } from '@/services/request';
-import { inventoryDispatchWarning, inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
+import { inventoryDiagnostics, inventoryDispatchWarning, inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
 import { usePermission } from '@/hooks/usePermission';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
@@ -81,6 +81,7 @@ function Workspace() {
   const skuIdFromUrl = urlState.productSkuId;
   const statusFromUrl = urlState.status || urlState.syncStatus;
 
+  const [detailRevision, setDetailRevision] = useState(0);
   const [detailOpen, setDetailOpen] = useState(false);
   const [detail, setDetail] = useState<InventorySyncTaskDTO | null>(null);
   const [failedSelectedIds, setFailedSelectedIds] = useState<string[]>([]);
@@ -121,12 +122,12 @@ function Workspace() {
         if (!active) return;
         setDetail(data);
         setDetailOpen(true);
-      }).catch((error: unknown) => {
-        if (active) message.error((error as Error)?.message || tr('加载失败'));
+      }).catch(() => {
+        if (active) message.error(tr('加载失败'));
       });
     }
     return () => { active = false; };
-  }, [taskIdFromUrl]);
+  }, [taskIdFromUrl, detailRevision]);
 
   const openTaskDetail = (taskId: string) => setUrlState({ drawer: 'task', id: taskId });
 
@@ -154,6 +155,7 @@ function Workspace() {
         if (sequence === generation.current) {
           ++generation.current;
           setFailedSelectedIds([]);
+          if (taskIdFromUrl && ids.includes(taskIdFromUrl)) setDetailRevision((current) => current + 1);
           actionRef.current?.reload();
         }
       }
@@ -270,7 +272,7 @@ function Workspace() {
       {
         title: tr("错误"),
         dataIndex: 'errorMessage',
-        ellipsis: true,
+        ellipsis: false,
         search: false,
         render: (_, r) => inventorySyncError(r.errorMessage),
       },
@@ -302,7 +304,7 @@ function Workspace() {
         ),
       },
     ],
-    [language, user, canWriteInventory, readonly, retrying],
+    [language, user, canWriteInventory, readonly, retrying, taskIdFromUrl],
   );
 
   return (
@@ -410,20 +412,14 @@ function Workspace() {
             },
             { replace: true },
           );
-          const res = await queryInventorySyncTasks({
-            page: qp.page,
-            pageSize: qp.pageSize,
-            batchId: qp.batchId,
-            shopId: qp.shopId,
-            productId: qp.productId,
-            productSkuId: qp.productSkuId,
-            platform: qp.platform,
-            status: qp.status,
-            start: qp.start,
-            end: qp.end,
-          });
-          if (sequence !== generation.current) return { data: [], success: false, total: 0 };
-          return { data: res.list, total: res.pagination.total, success: true };
+          try {
+            const res = await queryInventorySyncTasks(qp);
+            if (sequence !== generation.current) return { data: [], success: false, total: 0 };
+            return { data: res.list, total: res.pagination.total, success: true };
+          } catch {
+            if (sequence === generation.current) message.error(tr('加载失败'));
+            return { data: [], success: false, total: 0 };
+          }
         }}
       />
 
@@ -461,8 +457,8 @@ function Workspace() {
               </Typography.Paragraph>
             ) : null}
             <TechnicalDetails>
-              <TaskJsonBlock title={tr("任务输入")} value={detail.input} />
-              <TaskJsonBlock title={tr("任务输出")} value={detail.output} last />
+              <TaskJsonBlock title={tr("任务输入")} value={inventoryDiagnostics(detail.input)} />
+              <TaskJsonBlock title={tr("任务输出")} value={inventoryDiagnostics(detail.output)} last />
             </TechnicalDetails>
           </Space>
         )}

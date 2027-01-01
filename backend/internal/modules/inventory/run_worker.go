@@ -42,6 +42,14 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 	}
 	lease := s.inventoryLeaseTTL()
 	taskRow, claim, ok, err := s.tryClaimInventorySyncTask(ctx, taskID, workerID, lease, version)
+	if errors.Is(err, errListingChanged) || errors.Is(err, errListingBusy) || errors.Is(err, errListingSuperseded) || errors.Is(err, errListingUncertain) {
+		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		defer cancel()
+		if _, saveErr := s.failUnclaimed(cleanup, *taskRow, err.Error(), nil); saveErr != nil {
+			return saveErr
+		}
+		return err
+	}
 	if err != nil {
 		return err
 	}
@@ -55,6 +63,7 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 			result = s.finishUnknown(cleanup, taskRow, workerID, claim, "worker interrupted")
 		}
 	}()
+	attempt := fmt.Sprintf("batch=%v version=%d executionId=%s", taskRow.BatchID, claim.LeaseVersion, claim.ExecutionID)
 	if err := s.guardDouyinInventoryWorker(ctx, taskID, taskRow, workerID, claim); err != nil {
 		return err
 	}
@@ -69,7 +78,7 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 			Resource:    "inventory_sync_task",
 			ResourceID:  taskID.String(),
 			Status:      "success",
-			Message:     fmt.Sprintf("taskId=%s shopId=%s platform=%s", taskID.String(), taskRow.ShopID.String(), taskRow.Platform),
+			Message:     attempt + " " + fmt.Sprintf("taskId=%s shopId=%s platform=%s", taskID.String(), taskRow.ShopID.String(), taskRow.Platform),
 		})
 		if strings.TrimSpace(strings.ToLower(taskRow.Platform)) == "douyin_shop" {
 			s.syncAudit(ctx, operationlog.WriteOpts{TenantID: taskRow.TenantID,
@@ -109,7 +118,7 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 				Resource:    "inventory_sync_task",
 				ResourceID:  taskID.String(),
 				Status:      "failed",
-				Message:     fmt.Sprintf("taskId=%s shopId=%s platform=%s err=%s", taskID.String(), taskRow.ShopID.String(), taskRow.Platform, classifyInventoryError(msg)),
+				Message:     attempt + " " + fmt.Sprintf("taskId=%s shopId=%s platform=%s err=%s", taskID.String(), taskRow.ShopID.String(), taskRow.Platform, classifyInventoryError(msg)),
 			})
 			if strings.TrimSpace(strings.ToLower(taskRow.Platform)) == "douyin_shop" {
 				s.syncAudit(ctx, operationlog.WriteOpts{TenantID: taskRow.TenantID,
@@ -203,7 +212,9 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 	options := map[string]any{}
 	if len(taskRow.Input) > 0 {
 		var envelope map[string]any
-		_ = json.Unmarshal(taskRow.Input, &envelope)
+		if err := json.Unmarshal(taskRow.Input, &envelope); err != nil {
+			return fail("invalid inventory task input")
+		}
 		if raw, exists := envelope["options"]; exists {
 			switch t := raw.(type) {
 			case map[string]any:
@@ -297,8 +308,7 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 			Resource:    "inventory_sync_task",
 			ResourceID:  taskID.String(),
 			Status:      "success",
-			Message: fmt.Sprintf("taskId=%s shop=%s sku=%s target=%d mirrored=%d",
-				taskID.String(), taskRow.ShopID.String(), extSK, taskRow.TargetStock, stockOut),
+			Message:     attempt + " " + fmt.Sprintf("taskId=%s shop=%s target=%d mirrored=%d", taskID, taskRow.ShopID, taskRow.TargetStock, stockOut),
 		})
 		if strings.TrimSpace(strings.ToLower(taskRow.Platform)) == "douyin_shop" {
 			s.syncAudit(ctx, operationlog.WriteOpts{TenantID: taskRow.TenantID,
@@ -323,7 +333,7 @@ func (s *Service) finishUnknown(ctx context.Context, t *InventorySyncTask, worke
 	if err := s.finishInventorySyncTask(ctx, t, workerID, claim, map[string]any{"status": StatusFailed, "finished_at": time.Now().UTC(), "error_message": msg}, nil); err != nil {
 		return err
 	}
-	s.syncAudit(ctx, operationlog.WriteOpts{TenantID: t.TenantID, AdminUserID: t.CreatedBy, Action: "inventory.sync.failed", Resource: "inventory_sync_task", ResourceID: t.ID.String(), Status: "failed", Message: msg})
+	s.syncAudit(ctx, operationlog.WriteOpts{TenantID: t.TenantID, AdminUserID: t.CreatedBy, Action: "inventory.sync.failed", Resource: "inventory_sync_task", ResourceID: t.ID.String(), Status: "failed", Message: fmt.Sprintf("%s batch=%v version=%d executionId=%s", msg, t.BatchID, claim.LeaseVersion, claim.ExecutionID)})
 	return errors.New(msg)
 }
 

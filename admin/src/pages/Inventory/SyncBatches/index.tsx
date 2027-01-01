@@ -2,7 +2,7 @@ import { type ActionType, type ProColumns } from '@ant-design/pro-components';
 import { canAdministerShops, hasShopWriteScope, permissionScopeKey } from '@/utils/shopActionAccess';
 import { usePermission } from '@/hooks/usePermission';
 import { apiErrorReason } from '@/services/request';
-import { inventoryDispatchWarning, inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
+import { inventorySkipSummary, inventoryDiagnostics, inventoryDispatchWarning, inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
 import { tr } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { TmPageContainer, TechnicalDetails, TaskJsonBlock, TmProTable as ProTable } from '@/components/ui';
@@ -94,9 +94,9 @@ function Workspace() {
     try {
       const batch = await getInventorySyncBatch(id, { recentTasks: 15 });
       if (sequence === drawerSequence.current) setDrawerBatch(batch);
-    } catch (e: unknown) {
+    } catch {
       if (sequence !== drawerSequence.current) return;
-      message.error((e as Error)?.message || tr('加载失败'));
+      message.error(tr('加载失败'));
       setDrawerOpen(false);
     } finally {
       if (sequence === drawerSequence.current) setDrawerLoading(false);
@@ -320,8 +320,8 @@ function Workspace() {
             });
             if (sequence !== listSequence.current) return { data: [], total: 0, success: false };
             return { data: res.items ?? [], total: res.pagination.total, success: true };
-          } catch (e: unknown) {
-            if (sequence === listSequence.current) message.error((e as Error)?.message || tr('加载失败'));
+          } catch {
+            if (sequence === listSequence.current) message.error(tr('加载失败'));
             return { data: [], total: 0, success: false };
           }
         }}
@@ -356,14 +356,14 @@ function Workspace() {
                         <Typography.Text strong>{tr("计数：")}</Typography.Text>{' '}
                         {tr("总计")} {drawerBatch.totalCount} · {tr("待处理")} {drawerBatch.pendingCount} · {tr("运行中")} {drawerBatch.runningCount} · {tr("成功")} {drawerBatch.successCount} · {tr("失败")} {drawerBatch.failedCount} · {tr("跳过")} {drawerBatch.skippedCount}
                       </Typography.Paragraph>
-                      {drawerBatch.skippedReason ? (
+                      {drawerBatch.skippedCount > 0 ? (
                         <Typography.Paragraph>
-                          <Typography.Text strong>{tr("跳过摘要：")}</Typography.Text> {drawerBatch.skippedReason}
+                          <Typography.Text strong>{tr("跳过摘要：")}</Typography.Text> {inventorySkipSummary(drawerBatch.skippedReason)}
                         </Typography.Paragraph>
                       ) : null}
                       <TechnicalDetails>
-                        <TaskJsonBlock title={tr("批次输入")} value={drawerBatch.input} />
-                        <TaskJsonBlock title={tr("批次输出")} value={drawerBatch.output} last />
+                        <TaskJsonBlock title={tr("批次输入")} value={inventoryDiagnostics(drawerBatch.input)} />
+                        <TaskJsonBlock title={tr("批次输出")} value={inventoryDiagnostics(drawerBatch.output)} last />
                       </TechnicalDetails>
                       <Typography.Paragraph style={{ marginBottom: 0 }}>
                         <Typography.Text strong>{tr("最近任务（最多 15 条）")}</Typography.Text>

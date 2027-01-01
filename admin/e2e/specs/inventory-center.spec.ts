@@ -100,6 +100,7 @@ test.describe('@smoke inventory submission safety', () => {
     admin.writeGuard.allow({
       operation: 'threshold-preview', method: 'POST', path: /^\/api\/v1\/inventory\/stock-settings\/batch-preview$/,
       response: () => ok({ matchedCount: 1, page: 1, pageSize: 100, totalPages: 1,
+        batchMaxSize: 1, scopeDigest: (sku === 'blue' ? 'a' : 'b').repeat(64),
         sampleSkus: [{ productId: 'e2e-product-1', productSkuId: sku }] }),
     });
     admin.writeGuard.allow({
@@ -131,9 +132,47 @@ test.describe('@smoke inventory submission safety', () => {
     const previews = admin.writeGuard.calls('threshold-preview');
     const body = admin.writeGuard.calls('threshold-write')[0].postDataJSON;
     expect(body).toEqual({ onlyPublished: false, includeNormal: false, warningStock: 10, safetyStock: 2,
-      confirm: true, confirmLarge: false, confirmAll: false });
+      confirm: true, confirmLarge: false, confirmAll: false, scopeDigest: 'b'.repeat(64) });
     expect(previews.at(-1)?.postDataJSON).toEqual(previews[0].postDataJSON);
     await expectNoRootOverflow(page);
+  });
+
+  test('requires explicit large approval and invalidates changed policy or unseen results', async ({ admin, page }) => {
+    let limit = 50;
+    let digest = 'a'.repeat(64);
+    const sampleSkus = Array.from({ length: 100 }, (_, i) => ({ productId: 'e2e-item', productSkuId: 'sku-' + i }));
+    admin.writeGuard.allow({
+      operation: 'preview', method: 'POST', path: /^\/api\/v1\/inventory\/stock-settings\/batch-preview$/,
+      response: () => ok({ matchedCount: 101, sampleSkus, page: 1, pageSize: 100, totalPages: 2,
+        batchMaxSize: limit, scopeDigest: digest }),
+    });
+    admin.writeGuard.allow({
+      operation: 'apply', method: 'POST', path: /^\/api\/v1\/inventory\/stock-settings\/batch-update$/,
+      response: ok({ matchedCount: 101, updatedCount: 101 }),
+    });
+    await admin.goto('/inventory/alerts');
+    await page.getByRole('button', { name: '批量设置预警线' }).click();
+    const editor = page.getByRole('dialog', { name: '批量设置预警线' });
+    const confirm = page.getByRole('dialog', { name: '确认仅修改预警线？' });
+    const submit = confirm.getByRole('button', { name: '确认应用' });
+    for (const change of ['limit', 'tail', 'stable']) {
+      await editor.getByRole('button').filter({ hasText: /^应\s*用$/ }).click();
+      await expect(submit).toBeDisabled();
+      await confirm.getByRole('checkbox', { name: '超过 ' + limit + ' 个规格，确认批量修改' }).check();
+      if (change === 'limit') limit = 80;
+      if (change === 'tail') digest = 'b'.repeat(64);
+      await submit.click();
+      await expect(confirm).toBeHidden();
+      if (change !== 'stable') {
+        await admin.writeGuard.expectRequestCount('apply', 0);
+        await expect(editor).toContainText('影响数量：—');
+        await editor.getByRole('button', { name: '刷新匹配数' }).click();
+      }
+    }
+    await expect(editor).toBeHidden();
+    await admin.writeGuard.expectRequestCount('apply', 1);
+    expect(admin.writeGuard.calls('apply')[0].postDataJSON).toEqual({ onlyPublished: false, includeNormal: false,
+      warningStock: 10, safetyStock: 2, confirm: true, confirmAll: false, confirmLarge: true, scopeDigest: digest });
   });
 
   test('excludes uncertain inventory results from selected retries', async ({ admin, page }) => {
@@ -150,7 +189,9 @@ test.describe('@smoke inventory submission safety', () => {
     });
     await admin.goto('/inventory/sync-tasks');
     await expect(page.getByRole('row').filter({ hasText: '结果未知' }).getByRole('checkbox')).toBeDisabled();
-    const rejected = page.getByRole('row').filter({ hasText: 'confirmed rejection' }).getByRole('checkbox');
+    await expect(page.getByText('confirmed rejection')).toHaveCount(0);
+    await expect(page.getByText('INVENTORY_SYNC_RESULT_UNKNOWN: timeout')).toHaveCount(0);
+    const rejected = page.getByRole('row').filter({ hasText: '同步失败' }).getByRole('checkbox');
     await expect(rejected).toBeEnabled();
     await rejected.check();
     const retry = page.getByRole('button', { name: /批量重试失败/ });
@@ -165,6 +206,28 @@ test.describe('@smoke inventory submission safety', () => {
     await admin.writeGuard.expectRequestCount('selected-retry', 1);
     expect(admin.writeGuard.calls('selected-retry')[0].postDataJSON).toEqual({ taskIds: ['failed'] });
     await expectNoRootOverflow(page);
+  });
+
+  test('links a committed single retry to its task and hides the underlying error', async ({ admin, page }) => {
+    const taskId = 'b3fd9217-e5eb-405f-a429-da1bc846b0ec';
+    await page.route('**/api/v1/inventory-sync/tasks**', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: ok({ list: [{ id: taskId, shopId: 'shop', platform: 'mock', status: 'failed',
+        productId: 'product', targetStock: 3, taskType: 'inventory_sync', mode: 'manual', skuCode: 'test-row',
+        createdAt: '2026-08-22T01:00:00Z', errorMessage: 'private provider failure' }],
+      pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 } }) })
+      : route.fallback());
+    admin.writeGuard.allow({
+      operation: 'retry-one', method: 'POST', path: /^\/api\/v1\/inventory-sync\/tasks\/b3fd9217-e5eb-405f-a429-da1bc846b0ec\/retry$/,
+      response: { code: 40001, message: 'inventory task ' + taskId + ' committed, refresh task list', data: null },
+    });
+    await admin.goto('/inventory/sync-tasks');
+    const row = page.getByRole('row').filter({ hasText: 'test-row' });
+    await expect(row).toContainText('同步失败');
+    await expect(row).not.toContainText('private provider failure');
+    await row.getByRole('button', { name: /^重\s*试$/ }).click();
+    await page.getByRole('dialog', { name: '重试失败任务', exact: true }).getByRole('button', { name: '确认执行' }).click();
+    await expect(page.getByRole('link', { name: '查看任务', exact: true })).toHaveAttribute('href', '/inventory/sync-tasks?id=' + taskId);
+    await admin.writeGuard.expectRequestCount('retry-one', 1);
   });
 
   test('links partial dispatch to the committed batch without resubmitting', async ({ admin, page }) => {
@@ -184,7 +247,8 @@ test.describe('@smoke inventory submission safety', () => {
     admin.consoleGuard.allowError(/Failed to load resource: the server responded with a status of 400/);
     await admin.goto('/inventory/sync-tasks');
     for (const id of ['blue', 'red']) {
-      await page.getByRole('row').filter({ hasText: 'confirmed ' + id }).getByRole('checkbox').check();
+      await expect(page.getByText('confirmed ' + id)).toHaveCount(0);
+      await page.getByRole('row').filter({ has: page.getByText(id, { exact: true }) }).getByRole('checkbox').check();
     }
     await page.getByRole('button', { name: /批量重试失败/ }).click();
     await page.getByRole('dialog', { name: '批量重试失败任务', exact: true }).getByRole('button', { name: '确认执行' }).click();

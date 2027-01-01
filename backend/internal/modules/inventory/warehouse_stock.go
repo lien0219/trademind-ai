@@ -290,6 +290,18 @@ func (WarehouseStockService) ReceiveSalesReturn(ctx context.Context, tx *gorm.DB
 
 	var existingMovement InventoryMovement
 	if err := tx.WithContext(ctx).Where("business_event_key = ?", eventKey).First(&existingMovement).Error; err == nil {
+		damaged := 0
+		if disposition == ReturnDispositionDamaged {
+			damaged = in.Quantity
+		}
+		if existingMovement.TenantID != in.TenantID || existingMovement.SourceID != in.SalesReturnID || existingMovement.SourceType != "sales_return" ||
+			existingMovement.MovementType != MovementSalesReturn || existingMovement.ProductSKUID != in.ProductSKUID ||
+			existingMovement.WarehouseID != in.WarehouseID || existingMovement.Quantity != in.Quantity || existingMovement.Remark != disposition ||
+			existingMovement.ProductID != sku.ProductID || existingMovement.Reason != strings.TrimSpace(in.Reason) ||
+			existingMovement.AfterOnHand-existingMovement.BeforeOnHand != in.Quantity ||
+			existingMovement.AfterReserved != existingMovement.BeforeReserved || existingMovement.AfterDamaged-existingMovement.BeforeDamaged != damaged {
+			return nil, ErrOrderInventoryState
+		}
 		var replay WarehouseStockBalance
 		if err := tx.WithContext(ctx).Where("tenant_id = ? AND warehouse_id = ? AND product_sku_id = ?", in.TenantID, in.WarehouseID, in.ProductSKUID).First(&replay).Error; err != nil {
 			return nil, fmt.Errorf("inventory warehouse stock: load sales return replay balance: %w", err)
@@ -298,11 +310,48 @@ func (WarehouseStockService) ReceiveSalesReturn(ctx context.Context, tx *gorm.DB
 		if err := tx.WithContext(ctx).Where("business_event_key = ?", eventKey).First(&change).Error; err != nil {
 			return nil, fmt.Errorf("inventory warehouse stock: load sales return replay log: %w", err)
 		}
+		if change.TenantID != in.TenantID || change.ProductSKUID != in.ProductSKUID || change.ChangeType != ChangeSalesReturn ||
+			change.ProductID != sku.ProductID || change.Remark != disposition || change.Reason != existingMovement.Reason ||
+			change.Delta != in.Quantity-damaged || change.AfterStock-change.BeforeStock != change.Delta ||
+			change.RefOrderID == nil || *change.RefOrderID != in.OrderID || change.RefOrderItemID == nil || *change.RefOrderItemID != in.OrderItemID {
+			return nil, ErrOrderInventoryState
+		}
 		return &SalesReturnStockResult{Balance: &replay, Movement: &existingMovement, ChangeLog: &change}, nil
 	} else if !errors.Is(err, gorm.ErrRecordNotFound) {
 		return nil, fmt.Errorf("inventory warehouse stock: check sales return movement: %w", err)
 	}
+	// The draft may predate an order cancellation. Check after the SKU lock
+	// so a completed full restore and a physical receipt cannot both win.
+	restored, err := successfulOrderEffectForOrderTx(tx, in.TenantID, in.OrderID, in.OrderItemID, in.ProductSKUID, EffectTypeRestore)
+	if err != nil {
+		return nil, err
+	}
+	if restored != nil {
+		return nil, fmt.Errorf("%w: order already restored", ErrOrderInventoryState)
+	}
+	source, err := successfulOrderEffectForOrderTx(tx, in.TenantID, in.OrderID, in.OrderItemID, in.ProductSKUID, EffectTypeDeduct)
+	if err != nil {
+		return nil, err
+	}
+	if source == nil || source.Quantity < in.Quantity || source.WarehouseID == nil || *source.WarehouseID != in.WarehouseID {
+		return nil, ErrOrderInventoryState
+	}
 
+	// All physical receipts, including damaged units, consume the same
+	// deduction. A new business key cannot reopen the remaining quantity.
+	var received struct{ Logs, Movements, Units int64 }
+	if err := tx.WithContext(ctx).Table("inventory_change_logs l").
+		Joins("LEFT JOIN inventory_movements m ON m.tenant_id=l.tenant_id AND m.business_event_key=l.business_event_key AND m.product_sku_id=l.product_sku_id AND m.movement_type=? AND m.product_sku_id=? AND m.warehouse_id=? AND m.quantity>0", MovementSalesReturn, in.ProductSKUID, in.WarehouseID).
+		Where("l.tenant_id=? AND l.ref_order_id=? AND l.ref_order_item_id=? AND l.change_type=?", in.TenantID, in.OrderID, in.OrderItemID, ChangeSalesReturn).
+		Select("COUNT(l.id) AS logs, COUNT(m.id) AS movements, COALESCE(SUM(m.quantity),0) AS units").Scan(&received).Error; err != nil {
+		return nil, err
+	}
+	if received.Logs != received.Movements {
+		return nil, fmt.Errorf("%w: missing sales return movement", ErrOrderInventoryState)
+	}
+	if received.Units > int64(source.Quantity-in.Quantity) {
+		return nil, ErrOrderInventoryState
+	}
 	var balance WarehouseStockBalance
 	if err := tx.WithContext(ctx).Clauses(clause.Locking{Strength: "UPDATE"}).
 		Where("tenant_id = ? AND warehouse_id = ? AND product_sku_id = ?", in.TenantID, in.WarehouseID, in.ProductSKUID).

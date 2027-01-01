@@ -157,10 +157,14 @@ func TestSettlementPostgresConcurrentImportConstraints(t *testing.T) {
 		flow := cashflow.Service{DB: db, Receipts: settlement.ReceiptFacts, Payments: procurement.PaymentFacts}
 		scope := cashflow.Scope{Tenant: tenantID, Actor: actor, Incoming: true, Outgoing: true, Save: true, Suppliers: true, Warehouses: true}
 		day := updated.Entries[1].OccurredOn
-		report, err := flow.Overview(t.Context(), scope, cashflow.Query{Start: day, End: day, View: "entries", Basis: "actual", Interval: "day", Page: 1, Size: 20})
-		require.NoError(t, err)
-		require.Len(t, report.Rows, 1)
-		require.Equal(t, "3000", report.Currencies[0].Current.Net)
+		checkLedgerRead(t, db, settlement.ReceiptEntry{}.TableName(), 2, func() {
+			report, err := flow.Overview(t.Context(), scope, cashflow.Query{Start: day, End: day, View: "entries", Basis: "actual", Interval: "day", Page: 1, Size: 20})
+			require.NoError(t, err)
+			require.Len(t, report.Rows, 1)
+			require.Equal(t, "3000", report.Currencies[0].Current.Net)
+			require.Len(t, report.Currencies[0].Trend, 1)
+			require.Equal(t, report.Currencies[0].Current.Net, report.Currencies[0].Trend[0].Net)
+		})
 		in := cashflow.SaveRequest{Currency: "CNY", Days: 7, IdempotencyKey: uuid.New()}
 		fail := errors.New("audit failed")
 		_, err = flow.Save(t.Context(), scope, in, func(*gorm.DB, cashflow.Snapshot) error { return fail })

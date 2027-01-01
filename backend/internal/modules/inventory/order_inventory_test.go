@@ -566,3 +566,57 @@ func TestOrderDirectDeductProtectsOtherReservationsAndDamagedStock(t *testing.T)
 	require.Equal(t, 2, balance.Available())
 	require.Equal(t, 10, *sku.Stock)
 }
+
+func TestOrderCannotConsumeReservationFromAnotherOrder(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	ctx := t.Context()
+	_, err := fx.service.DeductInventoryForOrder(ctx, fx.order.ID, OrderInventoryOptions{})
+	require.NoError(t, err)
+	require.NoError(t, fx.db.Model(&OrderInventoryEffect{}).Where("order_item_id=?", fx.line.ID).UpdateColumn("order_id", uuid.New()).Error)
+	_, err = fx.service.DeductInventoryForOrder(ctx, fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.ErrorIs(t, err, ErrOrderInventoryState)
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 3, b.Reserved)
+	require.Equal(t, 10, b.OnHand)
+	require.Equal(t, 10, *sku.Stock)
+}
+
+func TestRestoreRejectsReboundLine(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.NoError(t, err)
+	require.NoError(t, fx.db.Model(fx.line).UpdateColumn("product_sku_id", uuid.New()).Error)
+	_, err = fx.service.RestoreInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{})
+	require.ErrorIs(t, err, ErrOrderInventoryState)
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 7, b.OnHand)
+	require.Equal(t, 7, *sku.Stock)
+}
+
+func TestReturnMovementReplayChecksSourceAndCumulativeReceipts(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.NoError(t, err)
+	in := SalesReturnStockInput{TenantID: fx.order.TenantID, WarehouseID: fx.warehouse.ID, ProductSKUID: fx.sku.ID, OrderID: fx.order.ID, OrderItemID: fx.line.ID, SalesReturnID: uuid.New(), SalesReturnItemID: uuid.New(), Quantity: 2, Disposition: ReturnDispositionDamaged, BusinessEventKey: uuid.NewString()}
+	receive := func() error {
+		return fx.db.Transaction(func(tx *gorm.DB) error {
+			_, err := (WarehouseStockService{}).ReceiveSalesReturn(t.Context(), tx, in)
+			return err
+		})
+	}
+	require.NoError(t, receive())
+	require.NoError(t, receive())
+	in.Reason = "different input"
+	require.ErrorIs(t, receive(), ErrOrderInventoryState)
+	in.Reason = ""
+	in.Disposition = ReturnDispositionSellable
+	require.ErrorIs(t, receive(), ErrOrderInventoryState)
+	in.SalesReturnID, in.SalesReturnItemID, in.BusinessEventKey = uuid.New(), uuid.New(), uuid.NewString()
+	require.ErrorIs(t, receive(), ErrOrderInventoryState)
+	in.Quantity = 1
+	require.NoError(t, receive())
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 10, b.OnHand)
+	require.Equal(t, 2, b.Damaged)
+	require.Equal(t, 8, *sku.Stock)
+}

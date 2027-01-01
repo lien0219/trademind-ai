@@ -1,3 +1,6 @@
+import StockSettingsBatchModal from '@/components/inventory/StockSettingsBatchModal';
+import { inventoryDispatchWarning } from '@/utils/inventorySyncResult';
+import { hasShopWriteScope, permissionScopeKey } from '@/utils/shopActionAccess';
 import { mapCollectFieldLabel } from '@/constants/collectErrors';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
@@ -174,13 +177,11 @@ import {
 } from '@/services/douyinCategories';
 import {
   adjustSkuStock,
-  batchUpdateStockSettings,
   createInventoryIdempotencyKey,
   createInventorySyncBatch,
   listInventoryWarehouses,
   listProductPublicationSkus,
   listSkuWarehouseBalances,
-  previewBatchStockSettings,
   querySkuInventoryLogs,
   syncPublicationSkuInventory,
   type InventoryChangeLogRow,
@@ -230,7 +231,6 @@ function inventorySyncCapabilityTag(cap?: string) {
   return <Tag>{cap}</Tag>;
 }
 
-const SKU_BATCH_STOCK_MAX_HINT = 500;
 
 /** 从采集归一化 JSON（products.raw_data）读取 attributes / attributeCandidates */
 function collectedAttributesFromRaw(rawData: unknown): Record<string, string> {
@@ -310,8 +310,8 @@ function isTaobaoTmallProduct(data: ProductDetail | null): boolean {
   return !!data && isTaobaoTmallSource(data.source);
 }
 
-function formatInventorySyncTaskCreateError(e: unknown): string {
-  const s = (e instanceof Error ? e.message : String(e)).trim() || tr("提交失败");
+function formatInventorySyncTaskCreateError(e: unknown) {
+  const s = apiErrorReason(e);
   const hints: string[] = [];
   if (/missing warehouse_id|platform inventory config incomplete:\s*missing warehouse_id/i.test(s)) {
     hints.push(
@@ -353,7 +353,7 @@ function formatInventorySyncTaskCreateError(e: unknown): string {
   if (/platform config incomplete:\s*please configure settings\.platform_amazon|please configure platform_amazon/i.test(s)) {
     hints.push(tr("请到「设置 → 平台接入设置 → Amazon」补齐应用信息。"));
   }
-  if (/DOUYIN_SKU_NOT_BOUND|external sku id missing/i.test(s)) {
+  if (/DOUYIN_SKU_NOT_BOUND|DOUYIN_SKU_BINDING_REQUIRED|external sku id missing/i.test(s)) {
     hints.push(tr("该规格尚未绑定抖店规格，请先完成规格绑定后再同步库存。"));
   }
   if (/DOUYIN_SKU_BINDING_AMBIGUOUS/i.test(s)) {
@@ -371,7 +371,7 @@ function formatInventorySyncTaskCreateError(e: unknown): string {
   if (/DOUYIN_STORE_NOT_AUTHORIZED|DOUYIN_AUTH_EXPIRED|shop is not authorized/i.test(s)) {
     hints.push(tr("抖店店铺未授权或授权已过期，请到「店铺管理」重新完成店铺授权。"));
   }
-  return hints.length ? `${s}\n${hints.join('\n')}` : s;
+  return hints.length ? hints.join('\n') : inventoryDispatchWarning(s);
 }
 type SKUEditable = ProductSKURow & { attrsText?: string };
 
@@ -1014,7 +1014,8 @@ function InventorySyncPlatformHint({ platform }: { platform?: string }) {
 export default function ProductDraftDetailPage() {
   const language = useLanguage();
   const id = decodeURIComponent(window.location.pathname.split('/').filter(Boolean).pop() ?? '');
-  const { readonly, can } = usePermission();
+  const { readonly, can, user } = usePermission();
+  const canOperateInventory = !readonly && can(PERMISSIONS.INVENTORY_OPERATE);
   const publishWriteDisabled = !can(PERMISSIONS.PUBLISH_CREATE_DRAFT);
   const skuWriteDisabled = readonly || !can(PERMISSIONS.PRODUCT_WRITE);
   const skuBindDisabled = !can(PERMISSIONS.SKU_BIND);
@@ -1133,11 +1134,8 @@ export default function ProductDraftDetailPage() {
   const [stockSettingsForm] = Form.useForm<{ warningStock: number; safetyStock: number }>();
   const [stockSettingsSubmitting, setStockSettingsSubmitting] = useState(false);
   const [skuBatchStockOpen, setSkuBatchStockOpen] = useState(false);
-  const [skuBatchScope, setSkuBatchScope] = useState<'selected' | 'all'>('all');
   const [skuBatchSelKeys, setSkuBatchSelKeys] = useState<string[]>([]);
-  const [skuBatchMatched, setSkuBatchMatched] = useState<number | null>(null);
-  const [skuBatchPreviewLoading, setSkuBatchPreviewLoading] = useState(false);
-  const [skuBatchStockForm] = Form.useForm<{ warningStock: number; safetyStock: number }>();
+
 
   const collectedAttrs = useMemo(
     () => collectedAttributesFromRaw(data?.rawData),
@@ -1572,18 +1570,25 @@ export default function ProductDraftDetailPage() {
     }
   }, [id, publishWriteDisabled]);
 
+  const thresholdScope = permissionScopeKey(user);
+  const inventoryGeneration = useRef(0);
+  const syncBusy = useRef(false);
   const reloadPublicationSkus = useCallback(async () => {
     if (!id) return;
+    const ticket = ++inventoryGeneration.current;
+    setPubSkuSelectedKeys([]);
+    setSyncOpen(false);
+    setSyncRow(null);
     setPubSkuLoading(true);
     try {
       const res = await listProductPublicationSkus(id);
-      setPubSkuRows(res.list ?? []);
+      if (ticket === inventoryGeneration.current) setPubSkuRows(res.list ?? []);
     } catch {
-      setPubSkuRows([]);
+      if (ticket === inventoryGeneration.current) setPubSkuRows([]);
     } finally {
-      setPubSkuLoading(false);
+      if (ticket === inventoryGeneration.current) setPubSkuLoading(false);
     }
-  }, [id]);
+  }, [id, thresholdScope]);
 
   const filteredPubSkuRowsForBulk = useMemo(() => {
     const pf = pubSkuBulkPlatformFilter.trim().toLowerCase();
@@ -1623,39 +1628,15 @@ export default function ProductDraftDetailPage() {
     };
   }, [localInventoryRows]);
 
-  const buildSkuStockPayload = useCallback(() => {
-    const base: { productId: string; includeNormal: boolean; productSkuIds?: string[] } = {
-      productId: id,
-      includeNormal: true,
-    };
-    if (skuBatchScope === 'selected' && skuBatchSelKeys.length > 0) {
-      base.productSkuIds = skuBatchSelKeys;
-    }
-    return base;
-  }, [id, skuBatchScope, skuBatchSelKeys]);
-
-  const runSkuBatchPreview = useCallback(async () => {
-    if (!id) return;
-    setSkuBatchPreviewLoading(true);
-    try {
-      const res = await previewBatchStockSettings({
-        ...buildSkuStockPayload(),
-        page: 1,
-        pageSize: 10,
-      });
-      setSkuBatchMatched(res.matchedCount);
-    } catch (e) {
-      setSkuBatchMatched(null);
-      message.error((e as Error)?.message || tr("预览失败"));
-    } finally {
-      setSkuBatchPreviewLoading(false);
-    }
-  }, [id, buildSkuStockPayload]);
-
   useEffect(() => {
-    if (!skuBatchStockOpen) return;
-    void runSkuBatchPreview();
-  }, [skuBatchStockOpen, skuBatchScope, skuBatchSelKeys, runSkuBatchPreview]);
+    setSkuBatchStockOpen(false);
+    setSkuBatchSelKeys([]);
+    setSyncOpen(false);
+    setSyncRow(null);
+    setPubSkuRows([]);
+    setPubSkuSelectedKeys([]);
+    return () => { ++inventoryGeneration.current; };
+  }, [id, thresholdScope]);
 
   useEffect(() => {
     setPubSkuSelectedKeys([]);
@@ -3689,11 +3670,8 @@ export default function ProductDraftDetailPage() {
                         <Typography.Text type="secondary">{tr("已选")} {skuBatchSelKeys.length} {tr("个 SKU")}</Typography.Text>
                         <Button
                           size="small"
-                          onClick={() => {
-                            setSkuBatchScope(skuBatchSelKeys.length ? 'selected' : 'all');
-                            skuBatchStockForm.setFieldsValue({ warningStock: 10, safetyStock: 2 });
-                            setSkuBatchStockOpen(true);
-                          }}
+                          disabled={!canOperateInventory || !id}
+                          onClick={() => setSkuBatchStockOpen(true)}
                         >
                           {tr("批量设置预警线")}
                         </Button>
@@ -3883,92 +3861,18 @@ export default function ProductDraftDetailPage() {
                   />
                   </SectionCard>
 
-                  <Modal
-                    title={tr("批量设置预警线（本商品）")}
-                    open={skuBatchStockOpen}
-                    forceRender
-                    width={640}
-                    rootClassName="tm-product-draft-detail product-draft-inventory__modal-root"
-                    className="product-draft-inventory__modal"
-                    onCancel={() => {
-                      setSkuBatchStockOpen(false);
-                      setSkuBatchMatched(null);
-                    }}
-                    okText={tr("应用")}
-                    onOk={() => {
-                      return skuBatchStockForm
-                        .validateFields()
-                        .then((v) => {
-                          if (v.safetyStock > v.warningStock) {
-                            message.error(tr("安全线不能大于预警线"));
-                            return Promise.reject(new Error('validation'));
-                          }
-                          if (skuBatchScope === 'selected' && skuBatchSelKeys.length === 0) {
-                            message.error(tr("请勾选规格，或改用「本商品全部规格」"));
-                            return Promise.reject(new Error('validation'));
-                          }
-                          return new Promise<void>((resolve, reject) => {
-                            Modal.confirm({
-                              title: tr("确认仅修改预警线？"),
-                              content:
-                                tr("不修改实际库存，不同步平台，不写入库存流水。将影响的规格数：") +
-                                String(skuBatchMatched ?? '—'),
-                              okText: tr("确认"),
-                              onOk: async () => {
-                                try {
-                                  await batchUpdateStockSettings({
-                                    ...buildSkuStockPayload(),
-                                    warningStock: v.warningStock,
-                                    safetyStock: v.safetyStock,
-                                    confirm: true,
-                                    confirmLarge: (skuBatchMatched ?? 0) > SKU_BATCH_STOCK_MAX_HINT,
-                                  });
-                                  message.success(tr("已批量更新预警线"));
-                                  setSkuBatchStockOpen(false);
-                                  setSkuBatchMatched(null);
-                                  setSkuBatchSelKeys([]);
-                                  await reloadDetail();
-                                  resolve();
-                                } catch (e) {
-                                  message.error((e as Error)?.message || tr("失败"));
-                                  reject(e);
-                                }
-                              },
-                            });
-                          });
-                        })
-                        .catch((e: unknown) => {
-                          if ((e as Error)?.message === 'validation') return;
-                          throw e;
-                        });
-                    }}
-                  >
-                    <Typography.Paragraph type="secondary" className="product-draft-inventory__modal-note">
-                      {tr(tr("匹配数："))}{skuBatchPreviewLoading ? tr("计算中…") : skuBatchMatched !== null ? trFormat("{value0} 个规格", { value0: String(skuBatchMatched) }) : '—'}
-                    </Typography.Paragraph>
-                    <Form form={skuBatchStockForm} layout="vertical" initialValues={{ warningStock: 10, safetyStock: 2 }}>
-                      <Form.Item label={tr("应用范围")}>
-                        <Radio.Group
-                          value={skuBatchScope}
-                          onChange={(e) => setSkuBatchScope(e.target.value as 'selected' | 'all')}
-                        >
-                          <Radio value="all">{tr("本商品全部规格")}</Radio>
-                          <Radio value="selected" disabled={skuBatchSelKeys.length === 0}>
-                            {tr("仅选中（")}{skuBatchSelKeys.length}）
-                          </Radio>
-                        </Radio.Group>
-                      </Form.Item>
-                      <Form.Item name="warningStock" label={tr("预警库存线")} rules={[{ required: true }]}>
-                        <InputNumber min={0} style={{ width: '100%' }} />
-                      </Form.Item>
-                      <Form.Item name="safetyStock" label={tr("安全库存线")} rules={[{ required: true }]}>
-                        <InputNumber min={0} style={{ width: '100%' }} />
-                      </Form.Item>
-                      <Button type="link" size="small" onClick={() => void runSkuBatchPreview()} loading={skuBatchPreviewLoading}>
-                        {tr("刷新匹配数")}
-                      </Button>
-                    </Form>
-                  </Modal>
+                  {skuBatchStockOpen && canOperateInventory && id && (
+                    <StockSettingsBatchModal
+                      key={JSON.stringify([thresholdScope, id])}
+                      filter={{ productId: id, includeNormal: true }}
+                      selected={skuBatchSelKeys}
+                      onClose={() => setSkuBatchStockOpen(false)}
+                      onSaved={() => {
+                        setSkuBatchSelKeys([]);
+                        void reloadDetail();
+                      }}
+                    />
+                  )}
 
                   <SectionCard
                     title={tr("库存同步任务")}
@@ -4027,12 +3931,16 @@ export default function ProductDraftDetailPage() {
                       ]}
                     />
                     <Button
-                      disabled={pubSkuSelectedKeys.length === 0}
+                      disabled={!canOperateInventory || pubSkuLoading || syncSubmitting || pubSkuSelectedKeys.length === 0}
                       onClick={() => {
+                        const ticket = inventoryGeneration.current;
                         confirmInventorySync(
                           trFormat("选中的 {value0} 条刊登规格", { value0: pubSkuSelectedKeys.length }),
                           true,
                           async () => {
+                            if (ticket !== inventoryGeneration.current || syncBusy.current) return;
+                            syncBusy.current = true;
+                            setSyncSubmitting(true);
                             try {
                               const batch = await createInventorySyncBatch({
                                 source: 'product_detail',
@@ -4040,15 +3948,19 @@ export default function ProductDraftDetailPage() {
                                 publicationSkuIds: pubSkuSelectedKeys,
                                 onlyPublished: true,
                               });
+                              if (ticket !== inventoryGeneration.current) return;
                               message.success(
                                 trFormat("批次 {value0} 已创建；新建任务 {value1}，跳过 {value2}", { value0: String(batch.batchNo), value1: String(batch.totalCount - batch.skippedCount), value2: String(batch.skippedCount) }),
                               );
                               setPubSkuSelectedKeys([]);
-                              await reloadPublicationSkus();
                               window.location.href = `/inventory/sync-tasks?batchId=${encodeURIComponent(batch.id)}`;
                             } catch (e: unknown) {
-                              message.error(formatInventorySyncTaskCreateError(e));
-                              throw e;
+                              if (ticket !== inventoryGeneration.current) return;
+                              message.warning(formatInventorySyncTaskCreateError(e), 8);
+                              await reloadPublicationSkus();
+                            } finally {
+                              syncBusy.current = false;
+                              setSyncSubmitting(false);
                             }
                           },
                         );
@@ -4075,7 +3987,7 @@ export default function ProductDraftDetailPage() {
                           const missing =
                             !String(r.externalSkuId ?? '').trim() || !String(r.externalProductId ?? '').trim();
                           const ok = inventorySyncRunnable(r.inventorySyncCapability);
-                          return { disabled: missing || douyinSkuSyncBlocked(r) || !ok };
+                          return { disabled: !canOperateInventory || pubSkuLoading || syncSubmitting || !r.publicationSkuId || !hasShopWriteScope(user, r.shopId) || missing || douyinSkuSyncBlocked(r) || !ok };
                         },
                       }}
                       locale={{
@@ -4178,7 +4090,7 @@ export default function ProductDraftDetailPage() {
                             const hasBinding =
                               Boolean((r.externalProductId || '').trim()) &&
                               Boolean((r.externalSkuId || '').trim());
-                            const canSync = ok && hasBinding && !blocked;
+                            const canSync = canOperateInventory && !pubSkuLoading && !syncSubmitting && hasShopWriteScope(user, r.shopId) && ok && hasBinding && !blocked;
                             const sku = data.skus?.find((s) => s.id === r.productSkuId);
                             const fallback = typeof sku?.stock === 'number' ? sku.stock : 0;
                             const suggested =
@@ -6328,37 +6240,37 @@ export default function ProductDraftDetailPage() {
         okText={tr("提交任务")}
         confirmLoading={syncSubmitting}
         onCancel={() => {
+          if (syncBusy.current) return;
+          ++inventoryGeneration.current;
           setSyncOpen(false);
           setSyncRow(null);
           syncForm.resetFields();
         }}
         onOk={() => {
-          if (!syncRow) return Promise.reject();
+          if (!syncRow || !canOperateInventory || !hasShopWriteScope(user, syncRow.shopId) || syncBusy.current) return;
+          const ticket = inventoryGeneration.current;
           return syncForm.validateFields().then((v) => {
+            if (ticket !== inventoryGeneration.current) return;
             const stock = Number(v.stock);
             const targetLabel = `${syncRow.platform ?? tr("平台")} / ${syncRow.shopName ?? syncRow.shopId ?? '—'}`;
             const externalCall = inventorySyncRunnable(syncRow.inventorySyncCapability);
-            return new Promise<void>((resolve, reject) => {
-              confirmInventorySync(targetLabel, externalCall, async () => {
-                setSyncSubmitting(true);
-                try {
-                  await syncPublicationSkuInventory(syncRow.publicationSkuId, {
-                    stock,
-                    options: {},
-                  });
-                  message.success(tr("库存同步任务已创建"));
-                  setSyncOpen(false);
-                  setSyncRow(null);
+            confirmInventorySync(targetLabel, externalCall, async () => {
+              if (syncBusy.current || ticket !== inventoryGeneration.current) return;
+              syncBusy.current = true;
+              setSyncSubmitting(true);
+              try {
+                await syncPublicationSkuInventory(syncRow.publicationSkuId, { stock, options: {} });
+                if (ticket === inventoryGeneration.current) message.success(tr("库存同步任务已创建"));
+              } catch (e) {
+                if (ticket === inventoryGeneration.current) message.warning(formatInventorySyncTaskCreateError(e), 8);
+              } finally {
+                syncBusy.current = false;
+                setSyncSubmitting(false);
+                if (ticket === inventoryGeneration.current) {
                   syncForm.resetFields();
                   await reloadPublicationSkus();
-                  resolve();
-                } catch (e: unknown) {
-                  message.error(formatInventorySyncTaskCreateError(e));
-                  reject(e);
-                } finally {
-                  setSyncSubmitting(false);
                 }
-              });
+              }
             });
           });
         }}

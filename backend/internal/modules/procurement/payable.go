@@ -226,6 +226,7 @@ func (row *Payable) replay(entries []PayableEntry, now time.Time) bool {
 	var paid, previousReturns int64
 	seenIDs := make(map[uuid.UUID]bool, len(entries))
 	seenRefs := make(map[string]bool, len(entries))
+	seenKeys := make(map[string]bool, len(entries))
 	for i, e := range entries {
 		if e.CreatedAt.IsZero() || e.CreatedAt.After(now) || e.ID == uuid.Nil || e.ActorID == uuid.Nil || e.Sequence != i+1 || !e.validCommand() ||
 			e.PurchaseOrderID != row.PurchaseOrderID || e.SupplierID != row.SupplierID || e.Currency != row.Currency ||
@@ -233,10 +234,10 @@ func (row *Payable) replay(entries []PayableEntry, now time.Time) bool {
 			return false
 		}
 		previousReturns = e.ReturnedMinor
-		if seenIDs[e.ID] || seenRefs[e.Reference] {
+		if seenIDs[e.ID] || seenRefs[e.Reference] || seenKeys[e.IdempotencyKey] {
 			return false
 		}
-		seenIDs[e.ID], seenRefs[e.Reference] = true, true
+		seenIDs[e.ID], seenRefs[e.Reference], seenKeys[e.IdempotencyKey] = true, true, true
 		switch e.Kind {
 		case payableConfirm:
 			if len(active) != 0 || e.AmountMinor > *row.Received || e.Reverses != nil || !validDate(e.DueDate) {

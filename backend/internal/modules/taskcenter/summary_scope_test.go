@@ -104,6 +104,33 @@ func TestSummaryCountsMarksOnlyForAuthorizedShops(t *testing.T) {
 	again, err := svc.Summary(t.Context(), p)
 	require.NoError(t, err)
 	require.Equal(t, page.Summary, again)
+	cursor := p
+	cursor.UseCursor, cursor.Limit = true, 100
+	seen := map[string]bool{}
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:cursor_windows", func(tx *gorm.DB) {
+		if tx.Statement.Table == "order_sync_tasks" {
+			windows++
+			require.NotContains(t, tx.Statement.SQL.String(), "`input`")
+			require.NotContains(t, tx.Statement.SQL.String(), "SELECT *")
+		}
+	}))
+	for i := 0; i < 6; i++ {
+		windows = 0
+		part, err := svc.ListFailures(t.Context(), cursor)
+		require.NoError(t, err)
+		require.Equal(t, 4, windows, "a cursor page must not rescan classified rows")
+		require.Equal(t, page.Summary, part.Summary)
+		require.Equal(t, page.Total, part.Total)
+		require.Equal(t, i < 5, part.HasMore)
+		require.Equal(t, part.HasMore, part.NextCursor != "")
+		for _, task := range part.List {
+			require.False(t, seen[task.ID])
+			seen[task.ID] = true
+		}
+		cursor.Cursor = part.NextCursor
+	}
+	require.Len(t, seen, 503)
+	require.NoError(t, db.Callback().Query().Remove("test:cursor_windows"))
 	cancelled, cancel := context.WithCancel(t.Context())
 	cancel()
 	_, err = svc.ListFailures(cancelled, p)

@@ -431,7 +431,10 @@ func (s *Service) RetryInventorySyncTask(c *gin.Context, taskID uuid.UUID, admin
 		return nil, err
 	}
 	out, err := s.readTask(ctx, tid, taskID, allowed)
-	return &out, err
+	if err != nil {
+		return nil, &committedSyncError{message: fmt.Sprintf("inventory task %s committed, refresh task list", taskID), cause: err}
+	}
+	return &out, nil
 }
 
 // RetryFailed requeues failed rows preserving Input snapshot.

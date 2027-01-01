@@ -33,6 +33,17 @@ func (s *Service) tryClaimInventorySyncTask(ctx context.Context, taskID uuid.UUI
 	var claim tasklease.ClaimResult
 	var ok bool
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Same lock order as retry: listing, task, batch. Force-created and
+		// out-of-order deliveries may have distinct task IDs for one listing.
+		var locked []uuid.UUID
+		pending := tx.Model(&InventorySyncTask{}).Select("publication_sku_id").Where("id=? AND status=?", taskID, StatusPending)
+		if version != nil {
+			pending = pending.Where("lock_version=?", *version)
+		}
+		if err := tx.Table("product_publication_skus").Clauses(clause.Locking{Strength: "UPDATE"}).
+			Where("id IN (?)", pending).Pluck("id", &locked).Error; err != nil {
+			return err
+		}
 		q := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND status=?", taskID, StatusPending)
 		if version != nil {
 			q = q.Where("lock_version=?", *version)
@@ -40,6 +51,14 @@ func (s *Service) tryClaimInventorySyncTask(ctx context.Context, taskID uuid.UUI
 		row := q.Limit(1).Find(&task)
 		if row.Error != nil || row.RowsAffected == 0 {
 			return row.Error
+		}
+		if task.PublicationSKUID != nil {
+			if len(locked) != 1 || locked[0] != *task.PublicationSKUID {
+				return errListingChanged
+			}
+			if err := checkListingAttempts(tx, task.TenantID, []uuid.UUID{task.ID}); err != nil {
+				return err
+			}
 		}
 		var err error
 		claim, ok, err = tasklease.TryClaim(ctx, tx, task.TableName(), StatusPending, StatusRunning, taskID, workerID, lease)
@@ -139,7 +158,7 @@ func (s *Service) recoverAttempt(ctx context.Context, t InventorySyncTask, from,
 		return false, err
 	}
 	s.logTerminalBatch(ctx, terminal)
-	s.syncAudit(ctx, operationlog.WriteOpts{TenantID: t.TenantID, AdminUserID: t.CreatedBy, Action: "inventory.sync.failed", Resource: "inventory_sync_task", ResourceID: t.ID.String(), Status: "failed", Message: msg})
+	s.syncAudit(ctx, operationlog.WriteOpts{TenantID: t.TenantID, AdminUserID: t.CreatedBy, Action: "inventory.sync.failed", Resource: "inventory_sync_task", ResourceID: t.ID.String(), Status: "failed", Message: fmt.Sprintf("%s batch=%v version=%d", msg, t.BatchID, t.LockVersion)})
 	return true, nil
 }
 

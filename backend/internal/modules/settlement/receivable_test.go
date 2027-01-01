@@ -121,6 +121,14 @@ func TestReceivableLedger(t *testing.T) {
 	require.NoError(t, err)
 	row = read()
 	require.Equal(t, int64(3000), *row.Outstanding)
+	beforeReplay := count
+	original, err := write(payment)
+	require.NoError(t, err)
+	require.Equal(t, last.ID, original.ID)
+	require.Equal(t, beforeReplay, count)
+	require.Equal(t, row.Version, read().Version)
+	_, err = svc.RecordReceipt(ctx, 41, Scope{RestrictStoreScope: true}, row.ID, actor, payment, audit)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	adjustment := settlementCSV("ADJ1,AR-1,CNY,0,4000,-4000,2026-12-21T12:00:00Z")
 	_, err = svc.Confirm(ctx, 41, Scope{}, row.ShopID, "adj.csv", adjustment, fileHash(adjustment), "ar-test-adjust", nil)
 	require.NoError(t, err)
@@ -151,6 +159,8 @@ func TestReceivableLedger(t *testing.T) {
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	require.NoError(t, svc.DB.Model(&ReceiptEntry{}).Where("id=?", partial.ID).Update("amount_minor", 123).Error)
 	require.Equal(t, "blocked", read().State)
+	_, err = write(reverse)
+	require.ErrorIs(t, err, ErrConflict)
 }
 
 func TestReceivableRefundCoverage(t *testing.T) {
@@ -300,6 +310,12 @@ func TestReceiptReplayRejectsMissingOrderEvidence(t *testing.T) {
 	}
 	first, err := write()
 	require.NoError(t, err)
+	require.NoError(t, svc.DB.Model(first).UpdateColumn("sequence", 2).Error)
+	_, err = write()
+	require.ErrorIs(t, err, ErrConflict)
+	require.NoError(t, svc.DB.Model(first).UpdateColumns(map[string]any{"sequence": 1, "order_id": uuid.New()}).Error)
+	_, err = write()
+	require.ErrorIs(t, err, ErrConflict)
 	require.NoError(t, svc.DB.Model(first).UpdateColumn("order_id", uuid.Nil).Error)
 	_, err = write()
 	require.ErrorIs(t, err, ErrConflict)

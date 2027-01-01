@@ -1,5 +1,11 @@
 /** Inventory, warehouse, stocktake, and runtime feedback copy. */
 export const inventoryWarehouseTranslations: Record<string, [string, string, string, string, string]> = {
+  "刊登缺少商品或规格绑定": ["Missing product or SKU mapping", "掲載商品の商品またはSKUの紐付けがありません", "刊登缺少商品或規格綁定", "상품 또는 SKU 연결 누락", "ไม่มีการเชื่อมโยงสินค้าหรือ SKU"],
+  "店铺授权或平台能力不可用": ["Shop authorization or platform support unavailable", "店舗の認証またはプラットフォーム機能が利用できません", "店鋪授權或平台功能無法使用", "스토어 인증 또는 플랫폼 기능 사용 불가", "สิทธิ์ร้านค้าหรือฟังก์ชันแพลตฟอร์มไม่พร้อมใช้งาน"],
+  "该刊登已有待处理或运行中的任务": ["A task for this listing is pending or running", "この掲載には待機中または実行中のタスクがあります", "該刊登已有待處理或執行中的任務", "해당 상품에 대기 또는 실행 중인 작업이 있습니다", "รายการนี้มีงานที่รอดำเนินการหรือกำลังทำงานอยู่"],
+  "未匹配所选预警条件": ["Did not match the selected alerts", "選択したアラート条件に一致しません", "未符合所選預警條件", "선택한 경고 조건과 일치하지 않음", "ไม่ตรงกับเงื่อนไขการแจ้งเตือนที่เลือก"],
+  "超过 {value0} 个规格，确认批量修改": ["I confirm this update exceeds {value0} SKUs", "{value0} 件を超える一括変更を確認しました", "超過 {value0} 個規格，確認批次修改", "{value0}개를 초과하는 일괄 변경에 동의합니다", "ยืนยันการแก้ไขพร้อมกันมากกว่า {value0} รายการ"],
+  "更新结果未确认，请先刷新并核对预警线。": ["Update unconfirmed. Refresh and check the thresholds first.", "更新結果は未確認です。再読み込みして警告値を確認してください。", "更新結果未確認，請先重新整理並核對預警線。", "업데이트 결과를 확인할 수 없습니다. 새로고침 후 경고 기준을 확인하세요.", "ยังยืนยันผลไม่ได้ โปรดรีเฟรชและตรวจสอบเกณฑ์แจ้งเตือนก่อน"],
   "批次已提交，已确认调度 {value0}/{value1} 项。请先核对任务结果。": ["Batch submitted. Dispatch confirmed for {value0}/{value1} tasks. Check the results first.", "バッチ送信済み。{value0}/{value1} 件の配信を確認しました。先にタスクの結果を確認してください。", "批次已提交，已確認派送 {value0}/{value1} 項。請先核對任務結果。", "일괄 제출 후 {value0}/{value1}건의 전달이 확인되었습니다. 작업 결과를 먼저 확인하세요.", "ส่งชุดงานแล้ว ยืนยันการส่ง {value0}/{value1} งาน โปรดตรวจสอบผลลัพธ์ก่อน"],
   "请先核对同步任务，部分任务可能已提交。": ["Check sync tasks before retrying. Some may already be submitted.", "再実行の前に同期タスクを確認してください。一部は送信済みの可能性があります。", "請先核對同步任務，部分任務可能已提交。", "동기화 작업을 먼저 확인하세요. 일부는 이미 제출되었을 수 있습니다.", "โปรดตรวจสอบงานซิงค์ก่อน บางงานอาจส่งแล้ว"],
   "筛选范围按提交时的数据确定，匹配的规格可能变化。": ["Filters apply at submission. Matching SKUs may change.", "送信時のデータに条件を適用するため、対象の SKU が変わることがあります。", "篩選範圍按提交時的資料確定，符合的規格可能變化。", "제출 시점에 필터를 적용하므로 일치하는 SKU가 달라질 수 있습니다.", "ใช้ตัวกรองตามข้อมูลขณะส่ง SKU ที่ตรงเงื่อนไขอาจเปลี่ยนไป"],

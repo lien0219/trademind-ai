@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/database"
+	"github.com/trademind-ai/trademind/backend/internal/modules/cashflow"
 	"github.com/trademind-ai/trademind/backend/internal/modules/idempotency"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
@@ -170,13 +171,25 @@ func TestPurchaseReturnPostgresSerializesReturnAllocation(t *testing.T) {
 		account, err = service.Payable(ctx, tenantID, orderRow.ID)
 		require.NoError(t, err)
 		require.Equal(t, int64(50), *account.Outstanding)
+		require.Len(t, account.Entries, 2)
+		checkLedgerRead(t, db, procurement.PayableEntry{}.TableName(), 2, func() {
+			day := account.Entries[1].CreatedAt.UTC().Format(time.DateOnly)
+			flow := cashflow.Service{DB: db, Payments: procurement.PaymentFacts}
+			report, err := flow.Overview(ctx, cashflow.Scope{Tenant: tenantID, Actor: actor, Outgoing: true, Suppliers: true, Warehouses: true},
+				cashflow.Query{Start: day, End: day, Supplier: supplierRow.ID, Currency: "CNY", View: "entries", Basis: "registered", Interval: "day", Page: 1, Size: 20})
+			require.NoError(t, err)
+			require.Len(t, report.Rows, 1)
+			require.Len(t, report.Currencies, 1)
+			require.Equal(t, "150", report.Currencies[0].Current.Out)
+			require.Len(t, report.Currencies[0].Trend, 1)
+			require.Equal(t, report.Currencies[0].Current.Out, report.Currencies[0].Trend[0].Out)
+		})
 		register, err := service.PayableRegister(ctx, tenantID, procurement.PayableRegisterQuery{Products: true, SupplierID: supplierRow.ID})
 		require.NoError(t, err)
 		require.Len(t, register.Orders, 1)
 		require.Equal(t, account.Outstanding, register.Orders[0].Outstanding)
 		require.Equal(t, productRow.ID, *register.Orders[0].ProductID)
 		require.Equal(t, "150", register.Orders[0].Payments[account.Entries[1].CreatedAt.UTC().Format("2006-01")])
-		require.Len(t, account.Entries, 2)
 		reversal := procurement.PayableCommand{Kind: "reverse", Currency: "CNY", Reference: "REVERSE-PG", AmountMinor: "150", ExpectedVersion: account.Version, Reverses: &account.Entries[1].ID, IdempotencyKey: "payable-reverse-pg"}
 		gate := make(chan struct{})
 		for range 2 {

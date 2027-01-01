@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"slices"
@@ -18,7 +19,7 @@ import (
 )
 
 // Task rows are locked before batches. A membership change recounts each
-// affected batch once, in UUID order. Worker transitions use constant work.
+// affected batch once, in UUID order. Nonterminal transitions use deltas.
 func reconcileInventorySyncBatch(tx *gorm.DB, tenant int64, id uuid.UUID, from, to string) (*InventorySyncBatch, error) {
 	var b InventorySyncBatch
 	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND id=?", tenant, id).First(&b).Error; err != nil {
@@ -26,11 +27,19 @@ func reconcileInventorySyncBatch(tx *gorm.DB, tenant int64, id uuid.UUID, from, 
 	}
 	before := b.Status
 	counts := map[string]*int{StatusPending: &b.PendingCount, StatusRunning: &b.RunningCount, StatusSuccess: &b.SuccessCount, StatusFailed: &b.FailedCount}
-	valid := b.TotalCount == b.PendingCount+b.RunningCount+b.SuccessCount+b.FailedCount+b.SkippedCount
-	if valid && counts[from] != nil && *counts[from] > 0 && counts[to] != nil {
+	// Skips have no task rows and cannot be reconstructed.
+	if b.SkippedCount < 0 {
+		return nil, fmt.Errorf("inventory: invalid batch skip count")
+	}
+	valid := b.FailedCount >= 0 && b.PendingCount >= 0 && b.RunningCount >= 0 && b.SuccessCount >= 0 && b.TotalCount == b.PendingCount+b.RunningCount+b.SuccessCount+b.FailedCount+b.SkippedCount
+	// An arithmetically balanced legacy batch can still have stale buckets.
+	// Recount once at the apparent terminal transition, not on every completion.
+	delta := valid && counts[from] != nil && *counts[from] > 0 && counts[to] != nil
+	if delta {
 		*counts[from]--
 		*counts[to]++
-	} else {
+	}
+	if !delta || b.RunningCount+b.PendingCount == 0 {
 		var rows []struct {
 			Status string
 			N      int
@@ -94,11 +103,8 @@ func (s *Service) syncAudit(ctx context.Context, opts operationlog.WriteOpts) {
 	if s.OpLog == nil {
 		return
 	}
-	if ctx.Err() != nil {
-		bounded, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
-		defer cancel()
-		ctx = bounded
-	}
+	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	defer cancel()
 	opts.RequestID = logging.RequestIDFromContext(ctx)
 	if err := s.OpLog.WriteBackground(ctx, opts); err != nil {
 		slog.WarnContext(ctx, "inventory_sync_audit_failed", "action", opts.Action, "resourceId", opts.ResourceID, "requestId", opts.RequestID)
@@ -124,6 +130,7 @@ func (s *Service) retryInventoryGroup(ctx context.Context, tasks []InventorySync
 		return fmt.Errorf("inventory: missing retry selection")
 	}
 	ids := []string{}
+	var terminals []*InventorySyncBatch
 	tenant := tasks[0].TenantID
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var next *InventorySyncBatch
@@ -165,14 +172,21 @@ func (s *Service) retryInventoryGroup(ctx context.Context, tasks []InventorySync
 		}
 		slices.Sort(ids)
 		for _, id := range slices.Compact(ids) {
-			if _, err := reconcileInventorySyncBatch(tx, tenant, uuid.MustParse(id), "", ""); err != nil {
+			terminal, err := reconcileInventorySyncBatch(tx, tenant, uuid.MustParse(id), "", "")
+			if err != nil {
 				return err
+			}
+			if terminal != nil {
+				terminals = append(terminals, terminal)
 			}
 		}
 		return nil
 	})
 	if err != nil {
 		return err
+	}
+	for _, b := range terminals {
+		s.logTerminalBatch(ctx, b)
 	}
 	for i := range tasks {
 		tasks[i].LockVersion++
@@ -227,7 +241,7 @@ func (s *Service) dispatchInventoryBatch(ctx context.Context, b InventorySyncBat
 	s.syncAudit(ctx, operationlog.WriteOpts{TenantID: b.TenantID, AdminUserID: admin, Action: action, Resource: "inventory_sync_batch", ResourceID: b.ID.String(), Status: status,
 		Message: fmt.Sprintf("committed=%d dispatched=%d unconfirmedOrFailed=%d skipped=%d", len(tasks), accepted, len(tasks)-accepted, b.SkippedCount)})
 	if first != nil {
-		return fmt.Errorf("inventory batch %s committed, dispatched %d/%d, check task results before retry: %w", b.ID, accepted, len(tasks), first)
+		return &committedSyncError{message: fmt.Sprintf("inventory batch %s committed, dispatched %d/%d, check task results before retry", b.ID, accepted, len(tasks)), cause: first}
 	}
 	return nil
 }
@@ -302,24 +316,66 @@ func (s *Service) checkRetryBindings(ctx context.Context, tx *gorm.DB, tenant in
 	if len(busy) != 0 {
 		return fmt.Errorf("inventory: listing already scheduled")
 	}
-	// A different task for the same listing can finish between selection and
-	// claim. Do not replay an old stock target over a newer success or an
-	// unconfirmed external write.
-	latest, err := scoped.latestAlertTasks(ctx, tenant, ids)
+	taskIDs := make([]uuid.UUID, len(tasks))
+	for i := range tasks {
+		taskIDs[i] = tasks[i].ID
+	}
+	return checkListingAttempts(tx, tenant, taskIDs)
+}
+
+// Preserve errors.Is for recovery callers without copying database or adapter
+// details into HTTP responses for already committed work.
+type committedSyncError struct {
+	message string
+	cause   error
+}
+
+func (e *committedSyncError) Error() string { return e.message }
+func (e *committedSyncError) Unwrap() error { return e.cause }
+
+var (
+	errListingChanged    = errors.New("inventory: listing binding changed")
+	errListingBusy       = errors.New("inventory: listing already running")
+	errListingUncertain  = errors.New(UnknownInventoryResult + ": verify platform stock")
+	errListingSuperseded = errors.New("inventory: newer listing sync already succeeded")
+)
+
+// A later ordinary failure is not evidence that an earlier external
+// operation was resolved. Check new submissions too, including force batches.
+func checkUnresolvedListings(tx *gorm.DB, tenant int64, ids []uuid.UUID) error {
+	var found []uuid.UUID
+	err := tx.Model(&InventorySyncTask{}).Where("tenant_id=? AND publication_sku_id IN ? AND status=? AND SUBSTR(error_message,1,?)=?", tenant, repository.UUIDSet(tx, ids), StatusFailed, len(UnknownInventoryResult), UnknownInventoryResult).Limit(1).Pluck("id", &found).Error
 	if err != nil {
 		return err
 	}
-	for _, id := range ids {
-		last, ok := latest[id]
-		if !ok {
-			return gorm.ErrRecordNotFound
-		}
-		if SyncResultUnknown(last.ErrorMessage) {
-			return fmt.Errorf("%s: verify platform stock", UnknownInventoryResult)
-		}
-		if last.TaskID != selected[id].ID && last.Status == StatusSuccess {
-			return fmt.Errorf("inventory: newer listing sync already succeeded")
-		}
+	if len(found) != 0 {
+		return errListingUncertain
+	}
+	return nil
+}
+
+// Called with the listing locks held. A later failed task must not mask a
+// previous unconfirmed request or a success newer than the selected target.
+func checkListingAttempts(tx *gorm.DB, tenant int64, ids []uuid.UUID) error {
+	var conflicts struct{ Uncertain, Busy, Superseded int }
+	err := tx.Table("inventory_sync_tasks AS candidate").
+		Joins("JOIN inventory_sync_tasks sibling ON sibling.tenant_id=candidate.tenant_id AND sibling.publication_sku_id=candidate.publication_sku_id AND sibling.id<>candidate.id").
+		Where("candidate.tenant_id=? AND candidate.id IN ?", tenant, repository.UUIDSet(tx, ids)).
+		Where("sibling.status IN ?", []string{StatusRunning, StatusFailed, StatusSuccess}).
+		Select("COUNT(CASE WHEN sibling.status=? AND SUBSTR(sibling.error_message,1,?)=? THEN 1 END) AS uncertain, "+
+			"COUNT(CASE WHEN sibling.status=? THEN 1 END) AS busy, "+
+			"COUNT(CASE WHEN sibling.status=? AND (sibling.created_at>=candidate.created_at OR sibling.finished_at>=candidate.created_at) THEN 1 END) AS superseded",
+			StatusFailed, len(UnknownInventoryResult), UnknownInventoryResult, StatusRunning, StatusSuccess).Scan(&conflicts).Error
+	if err != nil {
+		return err
+	}
+	switch {
+	case conflicts.Uncertain > 0:
+		return errListingUncertain
+	case conflicts.Busy > 0:
+		return errListingBusy
+	case conflicts.Superseded > 0:
+		return errListingSuperseded
 	}
 	return nil
 }

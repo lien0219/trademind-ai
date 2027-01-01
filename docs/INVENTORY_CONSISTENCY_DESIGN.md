@@ -45,6 +45,8 @@
 3. 默认按在手扣除残次和其他订单预占后的数量校验。库存不足记录失败，要求所有行成功的履约事务整体回滚。保留现有负库存策略。
 4. 成功 → `inventory_change_logs` + 更新 `product_skus.stock` + `success` effect。
 
+预占、释放、扣减和恢复核对原效应的订单、行、规格、数量和来源仓。全额恢复按原扣减量执行，与实物退货在规格锁下互斥。实物收货按仓库流水累计数量，残次品同样消耗可退额度。缺少匹配流水或重放凭据不一致时中止，不推断历史数量。提交后仅调度本次发生变化的规格，调度异常单独核对。
+
 订单同步完成后可选自动扣减；失败进入订单异常工作台 `inventory_deduct_failed`。
 
 ## 版本同步（`stockVersion`）
@@ -60,7 +62,7 @@
 批量创建同步任务时，`blockingPublicationSKUSet` 检测同 `publication_sku_id` 已有 pending/running 任务：
 
 - 默认 **跳过** 并记 `duplicate_pending_running_task`；
-- `force=true` 可强制新建（运维场景）。
+- `force=true` 保留强制新建语义。未知结果仍会阻止新建，同一刊登不能并发执行，后续普通失败不解除核对要求。
 
 抖店路径额外要求 SKU 绑定完成（`inventorySyncReady`）。
 

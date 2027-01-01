@@ -1,17 +1,24 @@
 package inventory
 
 import (
+	"bytes"
 	"context"
+	"crypto/sha256"
 	"database/sql"
+	"encoding/json"
+	"errors"
 	"fmt"
-	"strconv"
+	"slices"
 	"strings"
+	"time"
 
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/logging"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 type stockSettingsFilter struct {
@@ -120,21 +127,26 @@ func stockSettingsNeedsConfirmAll(f stockSettingsFilter) bool {
 	return true
 }
 
-func (s *Service) stockSettingsBatchMax(ctx context.Context) int {
-	max := 500
-	if s == nil || s.Settings == nil {
-		return max
-	}
-	m, err := s.Settings.PlainByGroup(ctx, 0, "inventory")
-	if err != nil {
-		return max
-	}
-	if v := strings.TrimSpace(m["inventory_stock_settings_batch_max_size"]); v != "" {
-		if n, err := strconv.Atoi(v); err == nil && n > 0 && n <= 5000 {
-			return n
+var errStockScopeChanged = errors.New("inventory: selected SKU scope changed, refresh the preview")
+
+// Use the caller transaction for both configuration and SKU selection.
+func (s *Service) stockSettingsScope(ctx context.Context, tx *gorm.DB, f stockSettingsFilter, write bool) (*gorm.DB, int, error) {
+	scoped := *s
+	scoped.DB = tx
+	if s.Settings != nil {
+		settings := *s.Settings
+		settings.DB = tx
+		if write {
+			settings.DB = tx.Clauses(clause.Locking{Strength: "SHARE"})
 		}
+		scoped.Settings = &settings
 	}
-	return max
+	pol, err := scoped.loadInventoryAlertPolicy(ctx)
+	if err != nil {
+		return nil, 0, err
+	}
+	keys, err := scoped.stockSettingsKeys(ctx, f, pol)
+	return keys, pol.StockSettingsBatchMax, err
 }
 
 func (s *Service) stockSettingsKeys(ctx context.Context, f stockSettingsFilter, pol inventoryAlertPolicy) (*gorm.DB, error) {
@@ -143,7 +155,7 @@ func (s *Service) stockSettingsKeys(ctx context.Context, f stockSettingsFilter, 
 	if err != nil {
 		return nil, err
 	}
-	base := scope.match(ctx, s, q, pol, f.AlertTypes, true)
+	base := scope.match(ctx, s, q, pol, f.AlertTypes, true).Where("p.status <> ?", product.StatusArchived)
 	if len(f.ProductSKUIDs) > 0 {
 		base = base.Where("sk.id IN ?", repository.UUIDSet(base, f.ProductSKUIDs))
 	}
@@ -169,59 +181,99 @@ func (s *Service) stockSettingsKeys(ctx context.Context, f stockSettingsFilter, 
 	return base.Select("DISTINCT sk.id"), nil
 }
 
-// PreviewStockSettingsBatch returns matched SKU count and a page of sample rows.
+func stockScopeQuery(tx, keys *gorm.DB, f stockSettingsFilter) *gorm.DB {
+	bindings := (alertScope{tenant: f.TenantID}).publications(tx).
+		Joins("LEFT JOIN tenant_shop_inventory_overrides ov ON ov.tenant_id=pp.tenant_id AND ov.shop_id=pp.shop_id").
+		Select("ps.id,ps.product_sku_id,pp.product_id,pp.shop_id,pp.id AS publication_id,ps.updated_at,pp.updated_at AS published_at,pp.platform,sh.status,sh.auth_status,ps.bind_status,ov.version,ov.warning_stock")
+	return tx.Table("(?) matched", keys).
+		Joins("JOIN product_skus s ON s.id=matched.id").
+		Joins("LEFT JOIN (?) live ON live.product_sku_id=s.id AND live.product_id=s.product_id", bindings).
+		Select("s.id,s.product_id,s.warning_stock,s.safety_stock,s.updated_at,live.id,live.shop_id,live.publication_id,live.updated_at,live.published_at,live.platform,live.status,live.auth_status,live.bind_status,live.version,live.warning_stock").
+		Order("s.updated_at DESC,s.id,live.id")
+}
+
+// Stream narrow, ordered keys. Only the requested page survives in memory.
+// A SKU may have multiple live bindings. Include every binding in the digest
+// but count the SKU once. The digest is a freshness check, never authorization.
+func stockScopeDigest(query *gorm.DB, f stockSettingsFilter, actor *uuid.UUID, limit, page, size int) (string, int64, []uuid.UUID, error) {
+	h := sha256.New()
+	enc := json.NewEncoder(h)
+	shops := slices.Clone(f.allowedShops)
+	slices.SortFunc(shops, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	if err := enc.Encode([]any{f, shops, actor, limit}); err != nil {
+		return "", 0, nil, err
+	}
+	rows, err := query.Rows()
+	if err != nil {
+		return "", 0, nil, err
+	}
+	defer rows.Close()
+	var count int64
+	var previous uuid.UUID
+	ids := make([]uuid.UUID, 0, size)
+	for rows.Next() {
+		var id, productID uuid.UUID
+		var warning, safety, overrideVersion, override sql.NullInt64
+		var state, auth, bindStatus sql.NullString
+		var changed, binding, shop, publication, bound, published, platform sql.NullString
+		if err := rows.Scan(&id, &productID, &warning, &safety, &changed, &binding, &shop, &publication, &bound, &published, &platform, &state, &auth, &bindStatus, &overrideVersion, &override); err != nil {
+			return "", 0, nil, err
+		}
+		if count == 0 || id != previous {
+			if count/int64(size) == int64(page-1) {
+				ids = append(ids, id)
+			}
+			count++
+			previous = id
+			if err := enc.Encode([]any{id, productID, warning, safety, changed}); err != nil {
+				return "", 0, nil, err
+			}
+		}
+		if binding.Valid {
+			if err := enc.Encode([]any{binding, shop, publication, bound, published, platform, state, auth, bindStatus, overrideVersion, override}); err != nil {
+				return "", 0, nil, err
+			}
+		}
+	}
+	if err := rows.Err(); err != nil {
+		return "", 0, nil, err
+	}
+	return fmt.Sprintf("%x", h.Sum(nil)), count, ids, nil
+}
+
 func (s *Service) PreviewStockSettingsBatch(ctx context.Context, tenantID int64, body StockSettingsBatchPreviewBody) (*StockSettingsBatchPreviewResult, error) {
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
 	f, err := parseStockSettingsFilter(body)
 	if err != nil {
 		return nil, err
 	}
 	f.TenantID = tenantID
-	pol, err := s.loadInventoryAlertPolicy(ctx)
-	if err != nil {
-		return nil, err
-	}
 	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (*StockSettingsBatchPreviewResult, error) {
-		scoped := *s
-		scoped.DB = tx
-		base, err := scoped.stockSettingsKeys(ctx, f, pol)
+		keys, limit, err := s.stockSettingsScope(ctx, tx, f, false)
 		if err != nil {
 			return nil, err
 		}
-		page, ps := body.Page, body.PageSize
-		if page < 1 {
-			page = 1
-		}
+		page, ps := max(1, body.Page), body.PageSize
 		if ps < 1 || ps > 100 {
 			ps = 20
 		}
-		var total int64
-		if err := tx.Raw("SELECT COUNT(*) FROM (?) matched", base).Scan(&total).Error; err != nil {
+		digest, total, ids, err := stockScopeDigest(stockScopeQuery(tx, keys, f), f, body.actor, limit, page, ps)
+		if err != nil {
 			return nil, err
 		}
-		if total == 0 || int64(page-1) > (total-1)/int64(ps) {
-			return &StockSettingsBatchPreviewResult{MatchedCount: total, SampleSKUs: []StockSettingsSampleSKU{}, Page: page, PageSize: ps, TotalPages: pagesOf(total, ps)}, nil
+		result := &StockSettingsBatchPreviewResult{BatchMaxSize: limit, ScopeDigest: digest, MatchedCount: total, SampleSKUs: []StockSettingsSampleSKU{}, Page: page, PageSize: ps, TotalPages: pagesOf(total, ps)}
+		if len(ids) > 0 {
+			var scans []alertSKUScan
+			if err := tx.Table("product_skus sk").Joins("JOIN products p ON p.id=sk.product_id AND p.tenant_id=?", tenantID).
+				Where("sk.id IN ?", repository.UUIDSet(tx, ids)).Select("sk.id,sk.product_id,sk.sku_code,p.title AS product_title").Order("sk.updated_at DESC,sk.id").Scan(&scans).Error; err != nil {
+				return nil, err
+			}
+			for _, r := range scans {
+				result.SampleSKUs = append(result.SampleSKUs, StockSettingsSampleSKU{ProductID: r.ProductID, ProductSKUID: r.ID, SKUCode: r.SKUCode, ProductTitle: r.ProductTitle})
+			}
 		}
-		offset := (page - 1) * ps
-		var scans []alertSKUScan
-		if err := base.Select("DISTINCT sk.id,sk.updated_at,sk.product_id,sk.sku_code,p.title AS product_title").Order("sk.updated_at DESC,sk.id").Offset(offset).Limit(ps).Scan(&scans).Error; err != nil {
-			return nil, err
-		}
-		out := make([]StockSettingsSampleSKU, 0, len(scans))
-		for _, r := range scans {
-			out = append(out, StockSettingsSampleSKU{
-				ProductID:    r.ProductID,
-				ProductSKUID: r.ID,
-				SKUCode:      r.SKUCode,
-				ProductTitle: r.ProductTitle,
-			})
-		}
-		return &StockSettingsBatchPreviewResult{
-			MatchedCount: total,
-			SampleSKUs:   out,
-			Page:         page,
-			PageSize:     ps,
-			TotalPages:   pagesOf(total, ps),
-		}, nil
+		return result, nil
 	})
 }
 
@@ -274,6 +326,8 @@ func (s *Service) BatchUpdateStockSettings(ctx context.Context, tenantID int64, 
 	if !body.Confirm {
 		return nil, fmt.Errorf("需要确认：将 confirm 设为 true 后重试")
 	}
+	ctx, cancel := context.WithTimeout(ctx, 25*time.Second)
+	defer cancel()
 	f, err := parseStockSettingsFilter(body.StockSettingsBatchPreviewBody)
 	if err != nil {
 		return nil, err
@@ -282,25 +336,21 @@ func (s *Service) BatchUpdateStockSettings(ctx context.Context, tenantID int64, 
 	if stockSettingsNeedsConfirmAll(f) && !body.ConfirmAll {
 		return nil, fmt.Errorf("缺少筛选条件且包含全部 SKU：将 confirmAll=true 后方可执行")
 	}
-	pol, err := s.loadInventoryAlertPolicy(ctx)
-	if err != nil {
-		return nil, err
-	}
-	maxN := s.stockSettingsBatchMax(ctx)
 	var matched, updatedCnt int64
-	var ids []uuid.UUID
+	var summary string
 	txErr := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		scoped := *s
-		scoped.DB = tx
-		keys, err := scoped.stockSettingsKeys(ctx, f, pol)
+		keys, maxN, err := s.stockSettingsScope(ctx, tx, f, true)
 		if err != nil {
 			return err
 		}
-		if err := tx.Raw("SELECT COUNT(*) FROM (?) matched", keys).Scan(&matched).Error; err != nil {
+		locked := stockScopeQuery(tx, keys, f).Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "s"}})
+		digest, total, ids, err := stockScopeDigest(locked, f, admin, maxN, 1, 5)
+		if err != nil {
 			return err
 		}
-		if len(f.ProductSKUIDs) > 0 && matched != int64(len(f.ProductSKUIDs)) {
-			return fmt.Errorf("inventory: selected SKU scope changed, refresh the preview")
+		matched = total
+		if (len(f.ProductSKUIDs) > 0 && matched != int64(len(f.ProductSKUIDs))) || (body.ScopeDigest != "" && body.ScopeDigest != digest) {
+			return errStockScopeChanged
 		}
 		if matched == 0 {
 			return fmt.Errorf("没有匹配的 SKU，请调整筛选条件")
@@ -308,40 +358,43 @@ func (s *Service) BatchUpdateStockSettings(ctx context.Context, tenantID int64, 
 		if int64(maxN) < matched && !body.ConfirmLarge {
 			return fmt.Errorf("匹配 SKU 数（%d）超过单次上限（%d），请确认后设置 confirmLarge=true 后重试", matched, maxN)
 		}
-		var sample []struct{ ID uuid.UUID }
-		if err := tx.Raw("SELECT id FROM (?) matched ORDER BY id LIMIT 5", keys).Scan(&sample).Error; err != nil {
-			return err
+		updates := product.StockThresholdUpdates(body.WarningStock, body.SafetyStock)
+		if tx.Dialector.Name() == "postgres" {
+			// READ COMMITTED lets the audit writer see the latest predecessor
+			// after waiting for its partition lock. The UPDATE can therefore
+			// see a different set of bindings than the locked scan. Verify its
+			// actual IDs against the pre-update images in the same statement.
+			images := stockScopeQuery(tx, tx.Table("changed").Select("id"), f)
+			query := tx.Raw("WITH changed AS (UPDATE product_skus ? WHERE id IN (?) RETURNING id) ?",
+				clause.Assignments(updates), keys, images)
+			actual, n, _, err := stockScopeDigest(query, f, admin, maxN, 1, 1)
+			if err != nil {
+				return err
+			}
+			if actual != digest {
+				return errStockScopeChanged
+			}
+			updatedCnt = n
+		} else {
+			r := tx.Model(&product.ProductSKU{}).Where("id IN (?)", keys).Updates(updates)
+			if r.Error != nil {
+				return r.Error
+			}
+			updatedCnt = r.RowsAffected
 		}
-		for _, row := range sample {
-			ids = append(ids, row.ID)
-		}
-		r := tx.Model(&product.ProductSKU{}).Where("id IN (?)", keys).
-			Updates(product.StockThresholdUpdates(body.WarningStock, body.SafetyStock))
-		if r.Error != nil {
-			return r.Error
-		}
-		updatedCnt = r.RowsAffected
 		if updatedCnt != matched {
-			return fmt.Errorf("inventory: changed stock settings scope")
+			return errStockScopeChanged
+		}
+		summary = formatStockSettingsOpSummary(matched, updatedCnt, body.WarningStock, body.SafetyStock, f, f.AlertTypes)
+		if s.OpLog != nil {
+			return s.OpLog.WriteTxContext(ctx, tx, operationlog.WriteOpts{TenantID: tenantID, AdminUserID: admin,
+				RequestID: logging.RequestIDFromContext(ctx), Action: "inventory.stock_alert.batch_update", Resource: "product_sku", ResourceID: "batch", Status: "success",
+				Message: clampStr(fmt.Sprintf("%s batchMaxSize=%d sampleSkuIds=%s", summary, maxN, truncateUUIDList(ids, 5)), 2000)})
 		}
 		return nil
-	}, &sql.TxOptions{Isolation: sql.LevelRepeatableRead})
+	}, &sql.TxOptions{Isolation: sql.LevelReadCommitted})
 	if txErr != nil {
 		return nil, txErr
-	}
-
-	summary := formatStockSettingsOpSummary(matched, updatedCnt, body.WarningStock, body.SafetyStock, f, f.AlertTypes)
-	sample := truncateUUIDList(ids, 5)
-	opMsg := summary + " sampleSkuIds=" + sample
-	if s.OpLog != nil {
-		s.syncAudit(ctx, operationlog.WriteOpts{TenantID: tenantID,
-			AdminUserID: admin,
-			Action:      "inventory.stock_alert.batch_update",
-			Resource:    "product_sku",
-			ResourceID:  "batch",
-			Status:      "success",
-			Message:     clampStr(opMsg, 2000),
-		})
 	}
 	return &StockSettingsBatchUpdateResult{
 		MatchedCount: matched,

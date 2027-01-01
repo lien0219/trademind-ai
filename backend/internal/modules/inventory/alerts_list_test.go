@@ -15,6 +15,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/productpublish"
+	"github.com/trademind-ai/trademind/backend/internal/modules/settings"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/modules/tenantconfig"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehouse"
@@ -197,6 +198,32 @@ func TestInventoryAlertsUseShopOverrideWithoutCrossTenantLeak(t *testing.T) {
 	other, err := svc.ListInventoryAlerts(context.Background(), AlertsListQuery{TenantID: 22, ShopID: &shopID, AlertType: AlertTypeLowStock, Page: 1, PageSize: 20})
 	require.NoError(t, err)
 	require.Zero(t, other.Total)
+
+	filter := StockSettingsBatchPreviewBody{IncludeNormal: true, allowedShops: []uuid.UUID{shopID}, ProductSKUIDs: []string{sku.ID.String()}}
+	preview := func() string {
+		res, err := svc.PreviewStockSettingsBatch(t.Context(), 11, filter)
+		require.NoError(t, err)
+		require.EqualValues(t, 1, res.MatchedCount)
+		return res.ScopeDigest
+	}
+	digest := preview()
+	filter.allowedShops = append(filter.allowedShops, uuid.New())
+	require.NotEqual(t, digest, preview(), "permission changes invalidate the same SKU result")
+	filter.allowedShops = filter.allowedShops[:1]
+	require.NoError(t, db.Model(&bind).UpdateColumn("bind_status", "bound").Error)
+	require.NotEqual(t, digest, preview())
+	digest = preview()
+	require.NoError(t, db.Model(&shopRow).UpdateColumn("auth_status", "revoked").Error)
+	require.NotEqual(t, digest, preview())
+	digest = preview()
+	require.NoError(t, db.Model(&tenantconfig.ShopInventoryOverride{}).Where("tenant_id=? AND shop_id=?", 11, shopID).Updates(map[string]any{"warning_stock": 13, "version": 2}).Error)
+	update := StockSettingsBatchUpdateBody{StockSettingsBatchPreviewBody: filter, ScopeDigest: digest, WarningStock: 14, Confirm: true}
+	_, err = svc.BatchUpdateStockSettings(t.Context(), 11, update, nil)
+	require.ErrorIs(t, err, errStockScopeChanged)
+	require.NoError(t, db.Model(&item).Update("status", product.StatusArchived).Error)
+	result, err := svc.PreviewStockSettingsBatch(t.Context(), 11, filter)
+	require.NoError(t, err)
+	require.Zero(t, result.MatchedCount)
 }
 
 func TestAlertSummaryMatchesScopedListsAndBoundsQueries(t *testing.T) {
@@ -664,7 +691,136 @@ func TestInventoryMockBatchCommitsMirrorOnceOnDuplicateDelivery(t *testing.T) {
 	require.NoError(t, db.Create(&uncertain).Error)
 	_, err = svc.RetryInventorySyncTasksIntoBatch(ctx, 7, []uuid.UUID{stale.ID}, nil)
 	require.ErrorContains(t, err, UnknownInventoryResult)
+	// A later ordinary failure cannot hide an unresolved platform result.
+	newer := InventorySyncTask{TenantID: 7, ShopID: store.ID, ProductID: item.ID, PublicationSKUID: &line.ID, Status: StatusFailed}
+	newer.CreatedAt = uncertain.CreatedAt.Add(time.Minute)
+	require.NoError(t, db.Create(&newer).Error)
+	_, err = svc.RetryInventorySyncTasksIntoBatch(ctx, 7, []uuid.UUID{newer.ID}, nil)
+	require.ErrorContains(t, err, UnknownInventoryResult)
+	_, err = svc.CreateInventorySyncBatch(ctx, 7, CreateInventorySyncBatchBody{Source: BatchSourceManual, PublicationSKUIDs: []string{line.ID.String()}, Force: true}, nil)
+	require.ErrorIs(t, err, errListingUncertain)
 	var batches int64
 	require.NoError(t, db.Model(&InventorySyncBatch{}).Count(&batches).Error)
 	require.EqualValues(t, 1, batches)
+}
+
+func TestThresholdPreviewBindsTailActorPolicyAndPriorWrite(t *testing.T) {
+	db := newInventoryAlertsTestDB(t)
+	ctx := t.Context()
+	require.NoError(t, db.AutoMigrate(&settings.Setting{}))
+	limit := settings.Setting{GroupKey: "inventory", ItemKey: "inventory_stock_settings_batch_max_size", ItemValue: "101"}
+	require.NoError(t, db.Create(&limit).Error)
+	svc := Service{DB: db, Settings: &settings.Service{DB: db}}
+	actor := uuid.New()
+	item := product.Product{TenantID: 7, Source: "manual", Title: "scope", Status: product.StatusDraft}
+	require.NoError(t, db.Create(&item).Error)
+	skus := make([]product.ProductSKU, 101)
+	for i := range skus {
+		skus[i] = product.ProductSKU{ProductID: item.ID, SKUCode: fmt.Sprintf("preview-%03d", i)}
+		skus[i].UpdatedAt = time.Now().UTC().Add(-time.Duration(i) * time.Minute)
+	}
+	require.NoError(t, db.CreateInBatches(&skus, 25).Error)
+	filter := StockSettingsBatchPreviewBody{actor: &actor, IncludeNormal: true, PageSize: 100}
+	preview := func() *StockSettingsBatchPreviewResult {
+		out, err := svc.PreviewStockSettingsBatch(ctx, 7, filter)
+		require.NoError(t, err)
+		require.EqualValues(t, 101, out.MatchedCount)
+		require.Len(t, out.SampleSKUs, 100)
+		require.Len(t, out.ScopeDigest, 64)
+		return out
+	}
+	first := preview()
+	require.Equal(t, 101, first.BatchMaxSize)
+	update := StockSettingsBatchUpdateBody{StockSettingsBatchPreviewBody: filter, ScopeDigest: first.ScopeDigest, WarningStock: 16, SafetyStock: 2, Confirm: true, ConfirmAll: true}
+	other := uuid.New()
+	_, err := svc.BatchUpdateStockSettings(ctx, 7, update, &other)
+	require.ErrorIs(t, err, errStockScopeChanged)
+	require.NoError(t, db.Delete(&skus[100]).Error)
+	replacement := product.ProductSKU{ProductID: item.ID, SKUCode: "replacement"}
+	replacement.UpdatedAt = skus[100].UpdatedAt
+	require.NoError(t, db.Create(&replacement).Error)
+	next := preview()
+	require.Equal(t, first.SampleSKUs, next.SampleSKUs)
+	require.NotEqual(t, first.ScopeDigest, next.ScopeDigest)
+	_, err = svc.BatchUpdateStockSettings(ctx, 7, update, &actor)
+	require.ErrorIs(t, err, errStockScopeChanged)
+	update.ScopeDigest = next.ScopeDigest
+	require.NoError(t, db.Model(&limit).Update("item_value", "100").Error)
+	update.ConfirmLarge = true
+	_, err = svc.BatchUpdateStockSettings(ctx, 7, update, &actor)
+	require.ErrorIs(t, err, errStockScopeChanged)
+	current := preview()
+	require.Equal(t, 100, current.BatchMaxSize)
+	update.ScopeDigest = current.ScopeDigest
+	update.ConfirmLarge = false
+	_, err = svc.BatchUpdateStockSettings(ctx, 7, update, &actor)
+	require.ErrorContains(t, err, "confirmLarge")
+	update.ConfirmLarge = true
+	result, err := svc.BatchUpdateStockSettings(ctx, 7, update, &actor)
+	require.NoError(t, err)
+	require.EqualValues(t, 101, result.UpdatedCount)
+	update.WarningStock = 20
+	_, err = svc.BatchUpdateStockSettings(ctx, 7, update, &actor)
+	require.ErrorIs(t, err, errStockScopeChanged)
+	var n int64
+	require.NoError(t, db.Model(&product.ProductSKU{}).Where("warning_stock = 16").Count(&n).Error)
+	require.EqualValues(t, 101, n)
+}
+
+func TestInventoryAttemptGuardsSiblingTaskAndReopenedBatch(t *testing.T) {
+	db := newInventoryAlertsTestDB(t)
+	ctx := t.Context()
+	require.NoError(t, db.AutoMigrate(&InventorySyncBatch{}))
+	old := time.Now().UTC().Add(-time.Hour)
+	b := InventorySyncBatch{TenantID: 7, BatchNo: "retry", Source: BatchSourceManual, Status: BatchStatusFailed, FailedCount: 2, TotalCount: 2, StartedAt: &old, FinishedAt: &old}
+	require.NoError(t, db.Create(&b).Error)
+	line := productpublish.ProductPublicationSKU{PublicationID: uuid.New()}
+	require.NoError(t, db.Create(&line).Error)
+	store := uuid.New()
+	rows := []InventorySyncTask{
+		{TenantID: 7, ShopID: store, ProductID: uuid.New(), PublicationSKUID: &line.ID, BatchID: &b.ID, Status: StatusPending, TargetStock: 3},
+		{TenantID: 7, ShopID: store, ProductID: uuid.New(), PublicationSKUID: &line.ID, BatchID: &b.ID, Status: StatusPending, TargetStock: 9},
+	}
+	require.NoError(t, db.Create(&rows).Error)
+	_, err := reconcileInventorySyncBatch(db, 7, b.ID, "", "")
+	require.NoError(t, err)
+	var reopened InventorySyncBatch
+	require.NoError(t, db.First(&reopened, "id=?", b.ID).Error)
+	require.Nil(t, reopened.StartedAt)
+	require.Nil(t, reopened.FinishedAt)
+	svc := Service{DB: db}
+	task, claim, ok, err := svc.tryClaimInventorySyncTask(ctx, rows[1].ID, "first", time.Minute, nil)
+	require.NoError(t, err)
+	require.True(t, ok)
+	require.ErrorIs(t, svc.ProcessQueuedTask(ctx, rows[0].ID, "second"), errListingBusy)
+	require.ErrorContains(t, svc.finishUnknown(ctx, task, "first", claim, "mock transport"), UnknownInventoryResult)
+	var final InventorySyncBatch
+	require.NoError(t, db.First(&final, "id=?", b.ID).Error)
+	require.Equal(t, 2, final.TotalCount)
+	require.Equal(t, 2, final.FailedCount)
+	require.Zero(t, final.PendingCount+final.RunningCount+final.SkippedCount+final.SuccessCount)
+	require.NotNil(t, final.StartedAt)
+	require.NotNil(t, final.FinishedAt)
+}
+
+func TestBatchTerminalRecountPreservesSkipsAndCancellation(t *testing.T) {
+	db := newInventoryAlertsTestDB(t)
+	require.NoError(t, db.AutoMigrate(&InventorySyncBatch{}))
+	batch := InventorySyncBatch{TenantID: 7, BatchNo: "stale", Source: BatchSourceManual, Status: BatchStatusRunning, TotalCount: 3, RunningCount: 1, SuccessCount: 1, SkippedCount: 1}
+	require.NoError(t, db.Create(&batch).Error)
+	for _, status := range []string{StatusSuccess, StatusCancelled} {
+		require.NoError(t, db.Create(&InventorySyncTask{TenantID: 7, ShopID: uuid.New(), ProductID: uuid.New(), BatchID: &batch.ID, Status: status}).Error)
+	}
+	final, err := reconcileInventorySyncBatch(db, 7, batch.ID, StatusRunning, StatusSuccess)
+	require.NoError(t, err)
+	require.NotNil(t, final)
+	require.Equal(t, BatchStatusPartialSuccess, final.Status)
+	require.Equal(t, 3, final.TotalCount)
+	require.Equal(t, 1, final.SuccessCount)
+	require.Equal(t, 1, final.FailedCount)
+	require.Equal(t, 1, final.SkippedCount)
+	require.Zero(t, final.PendingCount+final.RunningCount)
+	require.NoError(t, db.Model(&batch).UpdateColumn("skipped_count", -1).Error)
+	_, err = reconcileInventorySyncBatch(db, 7, batch.ID, "", "")
+	require.ErrorContains(t, err, "invalid batch skip count")
 }

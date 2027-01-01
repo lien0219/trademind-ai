@@ -10,7 +10,14 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/modules/admin"
+	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
+	"github.com/trademind-ai/trademind/backend/internal/modules/product"
+	"github.com/trademind-ai/trademind/backend/internal/modules/productpublish"
+	"github.com/trademind-ai/trademind/backend/internal/modules/settings"
+	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
+	"github.com/trademind-ai/trademind/backend/internal/modules/tenantconfig"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/model"
@@ -132,4 +139,59 @@ func TestInventoryCenterHTTPRejectsMalformedWarehouseID(t *testing.T) {
 	if recorder.Code != http.StatusBadRequest || envelope.Code != response.CodeBadRequest || envelope.Data != nil {
 		t.Fatalf("unexpected malformed warehouse response: status=%d envelope=%#v", recorder.Code, envelope)
 	}
+}
+
+func TestThresholdHTTPPreviewUsesOperatorGrantAndRechecksItOnApply(t *testing.T) {
+	fx := newWarehouseLedgerFixture(t, true)
+	db := fx.db
+	require.NoError(t, db.AutoMigrate(&productpublish.ProductPublication{}, &productpublish.ProductPublicationSKU{}, &settings.Setting{}, &tenantconfig.ShopInventoryOverride{}))
+	fx.service.Settings = &settings.Service{DB: db}
+	require.NoError(t, db.Create(&settings.Setting{GroupKey: "inventory", ItemKey: "inventory_stock_settings_batch_max_size", ItemValue: "23"}).Error)
+	store := shop.Shop{TenantID: 1, Platform: "mock", ShopName: "owned", Status: shop.StatusActive}
+	require.NoError(t, db.Create(&store).Error)
+	pub := productpublish.ProductPublication{TenantID: 1, ShopID: store.ID, ProductID: fx.product.ID, Platform: store.Platform, Status: "published"}
+	require.NoError(t, db.Create(&pub).Error)
+	require.NoError(t, db.Create(&productpublish.ProductPublicationSKU{PublicationID: pub.ID, ProductSKUID: &fx.sku.ID}).Error)
+	router := warehouseLedgerHTTPRouter(t, fx, 1, adminperm.RoleOperator)
+	var user admin.AdminUser
+	require.NoError(t, db.First(&user, "role=?", adminperm.RoleOperator).Error)
+	grant := admin.UserStorePermission{UserID: user.ID, StoreID: store.ID, PermissionScope: admin.StorePermScopeOperate}
+	require.NoError(t, db.Create(&grant).Error)
+	const endpoint = "/api/v1/inventory/stock-settings/batch-"
+	filter := fmt.Sprintf(`"productSkuIds":[%q],"includeNormal":true`, fx.sku.ID)
+	recorder, envelope := performWarehouseLedgerRequest(t, router, http.MethodPost, endpoint+"preview", "{"+filter+"}")
+	require.Equal(t, http.StatusOK, recorder.Code)
+	data := envelope.Data.(map[string]any)
+	require.EqualValues(t, 23, data["batchMaxSize"])
+	require.EqualValues(t, 1, data["matchedCount"])
+	require.Len(t, data["scopeDigest"], 64)
+	require.NotContains(t, data, "allowedShops")
+	require.NotContains(t, data, "actor")
+	body := fmt.Sprintf(`{%s,"warningStock":12,"safetyStock":1,"confirm":true,"scopeDigest":%q}`, filter, data["scopeDigest"])
+	// Without an audit table the update must roll back, leaving the original
+	// preview valid for a retry once the log is writable again.
+	fx.service.OpLog = &operationlog.Service{DB: db}
+	recorder, _ = performWarehouseLedgerRequest(t, router, http.MethodPost, endpoint+"update", body)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.NotContains(t, recorder.Body.String(), "operation_logs")
+	var before product.ProductSKU
+	require.NoError(t, db.First(&before, "id=?", fx.sku.ID).Error)
+	require.Equal(t, fx.sku.WarningStock, before.WarningStock)
+	require.NoError(t, db.AutoMigrate(&operationlog.OperationLog{}))
+	recorder, _ = performWarehouseLedgerRequest(t, router, http.MethodPost, endpoint+"update", body)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	recorder, _ = performWarehouseLedgerRequest(t, router, http.MethodPost, endpoint+"update", body)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.NoError(t, db.Where("user_id=? AND store_id=?", user.ID, store.ID).Delete(&admin.UserStorePermission{}).Error)
+	recorder, _ = performWarehouseLedgerRequest(t, router, http.MethodPost, endpoint+"update", body)
+	require.Equal(t, http.StatusForbidden, recorder.Code)
+	var sku product.ProductSKU
+	require.NoError(t, db.First(&sku, "id=?", fx.sku.ID).Error)
+	require.Equal(t, 12, sku.WarningStock)
+	require.Equal(t, fx.sku.Stock, sku.Stock)
+	var logs []operationlog.OperationLog
+	require.NoError(t, db.Find(&logs, "action=?", "inventory.stock_alert.batch_update").Error)
+	require.Len(t, logs, 1)
+	require.Equal(t, &user.ID, logs[0].AdminUserID)
+	require.Contains(t, logs[0].Message, "batchMaxSize=23")
 }

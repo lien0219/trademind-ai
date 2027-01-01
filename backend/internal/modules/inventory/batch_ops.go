@@ -417,6 +417,9 @@ func (s *Service) lockBatchBindings(ctx context.Context, tx *gorm.DB, tenant int
 			return fmt.Errorf("inventory: listing or stock changed, refresh selection")
 		}
 	}
+	if err := checkUnresolvedListings(tx, tenant, ids); err != nil {
+		return err
+	}
 	if body.OnlyAlerts {
 		latest, err := scoped.latestAlertTasks(ctx, tenant, ids)
 		if err != nil {
@@ -424,9 +427,6 @@ func (s *Service) lockBatchBindings(ctx context.Context, tx *gorm.DB, tenant int
 		}
 		for _, id := range ids {
 			before, after := previous[id], latest[id]
-			if SyncResultUnknown(after.ErrorMessage) {
-				return fmt.Errorf("%s: verify platform stock", UnknownInventoryResult)
-			}
 			if before.TaskID != after.TaskID || before.Status != after.Status {
 				return fmt.Errorf("inventory: latest sync changed, refresh alerts")
 			}
@@ -855,7 +855,7 @@ func (s *Service) retryBatch(ctx context.Context, tenantID int64, batchID uuid.U
 	if err := s.retryInventoryGroup(ctx, tasks, &batch, false, admin); err != nil {
 		return nil, err
 	}
-	return s.readBatch(ctx, tenantID, batchID, 20, allowed)
+	return s.readCommittedBatch(ctx, tenantID, batchID, allowed)
 }
 
 // RetryInventorySyncTasksIntoBatch binds failed tasks to a new batch and retries them (≤100).
@@ -903,5 +903,14 @@ func (s *Service) retrySelected(ctx context.Context, tenantID int64, taskIDs []u
 	if err := s.retryInventoryGroup(ctx, tasks, &batchRow, true, admin); err != nil {
 		return nil, err
 	}
-	return s.readBatch(ctx, tenantID, batchRow.ID, 20, allowed)
+	return s.readCommittedBatch(ctx, tenantID, batchRow.ID, allowed)
+}
+
+// Dispatch was acknowledged. A failed detail refresh must not invite a retry.
+func (s *Service) readCommittedBatch(ctx context.Context, tenant int64, id uuid.UUID, allowed []uuid.UUID) (*InventorySyncBatchDTO, error) {
+	out, err := s.readBatch(ctx, tenant, id, 20, allowed)
+	if err != nil {
+		return nil, &committedSyncError{message: fmt.Sprintf("inventory batch %s committed, refresh task list", id), cause: err}
+	}
+	return out, nil
 }

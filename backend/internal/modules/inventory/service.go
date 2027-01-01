@@ -126,7 +126,7 @@ func (s *Service) enqueue(ctx context.Context, taskID uuid.UUID, version int) er
 	return s.Redis.LPush(ctx, s.normalizedQueueName(), string(b)).Err()
 }
 
-func (s *Service) persistTaskAndMaybeRun(ctx context.Context, t *InventorySyncTask, admin *uuid.UUID, fromAlert bool) error {
+func (s *Service) persistTaskAndMaybeRun(ctx context.Context, t *InventorySyncTask, admin *uuid.UUID) error {
 	if t == nil {
 		return fmt.Errorf("task nil")
 	}
@@ -145,14 +145,8 @@ func (s *Service) persistTaskAndMaybeRun(ctx context.Context, t *InventorySyncTa
 			if dup {
 				return fmt.Errorf("%s", errInventoryPushInProgress)
 			}
-			if fromAlert {
-				latest, err := scoped.latestAlertTasks(ctx, t.TenantID, []uuid.UUID{id})
-				if err != nil {
-					return err
-				}
-				if SyncResultUnknown(latest[id].ErrorMessage) {
-					return fmt.Errorf("%s: verify platform stock", UnknownInventoryResult)
-				}
+			if err := checkUnresolvedListings(tx, t.TenantID, []uuid.UUID{id}); err != nil {
+				return err
 			}
 		}
 		var job *pushAcquire
@@ -225,10 +219,7 @@ func (s *Service) enqueueOrRunInventoryTask(ctx context.Context, t InventorySync
 	changed, saveErr := s.failUnclaimed(cleanup, t, "inventory dispatch not confirmed", nil)
 	slog.WarnContext(cleanup, "inventory_sync_dispatch_unconfirmed", "taskId", t.ID, "version", t.LockVersion, "unclaimed", changed, "persisted", saveErr == nil)
 	if saveErr != nil {
-		return fmt.Errorf("inventory task %s dispatch and status unconfirmed: %w", t.ID, saveErr)
+		return &committedSyncError{message: fmt.Sprintf("inventory task %s dispatch and status unconfirmed", t.ID), cause: saveErr}
 	}
-	if !s.QueueEnabled && !changed {
-		return err
-	}
-	return fmt.Errorf("inventory task %s dispatch not confirmed, check task status", t.ID)
+	return &committedSyncError{message: fmt.Sprintf("inventory task %s dispatch not confirmed, check task status", t.ID), cause: err}
 }

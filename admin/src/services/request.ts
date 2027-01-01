@@ -10,11 +10,15 @@ export type ApiResponse<T> = {
 };
 
 export type RequestOptions = {
+  timeout?: number;
   headers?: Record<string, string>;
 };
 
 function withOptions(options?: RequestOptions) {
-  return options?.headers ? { headers: options.headers } : {};
+  return {
+    ...(options?.headers ? { headers: options.headers } : {}),
+    ...(options?.timeout ? { timeout: options.timeout } : {}),
+  };
 }
 
 export class ApiRequestError extends Error {

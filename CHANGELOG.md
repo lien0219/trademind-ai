@@ -4,6 +4,10 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- Return the effective inventory confirmation threshold and a full-scope digest in previews. Verify submitted digests and commit the audit entry with the threshold update.
+- Serialize sync claims per listing, reconcile terminal batch counts, and block overlapping order restores and physical returns.
+- Recheck scoped ledgers on receipt and payment replay and reuse failure classification windows for cursor pages.
+
 - Guard inventory retries and worker completion by attempt. Report partial dispatch, refresh both batches when tasks move, and require review of uncertain platform writes.
 - Commit order deduction claims with stock movements, protect reservations and damaged stock, and validate receipt and payment evidence on replay.
 - Recheck threshold selections at confirmation, share classification windows across failure counts and pages, and index translations once on demand.

@@ -13,6 +13,11 @@ import (
 type sourceBuffer struct {
 	rows []UnifiedTaskDTO
 	next TaskSourceCursor
+	// Classified sources count the full population even on later cursor pages.
+	// This boundary affects emission only. The SQL read cursor advances independently.
+	skipThrough time.Time
+	skipID      string
+	summaryOnly bool
 }
 
 type mergeHeapItem struct {
@@ -149,6 +154,11 @@ func (s *Service) mergeTaskSources(ctx context.Context, p ListFailureParams, cur
 			}
 			if summary.visible(p, d.Ignored, d.Handled, 1) {
 				summary.fillFromMerged([]UnifiedTaskDTO{*d})
+				b := buffers[tt]
+				if b.summaryOnly || b.skipID != "" && (d.SortKey.After(b.skipThrough) || d.SortKey.Equal(b.skipThrough) && d.ID >= b.skipID) {
+					continue
+				}
+				b.skipID = ""
 				return d, nil
 			}
 		}
@@ -173,7 +183,20 @@ func (s *Service) mergeTaskSources(ctx context.Context, p ListFailureParams, cur
 		if !stream[tt] && summary.ByType[tt] == 0 {
 			continue
 		}
-		buffers[tt] = &sourceBuffer{next: positions[tt]}
+		pos := positions[tt]
+		b := &sourceBuffer{next: pos}
+		if stream[tt] {
+			b.next = TaskSourceCursor{SourceID: tt}
+			b.summaryOnly = pos.Exhausted
+			if !pos.Exhausted && (pos.SortTime != "" || pos.ID != "") {
+				boundary, err := time.Parse(time.RFC3339Nano, pos.SortTime)
+				if err != nil || pos.ID == "" {
+					return nil, nil, false, pagination.ErrCursorSignatureInvalid
+				}
+				b.skipThrough, b.skipID = boundary, pos.ID
+			}
+		}
+		buffers[tt] = b
 		if err := advance(tt); err != nil {
 			return nil, nil, false, err
 		}
@@ -197,14 +220,9 @@ func (s *Service) mergeTaskSources(ctx context.Context, p ListFailureParams, cur
 		if !stream[tt] || positions[tt].Exhausted {
 			continue
 		}
-		for {
-			d, err := next(tt)
-			if err != nil {
-				return nil, nil, false, err
-			}
-			if d == nil {
-				break
-			}
+		buffers[tt].summaryOnly = true
+		if _, err := next(tt); err != nil {
+			return nil, nil, false, err
 		}
 	}
 	return out, positions, h.Len() > 0, nil

@@ -66,6 +66,7 @@ func TestPayableReconciliationAndReversal(t *testing.T) {
 	_, err = fx.Service.RecordPayable(ctx, 1, orderID, actor, pay, audit)
 	require.ErrorIs(t, err, ErrInvalidInput)
 	pay.OccurredOn = time.Now().UTC().Format(time.DateOnly)
+	originalPayment := pay
 	entry, err := fx.Service.RecordPayable(ctx, 1, orderID, actor, pay, audit)
 	require.NoError(t, err)
 	current = read()
@@ -117,6 +118,10 @@ func TestPayableReconciliationAndReversal(t *testing.T) {
 	current = read()
 	require.Equal(t, int64(7000), *current.Outstanding)
 	require.Len(t, current.Entries, 3)
+	replayedPayment, err := fx.Service.RecordPayable(ctx, 1, orderID, actor, originalPayment, func(*gorm.DB, *PayableEntry) error { t.Fatal("unexpected audit on replay"); return nil })
+	require.NoError(t, err)
+	require.Equal(t, entry.ID, replayedPayment.ID)
+	require.Equal(t, current.Version, read().Version)
 	require.NoError(t, fx.DB.Model(&GoodsReceiptItem{}).Where("id = ?", fx.ReceiptItem.ID).Update("quantity", 4).Error)
 	damaged := read()
 	require.Equal(t, "blocked", damaged.Status)
@@ -259,7 +264,9 @@ func TestPayableReplayRejectsDamagedEvidenceOutsideRequestHash(t *testing.T) {
 	audit := func(*gorm.DB, *PayableEntry) error { return nil }
 	original, err := fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
 	require.NoError(t, err)
-	require.NoError(t, fx.Service.DB.Model(original).UpdateColumn("supplier_id", uuid.New()).Error)
-	_, err = fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
-	require.ErrorIs(t, err, ErrIdempotencyConflict)
+	for _, bad := range []map[string]any{{"sequence": 3}, {"sequence": 1, "returned_minor": 1}, {"returned_minor": 0, "basis_hash": row.Version}, {"basis_hash": original.BasisHash, "supplier_id": uuid.New()}} {
+		require.NoError(t, fx.Service.DB.Model(&PayableEntry{}).Where("id=?", original.ID).UpdateColumns(bad).Error)
+		_, err = fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
+		require.ErrorIs(t, err, ErrIdempotencyConflict)
+	}
 }

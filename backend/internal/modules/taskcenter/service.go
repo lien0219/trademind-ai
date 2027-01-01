@@ -427,7 +427,7 @@ func (s *Service) ListFailures(ctx context.Context, p ListFailureParams) (ListFa
 		scoped.DB = tx
 		now := time.Now().UTC()
 		var stream map[string]bool
-		if !p.UseCursor && !(p.dashboardFailures() && offset > 0) {
+		if !(p.dashboardFailures() && offset > 0) {
 			stream = make(map[string]bool)
 		}
 		summary, err := scoped.summarizeSources(ctx, p, now, stream)
@@ -453,7 +453,9 @@ func (s *Service) ListFailures(ctx context.Context, p ListFailureParams) (ListFa
 				for _, n := range out.Summary.ByType {
 					out.Total += n
 				}
-				out.HasMore = int64(offset+pageSize) < out.Total
+				if !p.UseCursor {
+					out.HasMore = int64(offset+pageSize) < out.Total
+				}
 			}
 			if err == nil && p.UseCursor {
 				out.NextCursor, err = buildNextMergeCursor(out.HasMore, p.TenantID, shopScopeHash, filterFingerprint, cursors, types)

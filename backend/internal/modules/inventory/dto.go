@@ -429,6 +429,7 @@ type RetryInventorySyncTasksBatchBody struct {
 
 // StockSettingsBatchPreviewBody POST /inventory/stock-settings/batch-preview
 type StockSettingsBatchPreviewBody struct {
+	actor         *uuid.UUID
 	allowedShops  []uuid.UUID // server-resolved, never bound from JSON
 	ProductID     string      `json:"productId"`
 	ProductSKUIDs []string    `json:"productSkuIds"`
@@ -445,6 +446,7 @@ type StockSettingsBatchPreviewBody struct {
 
 // StockSettingsBatchUpdateBody POST /inventory/stock-settings/batch-update
 type StockSettingsBatchUpdateBody struct {
+	ScopeDigest string `json:"scopeDigest,omitempty"`
 	StockSettingsBatchPreviewBody
 	WarningStock int  `json:"warningStock"`
 	SafetyStock  int  `json:"safetyStock"`
@@ -463,6 +465,8 @@ type StockSettingsSampleSKU struct {
 
 // StockSettingsBatchPreviewResult matches POST /inventory/stock-settings/batch-preview data.
 type StockSettingsBatchPreviewResult struct {
+	ScopeDigest  string                   `json:"scopeDigest"`
+	BatchMaxSize int                      `json:"batchMaxSize"`
 	MatchedCount int64                    `json:"matchedCount"`
 	SampleSKUs   []StockSettingsSampleSKU `json:"sampleSkus"`
 	Page         int                      `json:"page"`

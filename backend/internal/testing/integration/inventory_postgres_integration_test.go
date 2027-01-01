@@ -9,7 +9,6 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
-	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -22,6 +21,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/admin"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationdashboard"
+	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/order"
 	"github.com/trademind-ai/trademind/backend/internal/modules/orderexception"
 	"github.com/trademind-ai/trademind/backend/internal/modules/ordersync"
@@ -546,6 +546,11 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 			})
 		}
 	}
+	batch := inventory.InventorySyncBatch{TenantID: tenant, BatchNo: "summary-plan", Source: inventory.BatchSourceManual, Status: inventory.BatchStatusFailed, TotalCount: 25, FailedCount: 25}
+	require.NoError(t, db.Create(&batch).Error)
+	for i := range 25 {
+		history[i].BatchID = &batch.ID
+	}
 	history[0].ErrorMessage = inventory.UnknownInventoryResult + ": provider response unconfirmed"
 	require.NoError(t, db.CreateInBatches(&history, 100).Error)
 	for _, table := range []string{"shops", "product_publications", "product_publication_skus", "inventory_sync_tasks"} {
@@ -667,6 +672,47 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	for len(large) < 513 {
 		large = append(large, uuid.New())
 	}
+	// Exercise real service reads, including one SKU with many bindings. A
+	// sample of one must not change the full count or discard the other key.
+	queries, record = nil, true
+	preview, err := svc.PreviewStockSettingsBatch(t.Context(), tenant, inventory.StockSettingsBatchPreviewBody{IncludeNormal: true, PageSize: 1})
+	record = false
+	require.NoError(t, err)
+	require.EqualValues(t, len(skus), preview.MatchedCount)
+	require.Len(t, preview.SampleSKUs, 1)
+	require.Len(t, queries, 2)
+	explain(queries[0], "threshold_scope", len(bindings), []string{"product_skus", "product_publication_skus"}, []string{"inventory_sync_tasks", "inventory_change_logs"})
+	explain(queries[1], "threshold_sample", 1, []string{"product_skus", "products"}, []string{"product_publication_skus"})
+	queries, record = nil, true
+	center, err := svc.ListInventoryCenter(t.Context(), inventory.CenterListQuery{TenantID: tenant, AllowedShopIDs: large, PageSize: 1})
+	record = false
+	require.NoError(t, err)
+	require.EqualValues(t, 2, center.Total)
+	require.Len(t, center.Items, 1)
+	var pages []query
+	for _, q := range queries {
+		if strings.Contains(q.sql, "DISTINCT sk.id,sk.product_id,sk.sku_code") {
+			pages = append(pages, q)
+		}
+	}
+	require.Len(t, pages, 1)
+	require.Less(t, len(pages[0].args), 100)
+	explain(pages[0], "inventory_page", 1, []string{"product_skus", "product_publication_skus"}, []string{"inventory_change_logs"})
+	queries, record = nil, true
+	batches, err := svc.ListInventorySyncBatches(t.Context(), inventory.InventorySyncBatchListQuery{TenantID: tenant, PageSize: 1})
+	record = false
+	require.NoError(t, err)
+	require.EqualValues(t, 1, batches.Total)
+	require.Len(t, queries, 2)
+	explain(queries[1], "sync_batch_page", 1, []string{"inventory_sync_batches"}, []string{"inventory_sync_tasks"})
+	queries, record = nil, true
+	details, err := svc.GetInventorySyncBatch(t.Context(), tenant, batch.ID, 10)
+	record = false
+	require.NoError(t, err)
+	require.Len(t, details.RecentTasks, 10)
+	require.Len(t, queries, 2)
+	explain(queries[1], "sync_task_page", 10, []string{"inventory_sync_tasks"}, []string{"inventory_change_logs"})
+	require.Zero(t, pool.Stats().InUse)
 	exceptions := &orderexception.Service{DB: db}
 	req := orderexception.ListOrderExceptionsRequest{TenantID: &tenant, AllowedShopIDs: large, ExceptionType: orderexception.TypeOrderSyncPartialFailed}
 	queries, record = nil, true
@@ -734,76 +780,75 @@ func seedDashboardDrafts(t *testing.T, db *gorm.DB, tenant int64) {
 	}
 }
 
-// Check the actual relation footprint rather than enforcing scan or join
-// algorithms. Keep counters visible in CI without logging binds or plans.
-func checkDashboardPlan(t *testing.T, raw []byte, name string, rows int, required, excluded []string) {
-	t.Helper()
-	type node struct {
-		Removed   float64 `json:"Rows Removed by Filter"`
-		SortSpace int     `json:"Sort Space Used"`
-		TempRead  int     `json:"Temp Read Blocks"`
-		Type      string  `json:"Node Type"`
-		Relation  string  `json:"Relation Name"`
-		Rows      float64 `json:"Actual Rows"`
-		Loops     float64 `json:"Actual Loops"`
-		Reads     int     `json:"Shared Read Blocks"`
-		Hits      int     `json:"Shared Hit Blocks"`
-		Temp      int     `json:"Temp Written Blocks"`
-		Plans     []node
+func TestInventoryPostgresThresholdRaceAndConcurrentRecovery(t *testing.T) {
+	db := postgrestest.Require(t).DB
+	require.NoError(t, database.AutoMigrate(db))
+	const tenant = int64(910304)
+	productRow, skus := seedInventoryTenantSKUs(t, db, tenant, "SCOPE")
+	svc := inventory.Service{DB: db, OpLog: &operationlog.Service{DB: db}}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	filter := inventory.StockSettingsBatchPreviewBody{ProductID: productRow.ID.String(), IncludeNormal: true}
+	preview, err := svc.PreviewStockSettingsBatch(ctx, tenant, filter)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, preview.MatchedCount)
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, warning := range []int{7, 12} {
+		go func() {
+			<-start
+			_, err := svc.BatchUpdateStockSettings(ctx, tenant, inventory.StockSettingsBatchUpdateBody{
+				StockSettingsBatchPreviewBody: filter, WarningStock: warning, SafetyStock: 1, ScopeDigest: preview.ScopeDigest, Confirm: true,
+			}, nil)
+			results <- err
+		}()
 	}
-	var plans []struct {
-		Plan    node
-		Elapsed float64 `json:"Execution Time"`
-	}
-	require.NoError(t, json.Unmarshal(raw, &plans))
-	require.Len(t, plans, 1)
-	root := plans[0].Plan
-	require.EqualValues(t, rows, root.Rows, name)
-	relations := map[string]bool{}
-	var scanned float64
-	var sorts, sortKB, scans, indexScans, seqScans int
-	var loops, removed float64
-	var visit func(node)
-	visit = func(n node) {
-		if n.Relation != "" {
-			relations[n.Relation] = true
-			scans++
-			if strings.Contains(n.Type, "Index") {
-				indexScans++
-			} else if strings.Contains(n.Type, "Seq Scan") {
-				seqScans++
-			}
-			loops += n.Loops
-			removed += n.Removed * n.Loops
-			scanned += n.Rows * n.Loops
-		}
-		if n.Type == "Sort" || n.Type == "Incremental Sort" {
-			sorts++
-			sortKB += n.SortSpace
-		}
-		for _, child := range n.Plans {
-			visit(child)
+	close(start)
+	a, b := <-results, <-results
+	require.NotEqual(t, a == nil, b == nil, "exactly one writer may consume the old preview")
+	require.NoError(t, ctx.Err())
+	var rows []product.ProductSKU
+	require.NoError(t, db.Where("product_id=?", productRow.ID).Find(&rows).Error)
+	require.Len(t, rows, 2)
+	require.Contains(t, []int{7, 12}, rows[0].WarningStock)
+	require.Equal(t, rows[0].WarningStock, rows[1].WarningStock)
+	require.Equal(t, skus[0].Stock, rows[0].Stock)
+	var audits int64
+	require.NoError(t, db.Model(&operationlog.OperationLog{}).Where("tenant_id=? AND action=?", tenant, "inventory.stock_alert.batch_update").Count(&audits).Error)
+	require.EqualValues(t, 1, audits)
+
+	batch := inventory.InventorySyncBatch{TenantID: tenant, BatchNo: "expired-leases", Source: inventory.BatchSourceManual, Status: inventory.BatchStatusRunning, TotalCount: 5, RunningCount: 2, SuccessCount: 1, FailedCount: 1, SkippedCount: 1}
+	require.NoError(t, db.Create(&batch).Error)
+	expired := time.Now().UTC().Add(-time.Minute)
+	tasks := make([]inventory.InventorySyncTask, 4)
+	for i, status := range []string{inventory.StatusRunning, inventory.StatusRunning, inventory.StatusSuccess, inventory.StatusCancelled} {
+		tasks[i] = inventory.InventorySyncTask{TenantID: tenant, ShopID: uuid.New(), ProductID: productRow.ID, Platform: "mock", BatchID: &batch.ID, Status: status, TaskType: inventory.TaskTypeInventorySync, Mode: "manual"}
+		if status == inventory.StatusRunning {
+			tasks[i].LockedUntil = &expired
 		}
 	}
-	visit(root)
-	require.Positive(t, scanned)
-	for _, relation := range required {
-		require.True(t, relations[relation], "%s must use %s", name, relation)
+	require.NoError(t, db.Create(&tasks).Error)
+	gate := make(chan struct{})
+	done := make(chan error, 4)
+	for i := range 4 {
+		go func() { <-gate; done <- svc.RecoverLeaseExpired(ctx, tasks[i%2].ID) }()
 	}
-	for _, relation := range excluded {
-		require.False(t, relations[relation], "%s unexpectedly used %s", name, relation)
+	close(gate)
+	for range 4 {
+		require.NoError(t, <-done)
 	}
-	line := fmt.Sprintf("dashboard aggregate %s scans %d loops %.0f rows x loops %.0f filtered %.0f sorts %d sort_KB %d shared hits %d reads %d temp read %d written %d elapsed_ms %.3f", name, scans, loops, scanned, removed, sorts, sortKB, root.Hits, root.Reads, root.TempRead, root.Temp, plans[0].Elapsed)
-	line += fmt.Sprintf(" seq_scans %d index_scans %d", seqScans, indexScans)
-	t.Log(line)
-	// go test suppresses successful logs. Publish only fixed labels and numeric
-	// synthetic counters. Do not enable verbose SQL or dump parameter values.
-	if path := os.Getenv("GITHUB_STEP_SUMMARY"); path != "" && os.Getenv("GITHUB_ACTIONS") == "true" {
-		file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
-		require.NoError(t, err)
-		_, err = fmt.Fprintf(file, "- %s / %s\n", t.Name(), line)
-		closeErr := file.Close()
-		require.NoError(t, err)
-		require.NoError(t, closeErr)
+	detail, err := svc.GetInventorySyncBatch(ctx, tenant, batch.ID, 10)
+	require.NoError(t, err)
+	require.Equal(t, inventory.BatchStatusPartialSuccess, detail.Status)
+	require.Equal(t, 3, detail.FailedCount)
+	require.Equal(t, detail.TotalCount, detail.FailedCount+detail.RunningCount+detail.PendingCount+detail.SuccessCount+detail.SkippedCount)
+	require.Len(t, detail.RecentTasks, 4)
+	unknown := 0
+	for _, task := range detail.RecentTasks {
+		if inventory.SyncResultUnknown(task.ErrorMessage) {
+			unknown++
+		}
 	}
+	require.Equal(t, 2, unknown)
+	require.NotNil(t, detail.FinishedAt)
 }

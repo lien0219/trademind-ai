@@ -1,3 +1,4 @@
+import { inventoryDiagnostics, inventorySkipSummary, inventorySyncError } from '../../utils/inventorySyncResult';
 import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { hasTranslation, supportedLanguages, translateMessage } from '../dictionaries';
@@ -17,8 +18,25 @@ describe('Inventory and Ops UI copy', () => {
     expect(candidates).toEqual([]);
   });
 
+  it('keeps only bounded inventory diagnostics from historical task bodies', () => {
+    const id = 'b3fd9217-e5eb-405f-a429-da1bc846b0ed';
+    expect(inventoryDiagnostics({ batchId: id, shopId: 'private', previousVersion: 2, appliedStock: -1,
+      options: { internal: true }, providerSummary: 'private', success: { private: true } }))
+      .toEqual({ batchId: id, previousVersion: 2 });
+    expect(inventorySkipSummary('shop_not_eligible:private; private')).not.toContain('private');
+    expect(inventorySyncError('private error')).not.toContain('private');
+  });
+
   it('keeps migrated fallback labels available in all target locales', () => {
     const sources = [
+      '预警线批量修改确认阈值',
+      '刊登缺少商品或规格绑定',
+      '店铺授权或平台能力不可用',
+      '该刊登已有待处理或运行中的任务',
+      '未匹配所选预警条件',
+      '同步失败',
+      '超过 {value0} 个规格，确认批量修改',
+      '更新结果未确认，请先刷新并核对预警线。',
       '批次已提交，已确认调度 {value0}/{value1} 项。请先核对任务结果。',
       '请先核对同步任务，部分任务可能已提交。',
       '筛选范围按提交时的数据确定，匹配的规格可能变化。',

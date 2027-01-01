@@ -18,6 +18,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/pkg/pagination"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/response"
 	platformp "github.com/trademind-ai/trademind/backend/internal/providers/platform"
+	platformdouyin "github.com/trademind-ai/trademind/backend/internal/providers/platform/douyinshop"
 	"gorm.io/gorm"
 )
 
@@ -769,7 +770,7 @@ func (h *Handler) SyncPublicationSKU(c *gin.Context) {
 		if mapInventoryEnqueueErr(c, err) {
 			return
 		}
-		response.Fail(c, 400, response.CodeBadRequest, err.Error())
+		failInventoryDispatch(c, err)
 		return
 	}
 	response.OK(c, out)
@@ -796,10 +797,16 @@ func (h *Handler) BatchSyncProduct(c *gin.Context) {
 	}
 	list, err := h.Svc.CreateProductShopInventoryTasks(c, pid, body, adminUUID(c))
 	if err != nil {
+		// This legacy route commits per SKU. A later lookup can fail before
+		// the next task exists, so keep a reference to the last committed row.
+		var committed *committedSyncError
+		if len(list) > 0 && !errors.As(err, &committed) && !SyncResultUnknown(err.Error()) {
+			err = &committedSyncError{message: fmt.Sprintf("inventory task %s committed, refresh task list", list[len(list)-1].ID), cause: err}
+		}
 		if mapInventoryEnqueueErr(c, err) {
 			return
 		}
-		response.Fail(c, 400, response.CodeBadRequest, err.Error())
+		failInventoryDispatch(c, err)
 		return
 	}
 	response.OK(c, gin.H{"list": list})
@@ -1187,6 +1194,26 @@ func (h *Handler) GetTask(c *gin.Context) {
 	response.OK(c, out)
 }
 
+func failInventoryDispatch(c *gin.Context, err error) {
+	var committed *committedSyncError
+	switch {
+	case errors.As(err, &committed):
+		response.Fail(c, 400, response.CodeBadRequest, committed.message)
+	case SyncResultUnknown(err.Error()):
+		response.Fail(c, 400, response.CodeBadRequest, errListingUncertain.Error())
+	case strings.HasPrefix(err.Error(), platformdouyin.CodeDouyinSKUBindingRequired+":"):
+		response.Fail(c, 400, response.CodeBadRequest, platformdouyin.CodeDouyinSKUBindingRequired)
+	case strings.HasPrefix(err.Error(), platformdouyin.CodeDouyinSKUBindingAmbiguous+":"):
+		response.Fail(c, 400, response.CodeBadRequest, platformdouyin.CodeDouyinSKUBindingAmbiguous)
+	case strings.HasPrefix(err.Error(), platformdouyin.CodeDouyinSKUBindingConflict+":"):
+		response.Fail(c, 400, response.CodeBadRequest, platformdouyin.CodeDouyinSKUBindingConflict)
+	case err.Error() == "shop is not authorized" || err.Error() == "external product id missing for publication row":
+		response.Fail(c, 400, response.CodeBadRequest, err.Error())
+	default:
+		response.Fail(c, 400, response.CodeBadRequest, "inventory: check selection and task status before retry")
+	}
+}
+
 // RetryTask POST /inventory-sync/tasks/:id/retry
 func (h *Handler) RetryTask(c *gin.Context) {
 	if h == nil || h.Svc == nil {
@@ -1203,7 +1230,7 @@ func (h *Handler) RetryTask(c *gin.Context) {
 	}
 	out, err := h.Svc.RetryFailed(c, id, adminUUID(c))
 	if err != nil {
-		response.Fail(c, 400, response.CodeBadRequest, err.Error())
+		failInventoryDispatch(c, err)
 		return
 	}
 	response.OK(c, out)
@@ -1247,7 +1274,7 @@ func (h *Handler) CreateInventorySyncBatch(c *gin.Context) {
 	body.allowedShops = allowed
 	out, err := h.Svc.CreateInventorySyncBatch(c.Request.Context(), tenantID, body, adminUUID(c))
 	if err != nil {
-		response.Fail(c, 400, response.CodeBadRequest, err.Error())
+		failInventoryDispatch(c, err)
 		return
 	}
 	response.OK(c, out)
@@ -1421,11 +1448,12 @@ func (h *Handler) RetryInventorySyncBatchFailed(c *gin.Context) {
 	}
 	out, err := h.Svc.retryBatch(c.Request.Context(), tenantID, id, adminUUID(c), allowed)
 	if err != nil {
-		if errors.Is(err, gorm.ErrRecordNotFound) {
+		var committed *committedSyncError
+		if !errors.As(err, &committed) && errors.Is(err, gorm.ErrRecordNotFound) {
 			response.Fail(c, http.StatusNotFound, response.CodeNotFound, "not found")
 			return
 		}
-		response.Fail(c, 400, response.CodeBadRequest, err.Error())
+		failInventoryDispatch(c, err)
 		return
 	}
 	response.OK(c, out)
@@ -1469,7 +1497,7 @@ func (h *Handler) RetryInventorySyncTasksBatch(c *gin.Context) {
 	}
 	out, err := h.Svc.retrySelected(c.Request.Context(), tenantID, ids, adminUUID(c), allowed)
 	if err != nil {
-		response.Fail(c, 400, response.CodeBadRequest, err.Error())
+		failInventoryDispatch(c, err)
 		return
 	}
 	response.OK(c, out)
@@ -1499,9 +1527,10 @@ func (h *Handler) BatchPreviewStockSettings(c *gin.Context) {
 		return
 	}
 	body.allowedShops = allowed
+	body.actor = adminUUID(c)
 	out, err := h.Svc.PreviewStockSettingsBatch(c.Request.Context(), tenantID, body)
 	if err != nil {
-		response.Fail(c, 400, response.CodeBadRequest, err.Error())
+		response.Fail(c, 400, response.CodeBadRequest, "inventory: preview unavailable")
 		return
 	}
 	response.OK(c, out)
@@ -1533,7 +1562,11 @@ func (h *Handler) BatchUpdateStockSettings(c *gin.Context) {
 	body.allowedShops = allowed
 	out, err := h.Svc.BatchUpdateStockSettings(c.Request.Context(), tenantID, body, adminUUID(c))
 	if err != nil {
-		response.Fail(c, 400, response.CodeBadRequest, err.Error())
+		if errors.Is(err, errStockScopeChanged) {
+			response.Fail(c, 400, response.CodeBadRequest, errStockScopeChanged.Error())
+			return
+		}
+		response.Fail(c, 400, response.CodeBadRequest, "inventory: cannot apply stock settings, refresh preview")
 		return
 	}
 	response.OK(c, out)
