@@ -1,3 +1,5 @@
+import { permissionScopeKey } from '@/utils/shopActionAccess';
+import { usePermission } from '@/hooks/usePermission';
 import { useLanguage } from '@/i18n/useLanguage';
 import { tr, trFormat } from '@/i18n';
 import { type ActionType, type ProColumns, type ProFormInstance } from '@ant-design/pro-components';
@@ -51,6 +53,11 @@ function tagFrom(raw: string, map: Record<string, { text: string; color: string 
 }
 
 export default function InventoryCenterPage() {
+  const { user } = usePermission();
+  return <Workspace key={permissionScopeKey(user)} />;
+}
+
+function Workspace() {
   const language = useLanguage();
   const emptyLocale = useListEmptyLocale('inventoryCenter', { permissionScoped: true });
   const actionRef = useRef<ActionType>();

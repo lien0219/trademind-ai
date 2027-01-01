@@ -235,4 +235,14 @@ func TestSKUWriteRoutesPreserveConcurrentInventoryProjection(t *testing.T) {
 	data, ok := envelope.Data.(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, float64(11), data["stock"], "the response must return the refreshed inventory projection")
+
+	require.NoError(t, fixture.db.Exec("UPDATE product_skus SET stock=5 WHERE id=?", fixture.sku.ID).Error)
+	projectionUpdated = false
+	recorder, envelope = performSKUWriteRequest(t, router, http.MethodPut, path+"/stock-settings", `{"warningStock":8,"safetyStock":2}`)
+	require.Equal(t, http.StatusOK, recorder.Code)
+	require.True(t, projectionUpdated)
+	data, ok = envelope.Data.(map[string]any)
+	require.True(t, ok)
+	require.Equal(t, float64(11), data["stock"])
+	require.Equal(t, StockStatusNormal, data["stockStatus"], "use the stock at update time, not a previous read")
 }

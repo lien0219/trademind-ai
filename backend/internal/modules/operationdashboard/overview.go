@@ -71,6 +71,7 @@ type HealthModule struct {
 
 // GetOverview returns modular overview cards with RBAC-scoped counts.
 func (s *Service) GetOverview(ctx context.Context, q Query, sc Scope) (*OverviewDTO, error) {
+	q.overviewOnly = true
 	q.summaryOnly = true
 	dash, err := s.GetProductOperationDashboard(ctx, q, sc)
 	if err != nil {
@@ -125,6 +126,7 @@ func (s *Service) GetOverview(ctx context.Context, q Query, sc Scope) (*Overview
 
 // GetTodos returns unified prioritized todo stream.
 func (s *Service) GetTodos(ctx context.Context, q Query, sc Scope) (*TodosDTO, error) {
+	q.todosOnly = true
 	q.summaryOnly = true
 	dash, err := s.GetProductOperationDashboard(ctx, q, sc)
 	if err != nil {

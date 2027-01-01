@@ -7,6 +7,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/gorm"
 )
 
@@ -55,7 +56,7 @@ func (sc Scope) applyShopColumn(tx *gorm.DB, column string) *gorm.DB {
 	if col == "" {
 		col = "shop_id"
 	}
-	return tx.Where(col+" IN ?", sc.AllowedShopIDs)
+	return tx.Where(col+" IN ?", repository.UUIDSet(tx, sc.AllowedShopIDs))
 }
 
 func (sc Scope) applyProductScope(tx *gorm.DB) *gorm.DB {
@@ -67,9 +68,9 @@ func (sc Scope) applyProductScope(tx *gorm.DB) *gorm.DB {
 	}
 	return tx.Where(`products.id IN (
 		SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
-		UNION
+		UNION ALL
 		SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
-	)`, sc.AllowedShopIDs, sc.TenantID, sc.AllowedShopIDs)
+	)`, repository.UUIDSet(tx, sc.AllowedShopIDs), sc.TenantID, repository.UUIDSet(tx, sc.AllowedShopIDs))
 }
 
 // applyProductIDScope restricts a child query that carries a product ID but
@@ -87,12 +88,12 @@ func (sc Scope) applyProductIDScope(tx *gorm.DB, tenantID int64, column string) 
 	}
 	return tx.Where(column+` IN (
 		SELECT p.id FROM products p
-		WHERE p.tenant_id = ? AND p.id IN (
+		WHERE p.tenant_id = ? AND p.deleted_at IS NULL AND p.id IN (
 			SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
-			UNION
+			UNION ALL
 			SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
 		)
-	)`, tenantID, sc.AllowedShopIDs, sc.TenantID, sc.AllowedShopIDs)
+	)`, tenantID, repository.UUIDSet(tx, sc.AllowedShopIDs), sc.TenantID, repository.UUIDSet(tx, sc.AllowedShopIDs))
 }
 
 // applyBatchScope restricts batches through their product-linked tasks. A
@@ -110,10 +111,10 @@ func (sc Scope) applyBatchScope(tx *gorm.DB, tenantID int64) *gorm.DB {
 			SELECT 1 FROM ai_tasks at
 			JOIN products p ON p.id = at.product_id
 			WHERE at.batch_id = ai_operation_batches.id
-			  AND p.tenant_id = ?
+			  AND p.tenant_id = ? AND p.deleted_at IS NULL
 			  AND p.id IN (
 				SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
-				UNION
+				UNION ALL
 				SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
 			  )
 		)
@@ -121,12 +122,12 @@ func (sc Scope) applyBatchScope(tx *gorm.DB, tenantID int64) *gorm.DB {
 			SELECT 1 FROM image_tasks it
 			JOIN products p2 ON p2.id = it.product_id AND it.tenant_id = p2.tenant_id
 			WHERE it.batch_id = ai_operation_batches.id
-			  AND p2.tenant_id = ?
+			  AND p2.tenant_id = ? AND p2.deleted_at IS NULL
 			  AND p2.id IN (
 				SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
-				UNION
+				UNION ALL
 				SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
 			  )
 		)
-	)`, tenantID, sc.AllowedShopIDs, tenantID, sc.AllowedShopIDs, tenantID, sc.AllowedShopIDs, sc.TenantID, sc.AllowedShopIDs)
+	)`, tenantID, repository.UUIDSet(tx, sc.AllowedShopIDs), tenantID, repository.UUIDSet(tx, sc.AllowedShopIDs), tenantID, repository.UUIDSet(tx, sc.AllowedShopIDs), sc.TenantID, repository.UUIDSet(tx, sc.AllowedShopIDs))
 }

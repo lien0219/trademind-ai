@@ -149,40 +149,28 @@ func taskCenterURL(detailURL string) string {
 	return "/ops/task-center/failures"
 }
 
-func (s *Service) batchProductTitles(ctx context.Context, ids []uuid.UUID) map[uuid.UUID]string {
+func (s *Service) batchProductTitles(ctx context.Context, q Query, ids []uuid.UUID) (map[uuid.UUID]string, error) {
 	out := make(map[uuid.UUID]string, len(ids))
 	if s == nil || s.DB == nil || len(ids) == 0 {
-		return out
+		return out, nil
 	}
 	var rows []struct {
 		ID    uuid.UUID `gorm:"column:id"`
 		Title string    `gorm:"column:title"`
 	}
-	_ = s.DB.WithContext(ctx).Model(&product.Product{}).
+	tx := s.DB.WithContext(ctx).Model(&product.Product{})
+	if q.TenantScoped {
+		tx = tx.Where("tenant_id=?", q.TenantID)
+	}
+	if err := tx.
 		Select("id, COALESCE(NULLIF(TRIM(title), ''), NULLIF(TRIM(original_title), ''), '未命名商品') AS title").
-		Where("id IN ?", ids).Find(&rows).Error
+		Where("id IN ?", ids).Find(&rows).Error; err != nil {
+		return nil, err
+	}
 	for _, r := range rows {
 		out[r.ID] = strings.TrimSpace(r.Title)
 	}
-	return out
-}
-
-func (s *Service) batchShopNames(ctx context.Context, ids []uuid.UUID) map[uuid.UUID]string {
-	out := make(map[uuid.UUID]string, len(ids))
-	if s == nil || s.DB == nil || len(ids) == 0 {
-		return out
-	}
-	type row struct {
-		ID   uuid.UUID `gorm:"column:id"`
-		Name string    `gorm:"column:name"`
-	}
-	var rows []row
-	_ = s.DB.WithContext(ctx).Table("shops").
-		Select("id, name").Where("id IN ?", ids).Find(&rows).Error
-	for _, r := range rows {
-		out[r.ID] = strings.TrimSpace(r.Name)
-	}
-	return out
+	return out, nil
 }
 
 func passesKeyword(keyword, productTitle, message, sourceID string) bool {
@@ -347,9 +335,9 @@ func (s *Service) ListTodos(ctx context.Context, q Query) (TodosResponse, error)
 	}
 	filtered := filterTodos(all, q)
 	total := int64(len(filtered))
-	start := (page - 1) * pageSize
-	if start > len(filtered) {
-		start = len(filtered)
+	start := len(filtered)
+	if page-1 <= len(filtered)/pageSize {
+		start = min(start, (page-1)*pageSize)
 	}
 	end := start + pageSize
 	if end > len(filtered) {
@@ -436,7 +424,10 @@ func (s *Service) collectAITextTodos(ctx context.Context, col *todoCollector, q 
 	for i := range rows {
 		prodIDs = append(prodIDs, rows[i].ProductID)
 	}
-	titles := s.batchProductTitles(ctx, prodIDs)
+	titles, err := s.batchProductTitles(ctx, q, prodIDs)
+	if err != nil {
+		return err
+	}
 
 	for i := range rows {
 		row := rows[i]
@@ -535,7 +526,10 @@ func (s *Service) collectAIImageTodos(ctx context.Context, col *todoCollector, q
 	for i := range rows {
 		prodIDs = append(prodIDs, rows[i].ProductID)
 	}
-	titles := s.batchProductTitles(ctx, prodIDs)
+	titles, err := s.batchProductTitles(ctx, q, prodIDs)
+	if err != nil {
+		return err
+	}
 
 	for i := range rows {
 		row := rows[i]
@@ -617,7 +611,7 @@ func (s *Service) collectPublishCheckTodos(ctx context.Context, col *todoCollect
 	}
 	if kw := strings.TrimSpace(q.Keyword); kw != "" {
 		like := "%" + kw + "%"
-		tx = tx.Where("(title ILIKE ? OR original_title ILIKE ? OR CAST(id AS TEXT) ILIKE ?)", like, like, like)
+		tx = tx.Where("(LOWER(title) LIKE LOWER(?) OR LOWER(original_title) LIKE LOWER(?) OR LOWER(CAST(id AS TEXT)) LIKE LOWER(?))", like, like, like)
 	}
 	var prodRows []struct {
 		ID uuid.UUID `gorm:"column:id"`
@@ -632,13 +626,16 @@ func (s *Service) collectPublishCheckTodos(ctx context.Context, col *todoCollect
 		}
 	}
 	platform := strings.TrimSpace(q.Platform)
-	titles := s.batchProductTitles(ctx, func() []uuid.UUID {
+	titles, err := s.batchProductTitles(ctx, q, func() []uuid.UUID {
 		ids := make([]uuid.UUID, len(prodRows))
 		for i, r := range prodRows {
 			ids[i] = r.ID
 		}
 		return ids
 	}())
+	if err != nil {
+		return err
+	}
 
 	for _, pr := range prodRows {
 		res, err := s.ProductCheck.CheckProductReadiness(ctx, productcheck.CheckProductReadinessRequest{
@@ -737,7 +734,10 @@ func (s *Service) collectPublishBatchTodos(ctx context.Context, col *todoCollect
 			prodIDs = append(prodIDs, *rows[i].ProductID)
 		}
 	}
-	titles := s.batchProductTitles(ctx, prodIDs)
+	titles, err := s.batchProductTitles(ctx, q, prodIDs)
+	if err != nil {
+		return err
+	}
 
 	for i := range rows {
 		row := rows[i]
@@ -797,22 +797,26 @@ func (s *Service) collectPublishBatchTodos(ctx context.Context, col *todoCollect
 }
 
 func (s *Service) collectTaskCenterTodos(ctx context.Context, col *todoCollector, q Query) error {
-	if s.TaskCenter == nil {
+	if s.TaskCenter == nil || q.denyTasks || q.allowedShops != nil && len(q.allowedShops) == 0 {
 		return nil
 	}
 	p := taskcenter.ListFailureParams{
-		Platform:        strings.TrimSpace(q.Platform),
-		ShopID:          strings.TrimSpace(q.ShopID),
-		Keyword:         strings.TrimSpace(q.Keyword),
-		IncludeResolved: false,
-		IncludeMarked:   false,
-		Start:           q.Start,
-		End:             q.End,
-		Page:            1,
-		PageSize:        maxMergePerSource,
+		NormalizedStatus:  taskcenter.NormFailed,
+		AllowedShopIDs:    q.allowedShops,
+		RestrictShopScope: q.allowedShops != nil,
+		Platform:          strings.TrimSpace(q.Platform),
+		ShopID:            strings.TrimSpace(q.ShopID),
+		Keyword:           strings.TrimSpace(q.Keyword),
+		IncludeResolved:   false,
+		IncludeMarked:     false,
+		Start:             q.Start,
+		End:               q.End,
+		Page:              1,
+		PageSize:          maxMergePerSource,
 	}
 	if q.TenantScoped {
 		p.TenantID = q.TenantID
+		p.TenantScopeSet = true
 	}
 	res, err := s.TaskCenter.ListFailures(ctx, p)
 	if err != nil {
@@ -933,10 +937,13 @@ func (s *Service) countTodayResolved(ctx context.Context, q Query) (int64, error
 	if q.TenantScoped {
 		handledQuery = handledQuery.Where("tenant_id = ?", q.TenantID)
 	}
-	if err := handledQuery.Count(&handled).Error; err != nil {
-		return 0, err
+	if !q.denyTasks {
+		handledQuery = taskcenter.DashboardAlertScope(handledQuery, q.TenantID, q.allowedShops)
+		if err := handledQuery.Count(&handled).Error; err != nil {
+			return 0, err
+		}
+		total += handled
 	}
-	total += handled
 
 	var batchFixed int64
 	batchQuery := s.DB.WithContext(ctx).Model(&productpublish.ProductPublishBatch{}).

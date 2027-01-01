@@ -21,6 +21,9 @@ describe('operating cash reporting', () => {
     const q = { start: '2026-01-01', end: '2026-01-07' };
     const report: CashReport = { ...q, enterprise: true, basis: 'actual', asOf: '2026-01-07T01:00:00Z', currencies: [], groups: [], rows: [], total: 0 };
     expect(validCash(report, q)).toBe(true);
+    for (const start of ['2026-02-29', 'invalid']) {
+      expect(validCash({ ...report, start }, { ...q, interval: 'week', start })).toBe(false);
+    }
     expect(validCash(report, { ...q, shopId: 'one' })).toBe(false);
     expect(validCash(report, { ...q, basis: 'registered' })).toBe(false);
   });
@@ -58,5 +61,20 @@ describe('operating cash reporting', () => {
     expect(validCash({ ...report, currencies: [{ ...pending, current: { out: '0' }, previous: { out: '0' },
       today: { out: '0' }, seven: verified, thirty: verified }] }, q)).toBe(true);
     expect(validCash({ ...report, currencies: [row, row] }, q)).toBe(false);
+    const full = { ...q, view: 'entries' };
+    const value = '9007199254740993';
+    const point = { date: q.start, in: value, out: '0', net: value };
+    const received = { ...row, incoming: { ...stats, period: value }, current: point, trend: [point] };
+    expect(validCash({ ...report, currencies: [received] }, full)).toBe(true);
+    const weekly = { ...received, trend: [{ ...point, date: '2026-01-05' }] };
+    expect(validCash({ ...report, currencies: [weekly] }, { ...full, interval: 'week' })).toBe(true);
+    expect(validCash({ ...report, currencies: [weekly] }, full)).toBe(false);
+    const gap = { ...incomplete, incoming: { ...stats, missing: 1, period: value }, current: { in: value, out: '0' },
+      trend: [{ date: q.start, in: value }] };
+    expect(validCash({ ...report, currencies: [gap] }, full)).toBe(true);
+    expect(validCash({ ...report, currencies: [{ ...gap, previous: { in: '0', out: '0' } }] }, full)).toBe(false);
+    expect(validCash({ ...report, currencies: [{ ...received, trend: [] }] }, full)).toBe(false);
+    expect(validCash({ ...report, currencies: [{ ...received, trend: [point, point] }] }, full)).toBe(false);
+    expect(validCash({ ...report, currencies: [received] }, q)).toBe(false);
   });
 });

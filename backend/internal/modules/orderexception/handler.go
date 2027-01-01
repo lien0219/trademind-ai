@@ -86,7 +86,7 @@ func (h *Handler) ensureSourceShopVisible(c *gin.Context, sourceType, sourceID s
 		return false
 	}
 	shopID, err := uuid.Parse(strings.TrimSpace(d.ShopID))
-	if err != nil || shopID == uuid.Nil || p == nil || !p.CanViewStore(shopID) {
+	if err != nil || shopID == uuid.Nil || p == nil || !p.CanOperateStore(shopID) {
 		response.Fail(c, http.StatusNotFound, response.CodeNotFound, "not found")
 		return false
 	}

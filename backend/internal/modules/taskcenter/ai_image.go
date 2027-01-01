@@ -132,7 +132,7 @@ func aiImageFailureRowFilter(db *gorm.DB, includeResolved bool) *gorm.DB {
 	}
 	return db.Where(`(
 		status IN ?
-		OR (status IN ? AND `+qualityWarningsSQL+`)
+		OR (status IN ? AND `+qualityWarningsSQL(db)+`)
 	)`, []string{aiproductimage.ItemFailed, aiproductimage.ItemConflict},
 		[]string{aiproductimage.ItemPendingReview, aiproductimage.ItemSuccess})
 }

@@ -1,3 +1,6 @@
+import { permissionScopeKey, hasShopWriteScope } from '@/utils/shopActionAccess';
+import { usePermission } from '@/hooks/usePermission';
+import { PERMISSIONS } from '@/utils/permission';
 import { useLanguage } from '@/i18n/useLanguage';
 import { tr, trFormat } from '@/i18n';
 import { type ActionType, type ProColumns, type ProFormInstance } from '@ant-design/pro-components';
@@ -143,6 +146,14 @@ function candTrustBadge(conf: number) {
 }
 
 export default function OrderExceptionsPage() {
+  const { user } = usePermission();
+  return <Workspace key={permissionScopeKey(user)} />;
+}
+
+function Workspace() {
+  const { user, can, readonly, canWriteOrders, canWriteInventory, canRetryTasks } = usePermission();
+  const writable = (row: OrderExceptionRow) => !readonly && hasShopWriteScope(user, row.shopId);
+  const listSequence = useRef(0);
   const language = useLanguage();
   const emptyLocale = useListEmptyLocale('orderExceptions', { permissionScoped: true });
   const actionRef = useRef<ActionType>();
@@ -456,33 +467,21 @@ export default function OrderExceptionsPage() {
                 {tr('履约对账')}
               </Link>
             )}
-            {r.taskCenterUrl ? (
+            {canRetryTasks && r.taskCenterUrl && (
               <a onClick={() => history.push(r.taskCenterUrl!)}>{tr("失败任务")}</a>
-            ) : r.orderId ? (
-              <a
-                onClick={() =>
-                  history.push(`/ops/task-center/failures?taskType=order_sync&keyword=${encodeURIComponent(r.orderId!)}`)
-                }
-              >
-                {tr("失败任务")}
-              </a>
-            ) : null}
-            {r.syncTaskId ? (
-              <a
-                onClick={() =>
-                  history.push(`/orders/sync-tasks?id=${encodeURIComponent(r.syncTaskId!)}`)
-                }
-              >
+            )}
+            {r.syncTaskId && (r.exceptionType !== 'inventory_sync_failed' || can(PERMISSIONS.INVENTORY_VIEW)) && (
+              <Link to={`${r.exceptionType === 'inventory_sync_failed' ? '/inventory' : '/orders'}/sync-tasks?id=${encodeURIComponent(r.syncTaskId)}`}>
                 {tr("同步任务")}
-              </a>
-            ) : null}
+              </Link>
+            )}
             {(r.exceptionType === 'sku_unmatched' || r.exceptionType === 'sku_ambiguous') && (
               <>
                 <a onClick={() => void openCandModalOnly(r)}>{tr("查看候选")}</a>
-                <a onClick={() => openBind(r)}>{tr("绑定 SKU（候选）")}</a>
+                {canWriteOrders && writable(r) && <a onClick={() => openBind(r)}>{tr("绑定 SKU（候选）")}</a>}
               </>
             )}
-            {r.orderId &&
+            {canWriteOrders && writable(r) && r.orderId &&
               (r.exceptionType === 'insufficient_stock' ||
                 r.exceptionType === 'inventory_deduct_failed' ||
                 r.exceptionType === 'sku_unmatched') && (
@@ -501,7 +500,7 @@ export default function OrderExceptionsPage() {
                   <a>{tr("重试扣库存")}</a>
                 </Popconfirm>
               )}
-            {r.exceptionType === 'inventory_sync_failed' && (
+            {canWriteInventory && writable(r) && r.exceptionType === 'inventory_sync_failed' && (
               <Popconfirm
                 title={tr("重试该库存同步任务？")}
                 onConfirm={async () => {
@@ -528,6 +527,7 @@ export default function OrderExceptionsPage() {
             >
               {tr("详情")}
             </a>
+            {canWriteOrders && writable(r) && <>
             <a
               onClick={() => {
                 let remark = '';
@@ -579,11 +579,12 @@ export default function OrderExceptionsPage() {
             >
               <a>{tr("取消标记")}</a>
             </Popconfirm>
+            </>}
           </Space>
         ),
       },
     ],
-    [language, reload, shopOpts, openCandModalOnly, openBind, keywordFieldProps],
+    [language, user, readonly, canWriteOrders, canWriteInventory, canRetryTasks, reload, shopOpts, openCandModalOnly, openBind, keywordFieldProps],
   );
 
   return (
@@ -668,6 +669,8 @@ export default function OrderExceptionsPage() {
         }}
         locale={emptyLocale}
         request={async (params) => {
+          const sequence = ++listSequence.current;
+          setSummary(null);
           let handled: boolean | undefined;
           let ignored: boolean | undefined;
           const st = params.status as string | undefined;
@@ -718,6 +721,7 @@ export default function OrderExceptionsPage() {
             start: qp.start,
             end: qp.end,
           });
+          if (sequence !== listSequence.current) return { data: [], total: 0, success: false };
           setSummary(res.summary);
           return { data: res.list, total: res.total, success: true };
         }}

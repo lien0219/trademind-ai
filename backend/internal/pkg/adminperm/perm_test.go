@@ -148,3 +148,19 @@ func TestRoleMatrixRejectsUnknownWithoutRemovingAdministrator(t *testing.T) {
 		}
 	}
 }
+
+func TestOperableStoreIDsMatchSingleGrantChecks(t *testing.T) {
+	a, b, c := uuid.New(), uuid.New(), uuid.New()
+	p := &Principal{Role: RoleOperator, StoreGrants: []StoreGrant{
+		{StoreID: a, PermissionScope: "view"}, {StoreID: a, PermissionScope: "operate"},
+		{StoreID: b, PermissionScope: "manage"}, {StoreID: c, PermissionScope: " OPERATE "},
+	}}
+	ids := p.OperableStoreIDs()
+	if len(ids) != 2 || ids[0] != b || ids[1] != c || p.CanOperateStore(a) {
+		t.Fatal("mismatched writable shops")
+	}
+	p.Role = RoleReadonly
+	if ids := p.OperableStoreIDs(); ids == nil || len(ids) != 0 {
+		t.Fatal("readonly scope must be explicitly empty")
+	}
+}

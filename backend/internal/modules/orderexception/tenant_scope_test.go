@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"testing"
+	"time"
 
 	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
@@ -11,6 +12,8 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/order"
 	"github.com/trademind-ai/trademind/backend/internal/modules/ordersync"
+	"github.com/trademind-ai/trademind/backend/internal/modules/product"
+	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"gorm.io/gorm"
 )
 
@@ -22,7 +25,7 @@ func TestExceptionSourcesAndMarksAreTenantScoped(t *testing.T) {
 	if err := db.AutoMigrate(
 		&order.Order{}, &order.OrderItem{}, &order.OrderItemSKUMatch{},
 		&inventory.OrderInventoryEffect{}, &inventory.InventorySyncTask{},
-		&ordersync.OrderSyncTask{}, &OrderExceptionMark{},
+		&ordersync.OrderSyncTask{}, &OrderExceptionMark{}, &shop.Shop{}, &product.Product{}, &product.ProductSKU{},
 	); err != nil {
 		t.Fatal(err)
 	}
@@ -66,6 +69,12 @@ func TestExceptionSourcesAndMarksAreTenantScoped(t *testing.T) {
 		t.Fatal(err)
 	}
 	check(&ownerTenant, nil, 0)
+	yes := true
+	handled, err := svc.ListOrderExceptions(t.Context(), ListOrderExceptionsRequest{TenantID: &ownerTenant, Handled: &yes})
+	require.NoError(t, err)
+	require.Len(t, handled.List, 1)
+	require.Equal(t, StatusHandled, handled.List[0].Status)
+	require.Equal(t, int64(0), handled.Summary.TotalOpen)
 	var mark OrderExceptionMark
 	if err := db.Where("source_id = ?", item.ID.String()).First(&mark).Error; err != nil {
 		t.Fatal(err)
@@ -85,4 +94,31 @@ func TestExceptionSourcesAndMarksAreTenantScoped(t *testing.T) {
 	if !errors.Is(db.First(&mark, "id = ?", mark.ID).Error, gorm.ErrRecordNotFound) {
 		t.Fatal("owner tenant should delete its own mark")
 	}
+
+	require.ErrorIs(t, svc.UpsertMark(t.Context(), &ownerTenant, TypeSKUAmbiguous, SourceOrderItem, item.ID.String(), MarkIgnored, "", nil), gorm.ErrRecordNotFound)
+	syncs := make([]ordersync.OrderSyncTask, 133)
+	sid := uuid.New()
+	now := time.Now().UTC().Truncate(time.Second)
+	for i := range syncs {
+		syncs[i] = ordersync.OrderSyncTask{TenantID: ownerTenant, ShopID: sid, Platform: "mock", Status: ordersync.StatusPartialSuccess, ErrorMessage: "test partial"}
+		syncs[i].UpdatedAt = now
+	}
+	require.NoError(t, db.CreateInBatches(&syncs, 20).Error)
+	req := ListOrderExceptionsRequest{TenantID: &ownerTenant, AllowedShopIDs: []uuid.UUID{sid}, ExceptionType: TypeOrderSyncPartialFailed, Page: 7, PageSize: 20}
+	page, err := svc.ListOrderExceptions(t.Context(), req)
+	require.NoError(t, err)
+	require.EqualValues(t, 133, page.Total)
+	require.Equal(t, page.Total, page.Summary.OrderSyncPartial)
+	require.Len(t, page.List, 13)
+	detail, err := svc.GetOrderExceptionDetail(t.Context(), &ownerTenant, SourceOrderSyncTask, page.List[0].ID)
+	require.NoError(t, err)
+	require.Equal(t, page.List[0], *detail)
+	req.Keyword = "partial"
+	filtered, err := svc.ListOrderExceptions(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, page, filtered)
+	req.AllowedShopIDs = []uuid.UUID{}
+	empty, err := svc.ListOrderExceptions(t.Context(), req)
+	require.NoError(t, err)
+	require.Zero(t, empty.Total)
 }

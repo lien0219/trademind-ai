@@ -1,3 +1,4 @@
+import { permissionScopeKey } from '@/utils/shopActionAccess';
 import { useLanguage } from '@/i18n/useLanguage';
 import { tr, trFormat } from '@/i18n';
 import {
@@ -149,6 +150,11 @@ function sourceLabel(source: string) {
 }
 
 export default function OrderProfitsPage() {
+  const { user } = usePermission();
+  return <Workspace key={permissionScopeKey(user)} />;
+}
+
+function Workspace() {
   useLanguage();
   const { can } = usePermission();
   const canExport = can(PERMISSIONS.ORDER_PROFIT_EXPORT);

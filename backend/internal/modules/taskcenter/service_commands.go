@@ -49,7 +49,10 @@ func (s *Service) unifiedOne(ctx context.Context, tenantID int64, taskType strin
 			return zero, err
 		}
 		pids := productIDsFromCollect(&row)
-		titles := s.batchProductTitles(ctx, tenantID, pids)
+		titles, err := s.batchProductTitles(ctx, tenantID, pids)
+		if err != nil {
+			return zero, err
+		}
 		return mapCollectTask(&row, titles, ms, now), nil
 	case TaskTypeImage:
 		var row imagetask.ImageTask
@@ -60,44 +63,68 @@ func (s *Service) unifiedOne(ctx context.Context, tenantID int64, taskType strin
 		if row.ProductID != nil {
 			pids = append(pids, *row.ProductID)
 		}
-		titles := s.batchProductTitles(ctx, tenantID, pids)
+		titles, err := s.batchProductTitles(ctx, tenantID, pids)
+		if err != nil {
+			return zero, err
+		}
 		return mapImageTask(&row, titles, ms, now), nil
 	case TaskTypeOrderSync:
 		var row ordersync.OrderSyncTask
 		if err := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
-		names := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
+		names, err := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
+		if err != nil {
+			return zero, err
+		}
 		return mapOrderSyncTask(&row, names, ms, now), nil
 	case TaskTypeCustomerMessageSync:
 		var row customersync.CustomerMessageSyncTask
 		if err := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
-		names := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
+		names, err := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
+		if err != nil {
+			return zero, err
+		}
 		return mapCustomerMessageSyncTask(&row, names, ms, now), nil
 	case TaskTypeProductPublish:
 		var row productpublish.ProductPublishTask
 		if err := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
-		names := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
-		titles := s.batchProductTitles(ctx, tenantID, []uuid.UUID{row.ProductID})
+		names, err := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
+		if err != nil {
+			return zero, err
+		}
+		titles, err := s.batchProductTitles(ctx, tenantID, []uuid.UUID{row.ProductID})
+		if err != nil {
+			return zero, err
+		}
 		return mapProductPublishTask(&row, names, titles, ms, now), nil
 	case TaskTypeInventorySync:
 		var row inventory.InventorySyncTask
 		if err := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
-		names := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
-		titles := s.batchProductTitles(ctx, tenantID, []uuid.UUID{row.ProductID})
+		names, err := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
+		if err != nil {
+			return zero, err
+		}
+		titles, err := s.batchProductTitles(ctx, tenantID, []uuid.UUID{row.ProductID})
+		if err != nil {
+			return zero, err
+		}
 		return mapInventorySyncTask(&row, names, titles, ms, now), nil
 	case TaskTypeAIText:
 		var row aiproducttext.AIProductTextItem
 		if err := s.DB.WithContext(ctx).Where("id = ? AND product_id IN (SELECT id FROM products WHERE tenant_id = ? AND deleted_at IS NULL)", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
-		titles := s.batchProductTitles(ctx, tenantID, []uuid.UUID{row.ProductID})
+		titles, err := s.batchProductTitles(ctx, tenantID, []uuid.UUID{row.ProductID})
+		if err != nil {
+			return zero, err
+		}
 		dto := mapAIProductTextItem(&row, titles, ms, now)
 		dto.TenantID = tenantID
 		return dto, nil
@@ -107,13 +134,16 @@ func (s *Service) unifiedOne(ctx context.Context, tenantID int64, taskType strin
 			return zero, err
 		}
 		prodIDs := []uuid.UUID{row.ProductID}
-		titles := s.batchProductTitles(ctx, tenantID, prodIDs)
+		titles, err := s.batchProductTitles(ctx, tenantID, prodIDs)
+		if err != nil {
+			return zero, err
+		}
 		dto := mapAIProductImageItem(&row, titles, ms, now)
 		dto.TenantID = tenantID
 		return dto, nil
 	case TaskTypeCustomerFailure:
 		var row customerchat.CustomerFailureEvent
-		if err := s.DB.WithContext(ctx).Where("id = ? AND conversation_id IN (SELECT id FROM customer_conversations WHERE tenant_id = ?)", id, tenantID).First(&row).Error; err != nil {
+		if err := customerFailureScope(s.DB.WithContext(ctx), ListFailureParams{TenantID: tenantID}).Where("id=?", id).First(&row).Error; err != nil {
 			return zero, err
 		}
 		dto := mapCustomerFailureEvent(&row, ms, now)
@@ -223,7 +253,7 @@ func (s *Service) GetFailureDetail(c *gin.Context, taskTypeRaw string, id uuid.U
 			out.Extra["platform"] = row.Platform
 			mergeRecoveryExtra(out.Extra, row.Output)
 			var pub productpublish.ProductPublication
-			if err := s.DB.WithContext(ctx).Where("publish_task_id = ?", id).Take(&pub).Error; err == nil {
+			if err := s.DB.WithContext(ctx).Where("publish_task_id = ? AND tenant_id=?", id, tenantID).Take(&pub).Error; err == nil {
 				out.Extra["externalProductId"] = truncateRunes(pub.ExternalProductID, 256)
 			}
 		}
@@ -344,7 +374,7 @@ func (s *Service) RetryFailure(c *gin.Context, taskTypeRaw string, id uuid.UUID)
 		failedAudit := auditOpts
 		failedAudit.Action = "task_center.retry.completed"
 		failedAudit.Status = "failed"
-		failedAudit.Message = truncateRunes(fmt.Sprintf("taskType=%s id=%s error=%s", taskType, id.String(), err.Error()), 1000)
+		// Keep the task reference and outcome. Provider errors can contain request data.
 		if auditErr := s.writeRequiredAudit(c, failedAudit); auditErr != nil {
 			err = errors.Join(err, auditErr)
 		}
@@ -455,6 +485,12 @@ func sourceTableForType(taskType string) string {
 		return SourceTableProductPublishTasks
 	case TaskTypeInventorySync:
 		return SourceTableInventorySyncTasks
+	case TaskTypeAIText:
+		return SourceTableAIProductTextItems
+	case TaskTypeAIImage:
+		return SourceTableAIProductImageItems
+	case TaskTypeCustomerFailure:
+		return SourceTableCustomerFailureEvents
 	default:
 		return "unknown"
 	}

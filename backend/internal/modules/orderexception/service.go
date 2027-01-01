@@ -4,7 +4,6 @@ import (
 	"context"
 	"errors"
 	"fmt"
-	"sort"
 	"strings"
 	"time"
 
@@ -12,10 +11,10 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/order"
 	"github.com/trademind-ai/trademind/backend/internal/modules/ordersync"
-	"github.com/trademind-ai/trademind/backend/internal/modules/product"
-	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/security"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 // Service aggregates cross-table order exceptions for the admin workbench.
@@ -51,11 +50,6 @@ type aggRow struct {
 	updatedAt       time.Time
 }
 
-type markPair struct {
-	handled bool
-	ignored bool
-}
-
 func applyTenant(tx *gorm.DB, tenantID *int64, column string) *gorm.DB {
 	if tx == nil || tenantID == nil {
 		return tx
@@ -72,56 +66,6 @@ func derefTenant(tenantID *int64) int64 {
 		return 0
 	}
 	return *tenantID
-}
-
-func buildMarkIndex(rows []OrderExceptionMark) map[string]markPair {
-	out := map[string]markPair{}
-	for _, r := range rows {
-		k := markKey(r.ExceptionType, r.SourceType, r.SourceID)
-		mp := out[k]
-		if r.MarkType == MarkHandled {
-			mp.handled = true
-		}
-		if r.MarkType == MarkIgnored {
-			mp.ignored = true
-		}
-		out[k] = mp
-	}
-	return out
-}
-
-func markKey(exceptionType, sourceType, sourceID string) string {
-	return strings.TrimSpace(exceptionType) + "|" + strings.TrimSpace(sourceType) + "|" + strings.TrimSpace(sourceID)
-}
-
-// Only hydrate labels for the current page. A stale shop reference must
-// never resolve to a name from a different tenant.
-func (s *Service) shopNames(ctx context.Context, tenantID *int64, rows []aggRow) map[uuid.UUID]string {
-	if tenantID == nil {
-		return nil
-	}
-	ids := make([]uuid.UUID, 0, len(rows))
-	names := make(map[uuid.UUID]string)
-	for _, row := range rows {
-		if id := row.shopID; id != nil && *id != uuid.Nil {
-			if _, seen := names[*id]; !seen {
-				ids = append(ids, *id)
-				names[*id] = ""
-			}
-		}
-	}
-	if len(ids) == 0 {
-		return nil
-	}
-	var shops []shop.Shop
-	if err := s.DB.WithContext(ctx).Select("id", "shop_name").
-		Where("tenant_id = ? AND id IN ?", *tenantID, ids).Find(&shops).Error; err != nil {
-		return nil
-	}
-	for _, row := range shops {
-		names[row.ID] = strings.TrimSpace(row.ShopName)
-	}
-	return names
 }
 
 // ListOrderExceptions aggregates exceptions from local tables (no platform HTTP).
@@ -147,242 +91,20 @@ func (s *Service) ListOrderExceptions(ctx context.Context, req ListOrderExceptio
 		}
 	}
 
-	var markRows []OrderExceptionMark
-	markTx := s.DB.WithContext(ctx)
-	markTx = applyTenant(markTx, req.TenantID, "tenant_id")
-	if err := markTx.Find(&markRows).Error; err != nil {
-		return nil, err
+	if req.TenantID == nil || *req.TenantID < 0 {
+		return nil, errors.New("orderexception: missing scope")
 	}
-	marks := buildMarkIndex(markRows)
-
-	var rows []aggRow
-	seen := map[string]bool{}
-	add := func(r aggRow) {
-		key := markKey(r.exceptionType, r.sourceType, r.sourceID.String())
-		if !seen[key] {
-			rows = append(rows, r)
-			seen[key] = true
-		}
+	if req.AllowedShopIDs != nil && len(req.AllowedShopIDs) == 0 {
+		return &ListOrderExceptionsResult{List: []OrderExceptionDTO{}}, nil
 	}
-	if req.ExceptionType == "" || req.ExceptionType == TypeSKUUnmatched {
-		xs, err := s.collectSKUUnmatched(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		for _, x := range xs {
-			add(x)
-		}
-	}
-	if req.ExceptionType == "" || req.ExceptionType == TypeSKUAmbiguous {
-		xs, err := s.collectSKUAmbiguous(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		for _, x := range xs {
-			add(x)
-		}
-	}
-	if req.ExceptionType == "" || req.ExceptionType == TypeInsufficientStock || req.ExceptionType == TypeInventoryDeductFailed {
-		for _, effectType := range []string{inventory.EffectTypeReserve, inventory.EffectTypeDeduct} {
-			xs, err := s.collectInventoryEffects(ctx, req, effectType)
-			if err != nil {
-				return nil, err
-			}
-			for _, x := range xs {
-				add(x)
-			}
-		}
-	}
-	if req.ExceptionType == "" || req.ExceptionType == TypeInventoryRestoreFailed {
-		xs, err := s.collectInventoryEffects(ctx, req, inventory.EffectTypeRestore)
-		if err != nil {
-			return nil, err
-		}
-		for _, x := range xs {
-			add(x)
-		}
-	}
-	if req.ExceptionType == "" || req.ExceptionType == TypeInventorySyncFailed {
-		xs, err := s.collectInventorySyncFailed(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		for _, x := range xs {
-			add(x)
-		}
-	}
-	if req.ExceptionType == "" || req.ExceptionType == TypeOrderSyncPartialFailed {
-		xs, err := s.collectOrderSyncPartialFailed(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		for _, x := range xs {
-			add(x)
-		}
-	}
-
-	sum := ExceptionSummaryDTO{}
-	rows = filterAllowedShopRows(rows, req.AllowedShopIDs)
-	for _, r := range rows {
-		mp := marks[markKey(r.exceptionType, r.sourceType, r.sourceID.String())]
-		if mp.handled || mp.ignored || req.Start != nil && r.createdAt.Before(*req.Start) || req.End != nil && r.createdAt.After(*req.End) {
-			continue
-		}
-		sum.TotalOpen++
-		switch r.exceptionType {
-		case TypeSKUUnmatched:
-			sum.SKUUnmatched++
-		case TypeSKUAmbiguous:
-			sum.SKUAmbiguous++
-		case TypeInsufficientStock:
-			sum.InsufficientStock++
-		case TypeInventoryDeductFailed:
-			sum.InventoryDeductFailed++
-		case TypeInventoryRestoreFailed:
-			sum.InventoryRestoreFailed++
-		case TypeInventorySyncFailed:
-			sum.InventorySyncFailed++
-		case TypeOrderSyncPartialFailed:
-			sum.OrderSyncPartial++
-		}
-	}
-
-	filtered := filterAggRows(rows, marks, req)
-	sortAggRows(filtered)
-
-	total := int64(len(filtered))
-	start := (page - 1) * ps
-	end := start + ps
-	if start > len(filtered) {
-		start = len(filtered)
-	}
-	if end > len(filtered) {
-		end = len(filtered)
-	}
-	pageRows := filtered[start:end]
-
-	names := s.shopNames(ctx, req.TenantID, pageRows)
-	out := make([]OrderExceptionDTO, 0, len(pageRows))
-	for _, r := range pageRows {
-		dto := exceptionToDTO(r, names)
-		mp := marks[markKey(r.exceptionType, r.sourceType, r.sourceID.String())]
-		dto.Handled = mp.handled
-		dto.Ignored = mp.ignored
-		switch {
-		case mp.handled:
-			dto.Status = StatusHandled
-		case mp.ignored:
-			dto.Status = StatusIgnored
-		default:
-			dto.Status = StatusOpen
-		}
-		out = append(out, dto)
-	}
-
-	return &ListOrderExceptionsResult{
-		List:    out,
-		Total:   total,
-		Summary: sum,
-	}, nil
+	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (*ListOrderExceptionsResult, error) {
+		svc := *s
+		svc.DB = tx
+		return svc.listPage(ctx, req, page, ps)
+	})
 }
 
-func filterAggRows(rows []aggRow, marks map[string]markPair, req ListOrderExceptionsRequest) []aggRow {
-	var out []aggRow
-	kw := strings.ToLower(strings.TrimSpace(req.Keyword))
-
-	showHandled := req.Handled != nil && *req.Handled
-	showIgnored := req.Ignored != nil && *req.Ignored
-	defaultOpen := !(showHandled || showIgnored)
-
-	for _, r := range rows {
-		if !shopAllowed(r.shopID, req.AllowedShopIDs) {
-			continue
-		}
-		mp := marks[markKey(r.exceptionType, r.sourceType, r.sourceID.String())]
-		if defaultOpen && (mp.handled || mp.ignored) {
-			continue
-		}
-		if showHandled && !mp.handled {
-			continue
-		}
-		if showIgnored && !mp.ignored {
-			continue
-		}
-
-		if req.Severity != "" && !strings.EqualFold(req.Severity, r.severity) {
-			continue
-		}
-		if req.Platform != "" && !strings.EqualFold(req.Platform, r.platform) {
-			continue
-		}
-		if req.ShopID != "" {
-			sid, err := uuid.Parse(strings.TrimSpace(req.ShopID))
-			if err != nil || r.shopID == nil || *r.shopID != sid {
-				continue
-			}
-		}
-		if req.OrderID != "" {
-			oid, err := uuid.Parse(strings.TrimSpace(req.OrderID))
-			if err != nil || r.orderID != oid {
-				continue
-			}
-		}
-		if req.ExceptionType != "" && !strings.EqualFold(req.ExceptionType, r.exceptionType) {
-			continue
-		}
-		if kw != "" {
-			hay := strings.ToLower(strings.Join([]string{
-				r.orderNo, r.externalOrderID, r.externalItemID, r.externalSKUID,
-				r.skuCode, r.productTitle, r.localSKUCode, r.errorMessage,
-			}, " "))
-			if !strings.Contains(hay, kw) {
-				continue
-			}
-		}
-		if req.Start != nil && r.createdAt.Before(*req.Start) {
-			continue
-		}
-		if req.End != nil && r.createdAt.After(*req.End) {
-			continue
-		}
-		out = append(out, r)
-	}
-	return out
-}
-
-func filterAllowedShopRows(rows []aggRow, allowed []uuid.UUID) []aggRow {
-	if allowed == nil {
-		return rows
-	}
-	out := make([]aggRow, 0, len(rows))
-	for _, r := range rows {
-		if shopAllowed(r.shopID, allowed) {
-			out = append(out, r)
-		}
-	}
-	return out
-}
-
-func shopAllowed(shopID *uuid.UUID, allowed []uuid.UUID) bool {
-	if allowed == nil {
-		return true
-	}
-	if shopID == nil || *shopID == uuid.Nil {
-		return false
-	}
-	for _, id := range allowed {
-		if id == *shopID {
-			return true
-		}
-	}
-	return false
-}
-
-func sortAggRows(rows []aggRow) {
-	sort.SliceStable(rows, func(i, j int) bool { return rows[i].updatedAt.After(rows[j].updatedAt) })
-}
-
-func exceptionToDTO(r aggRow, names map[uuid.UUID]string) OrderExceptionDTO {
+func exceptionToDTO(r aggRow) OrderExceptionDTO {
 	d := OrderExceptionDTO{
 		ID:              r.sourceID.String(),
 		ExceptionType:   r.exceptionType,
@@ -440,372 +162,11 @@ func exceptionToDTO(r aggRow, names map[uuid.UUID]string) OrderExceptionDTO {
 	}
 	if r.shopID != nil && *r.shopID != uuid.Nil {
 		d.ShopID = r.shopID.String()
-		d.ShopName = names[*r.shopID]
 	}
 	if r.orderItemID != nil {
 		d.OrderItemID = r.orderItemID.String()
 	}
 	return d
-}
-
-func (s *Service) collectSKUUnmatched(ctx context.Context, req ListOrderExceptionsRequest) ([]aggRow, error) {
-	if s == nil || s.DB == nil {
-		return nil, nil
-	}
-	orderItem := &order.OrderItem{}
-	if !s.DB.Migrator().HasTable(orderItem) {
-		return nil, nil
-	}
-	if !s.DB.Migrator().HasColumn(orderItem, "product_sku_id") || !s.DB.Migrator().HasColumn(orderItem, "external_sku_id") {
-		return nil, nil
-	}
-	type hit struct {
-		MatchID      *uuid.UUID `gorm:"column:match_id"`
-		OrderItemID  uuid.UUID  `gorm:"column:order_item_id"`
-		OrderID      uuid.UUID  `gorm:"column:order_id"`
-		Platform     string     `gorm:"column:platform"`
-		ShopID       *uuid.UUID `gorm:"column:shop_id"`
-		OrderNo      string     `gorm:"column:order_no"`
-		ExternalOID  *string    `gorm:"column:external_order_id"`
-		ExternalItem *string    `gorm:"column:external_item_id"`
-		ExternalSKU  *string    `gorm:"column:external_sku_id"`
-		SKUCodeCol   string     `gorm:"column:sku_code"`
-		SellerSKU    string     `gorm:"column:seller_sku"`
-		ProductTitle string     `gorm:"column:product_title"`
-		Quantity     int        `gorm:"column:quantity"`
-		ItemCreated  time.Time  `gorm:"column:item_created"`
-		ItemUpdated  time.Time  `gorm:"column:item_updated"`
-		MCreated     time.Time  `gorm:"column:m_created"`
-		MUpdated     time.Time  `gorm:"column:m_updated"`
-	}
-	q := `
-SELECT
-  m.id AS match_id,
-  oi.id AS order_item_id,
-  o.id AS order_id,
-  o.platform AS platform,
-  o.shop_id AS shop_id,
-  o.order_no AS order_no,
-  o.external_order_id AS external_order_id,
-  oi.external_item_id AS external_item_id,
-  oi.external_sku_id AS external_sku_id,
-  oi.sku_code AS sku_code,
-  oi.seller_sku AS seller_sku,
-  oi.product_title AS product_title,
-  oi.quantity AS quantity,
-  oi.created_at AS item_created, oi.updated_at AS item_updated,
-  m.created_at AS m_created, m.updated_at AS m_updated
-` + unmatchedFrom
-	args := []any{}
-	if req.TenantID != nil {
-		q += ` AND o.tenant_id = ?`
-		args = append(args, *req.TenantID)
-	}
-	if req.Platform != "" {
-		q += ` AND LOWER(o.platform) = ?`
-		args = append(args, strings.ToLower(strings.TrimSpace(req.Platform)))
-	}
-	if req.ShopID != "" {
-		if sid, err := uuid.Parse(strings.TrimSpace(req.ShopID)); err == nil {
-			q += ` AND o.shop_id = ?`
-			args = append(args, sid)
-		}
-	}
-	if req.OrderID != "" {
-		if oid, err := uuid.Parse(strings.TrimSpace(req.OrderID)); err == nil {
-			q += ` AND o.id = ?`
-			args = append(args, oid)
-		}
-	}
-
-	var hits []hit
-	if err := s.DB.WithContext(ctx).Raw(q, args...).Scan(&hits).Error; err != nil {
-		return nil, err
-	}
-	out := make([]aggRow, 0, len(hits))
-	for _, h := range hits {
-		srcType := SourceOrderItemSKUMatch
-		var srcID uuid.UUID
-		if h.MatchID != nil && *h.MatchID != uuid.Nil {
-			srcID = *h.MatchID
-		} else {
-			srcType = SourceOrderItem
-			srcID = h.OrderItemID
-			h.MCreated, h.MUpdated = h.ItemCreated, h.ItemUpdated
-		}
-		extOid := ""
-		if h.ExternalOID != nil {
-			extOid = strings.TrimSpace(*h.ExternalOID)
-		}
-		sc := strings.TrimSpace(h.SKUCodeCol)
-		if sc == "" {
-			sc = strings.TrimSpace(h.SellerSKU)
-		}
-		out = append(out, aggRow{
-			exceptionType:   TypeSKUUnmatched,
-			severity:        SeverityHigh,
-			sourceType:      srcType,
-			sourceID:        srcID,
-			orderID:         h.OrderID,
-			orderItemID:     &h.OrderItemID,
-			platform:        strings.TrimSpace(h.Platform),
-			shopID:          h.ShopID,
-			orderNo:         strings.TrimSpace(h.OrderNo),
-			externalOrderID: extOid,
-			externalItemID:  derefStr(h.ExternalItem),
-			externalSKUID:   derefStr(h.ExternalSKU),
-			skuCode:         sc,
-			productTitle:    strings.TrimSpace(h.ProductTitle),
-			quantity:        h.Quantity,
-			suggestedAction: "请人工绑定本地 SKU，绑定后可重新扣减库存。",
-			createdAt:       h.MCreated,
-			updatedAt:       h.MUpdated,
-		})
-	}
-	return out, nil
-}
-
-func (s *Service) collectSKUAmbiguous(ctx context.Context, req ListOrderExceptionsRequest) ([]aggRow, error) {
-	var matches []order.OrderItemSKUMatch
-	tx := s.DB.WithContext(ctx).Model(&order.OrderItemSKUMatch{}).
-		Joins("JOIN orders o ON o.id = order_item_sku_matches.order_id AND o.deleted_at IS NULL").
-		Where("order_item_sku_matches.match_status = ?", order.MatchStatusAmbiguous)
-	if req.TenantID != nil {
-		tx = tx.Where("o.tenant_id = ?", *req.TenantID)
-	}
-	if req.Platform != "" {
-		tx = tx.Where("LOWER(order_item_sku_matches.platform) = ?", strings.ToLower(strings.TrimSpace(req.Platform)))
-	}
-	if req.ShopID != "" {
-		if sid, err := uuid.Parse(strings.TrimSpace(req.ShopID)); err == nil {
-			tx = tx.Where("o.shop_id = ?", sid)
-		}
-	}
-	if req.OrderID != "" {
-		if oid, err := uuid.Parse(strings.TrimSpace(req.OrderID)); err == nil {
-			tx = tx.Where("order_item_sku_matches.order_id = ?", oid)
-		}
-	}
-	if err := tx.Find(&matches).Error; err != nil {
-		return nil, err
-	}
-	out := make([]aggRow, 0, len(matches))
-	for _, m := range matches {
-		var o order.Order
-		orderTx := s.DB.WithContext(ctx).Where("id = ? AND deleted_at IS NULL", m.OrderID)
-		orderTx = applyTenant(orderTx, req.TenantID, "tenant_id")
-		_ = orderTx.First(&o).Error
-		var oi order.OrderItem
-		itemTx := s.DB.WithContext(ctx).Where("id = ?", m.OrderItemID)
-		if req.TenantID != nil {
-			itemTx = itemTx.Joins("JOIN orders ON orders.id = order_items.order_id AND orders.tenant_id = ? AND orders.deleted_at IS NULL", *req.TenantID)
-		}
-		_ = itemTx.First(&oi).Error
-		extOid := ""
-		if o.ExternalOrderID != nil {
-			extOid = strings.TrimSpace(*o.ExternalOrderID)
-		}
-		sc := strings.TrimSpace(m.SKUCode)
-		if sc == "" {
-			sc = strings.TrimSpace(m.SellerSKU)
-		}
-		oiid := m.OrderItemID
-		out = append(out, aggRow{
-			exceptionType:   TypeSKUAmbiguous,
-			severity:        SeverityMedium,
-			sourceType:      SourceOrderItemSKUMatch,
-			sourceID:        m.ID,
-			orderID:         m.OrderID,
-			orderItemID:     &oiid,
-			platform:        strings.TrimSpace(m.Platform),
-			shopID:          o.ShopID,
-			orderNo:         strings.TrimSpace(o.OrderNo),
-			externalOrderID: extOid,
-			externalItemID:  derefStr(m.ExternalItemID),
-			externalSKUID:   derefStr(m.ExternalSKUID),
-			skuCode:         sc,
-			productTitle:    strings.TrimSpace(oi.ProductTitle),
-			quantity:        oi.Quantity,
-			suggestedAction: "请确认候选 SKU 后人工绑定。",
-			createdAt:       m.CreatedAt,
-			updatedAt:       m.UpdatedAt,
-		})
-	}
-	return out, nil
-}
-
-func (s *Service) collectInventoryEffects(ctx context.Context, req ListOrderExceptionsRequest, effectType string) ([]aggRow, error) {
-	var effects []inventory.OrderInventoryEffect
-	tx := s.DB.WithContext(ctx).Model(&inventory.OrderInventoryEffect{}).
-		Where("effect_type = ? AND status = ?", effectType, inventory.InventoryEffectFailed)
-	if req.TenantID != nil {
-		tx = tx.Where("tenant_id = ?", *req.TenantID)
-	}
-	if req.OrderID != "" {
-		if oid, err := uuid.Parse(strings.TrimSpace(req.OrderID)); err == nil {
-			tx = tx.Where("order_id = ?", oid)
-		}
-	}
-	if err := tx.Find(&effects).Error; err != nil {
-		return nil, err
-	}
-	out := make([]aggRow, 0, len(effects))
-	for _, e := range effects {
-		var o order.Order
-		orderTx := s.DB.WithContext(ctx).Where("id = ? AND deleted_at IS NULL", e.OrderID)
-		orderTx = applyTenant(orderTx, req.TenantID, "tenant_id")
-		if err := orderTx.First(&o).Error; err != nil {
-			continue
-		}
-		if req.Platform != "" && !strings.EqualFold(req.Platform, o.Platform) {
-			continue
-		}
-		if req.ShopID != "" {
-			sid, err := uuid.Parse(strings.TrimSpace(req.ShopID))
-			if err != nil || o.ShopID == nil || *o.ShopID != sid {
-				continue
-			}
-		}
-		var oi order.OrderItem
-		itemTx := s.DB.WithContext(ctx).Where("id = ?", e.OrderItemID)
-		if req.TenantID != nil {
-			itemTx = itemTx.Joins("JOIN orders ON orders.id = order_items.order_id AND orders.tenant_id = ? AND orders.deleted_at IS NULL", *req.TenantID)
-		}
-		_ = itemTx.First(&oi).Error
-		extOid := ""
-		if o.ExternalOrderID != nil {
-			extOid = strings.TrimSpace(*o.ExternalOrderID)
-		}
-		exType := TypeInventoryDeductFailed
-		sev := SeverityHigh
-		suggest := "请检查本地库存，调整库存后重新扣减。"
-		msg := strings.TrimSpace(e.ErrorMessage)
-		if effectType == inventory.EffectTypeRestore {
-			exType = TypeInventoryRestoreFailed
-			sev = SeverityMedium
-			suggest = "请核对库存流水与订单状态，必要时人工恢复或重试。"
-		} else if strings.Contains(strings.ToLower(msg), "insufficient") {
-			exType = TypeInsufficientStock
-		}
-		psku := ""
-		ar := aggRow{
-			exceptionType:   exType,
-			severity:        sev,
-			sourceType:      SourceOrderInventoryEffect,
-			sourceID:        e.ID,
-			orderID:         e.OrderID,
-			orderItemID:     &e.OrderItemID,
-			platform:        strings.TrimSpace(o.Platform),
-			shopID:          o.ShopID,
-			orderNo:         strings.TrimSpace(o.OrderNo),
-			externalOrderID: extOid,
-			externalItemID:  derefStr(oi.ExternalItemID),
-			externalSKUID:   derefStr(oi.ExternalSKUID),
-			skuCode:         strings.TrimSpace(oi.SKUCode),
-			productTitle:    strings.TrimSpace(oi.ProductTitle),
-			quantity:        e.Quantity,
-			errorMessage:    clampExcMsg(msg),
-			suggestedAction: suggest,
-			createdAt:       e.CreatedAt,
-			updatedAt:       e.UpdatedAt,
-		}
-		if e.ProductSKUID != uuid.Nil && e.ProductSKUID != inventory.NilInventorySKUUID {
-			psku = e.ProductSKUID.String()
-			ar.productSKUID = psku
-			var loc product.ProductSKU
-			locTx := s.DB.WithContext(ctx).Joins("JOIN products ON products.id = product_skus.product_id AND products.deleted_at IS NULL").Where("product_skus.id = ?", e.ProductSKUID)
-			if req.TenantID != nil {
-				locTx = locTx.Where("products.tenant_id = ?", *req.TenantID)
-			}
-			if err := locTx.First(&loc).Error; err == nil {
-				ar.localSKUCode = strings.TrimSpace(loc.SKUCode)
-				ar.productID = loc.ProductID.String()
-			}
-		}
-		out = append(out, ar)
-	}
-	return out, nil
-}
-
-func (s *Service) collectInventorySyncFailed(ctx context.Context, req ListOrderExceptionsRequest) ([]aggRow, error) {
-	if s == nil || s.DB == nil {
-		return nil, nil
-	}
-	dst := &inventory.InventorySyncTask{}
-	if !s.DB.Migrator().HasTable(dst) {
-		return nil, nil
-	}
-
-	var tasks []inventory.InventorySyncTask
-	tx := s.DB.WithContext(ctx).Model(dst).Where("status = ?", inventory.StatusFailed)
-	if req.TenantID != nil {
-		tx = tx.Where("tenant_id = ?", *req.TenantID)
-	}
-
-	// When SKU linkage columns exist, only surface failures tied to successful order deducts.
-	hasTaskSKU := s.DB.Migrator().HasColumn(dst, "product_sku_id")
-	hasEffectSKU := s.DB.Migrator().HasTable(&inventory.OrderInventoryEffect{}) &&
-		s.DB.Migrator().HasColumn(&inventory.OrderInventoryEffect{}, "product_sku_id")
-	if hasTaskSKU && hasEffectSKU {
-		tx = tx.Where("product_sku_id IS NOT NULL").Where(deductedSKU, inventory.EffectTypeDeduct, inventory.InventoryEffectSuccess)
-	}
-
-	if req.Platform != "" {
-		tx = tx.Where("LOWER(platform) = ?", strings.ToLower(strings.TrimSpace(req.Platform)))
-	}
-	if req.ShopID != "" {
-		if sid, err := uuid.Parse(strings.TrimSpace(req.ShopID)); err == nil {
-			tx = tx.Where("shop_id = ?", sid)
-		}
-	}
-	if err := tx.Find(&tasks).Error; err != nil {
-		return nil, err
-	}
-	out := make([]aggRow, 0, len(tasks))
-	for _, t := range tasks {
-		pid := t.ProductID.String()
-		psku := ""
-		if t.ProductSKUID != nil {
-			psku = t.ProductSKUID.String()
-		}
-		ptitle := ""
-		lcode := ""
-		if t.ProductSKUID != nil {
-			var loc product.ProductSKU
-			locTx := s.DB.WithContext(ctx).Joins("JOIN products ON products.id = product_skus.product_id AND products.deleted_at IS NULL").Where("product_skus.id = ?", *t.ProductSKUID)
-			if req.TenantID != nil {
-				locTx = locTx.Where("products.tenant_id = ?", *req.TenantID)
-			}
-			if err := locTx.First(&loc).Error; err == nil {
-				lcode = strings.TrimSpace(loc.SKUCode)
-				var pr product.Product
-				prTx := s.DB.WithContext(ctx).Where("id = ? AND deleted_at IS NULL", loc.ProductID)
-				prTx = applyTenant(prTx, req.TenantID, "tenant_id")
-				if err := prTx.First(&pr).Error; err == nil {
-					ptitle = strings.TrimSpace(pr.Title)
-				}
-			}
-		}
-		out = append(out, aggRow{
-			exceptionType:   TypeInventorySyncFailed,
-			severity:        SeverityMedium,
-			sourceType:      SourceInventorySyncTask,
-			sourceID:        t.ID,
-			orderID:         uuid.Nil,
-			orderItemID:     nil,
-			platform:        strings.TrimSpace(t.Platform),
-			shopID:          &t.ShopID,
-			productID:       pid,
-			productSKUID:    psku,
-			productTitle:    ptitle,
-			localSKUCode:    lcode,
-			errorMessage:    clampExcMsg(t.ErrorMessage),
-			suggestedAction: "请检查平台库存同步配置或在库存同步任务页重试。",
-			createdAt:       t.CreatedAt,
-			updatedAt:       t.UpdatedAt,
-		})
-	}
-	return out, nil
 }
 
 func clampExcMsg(s string) string {
@@ -816,247 +177,71 @@ func clampExcMsg(s string) string {
 	return s
 }
 
-func derefStr(p *string) string {
-	if p == nil {
-		return ""
-	}
-	return strings.TrimSpace(*p)
-}
-
-// GetOrderExceptionDetail loads one exception row by source.
 func (s *Service) GetOrderExceptionDetail(ctx context.Context, tenantID *int64, sourceType, sourceID string) (*OrderExceptionDTO, error) {
-	if s == nil || s.DB == nil {
-		return nil, fmt.Errorf("orderexception: unavailable")
+	id, err := uuid.Parse(strings.TrimSpace(sourceID))
+	if err != nil || id == uuid.Nil {
+		return nil, gorm.ErrRecordNotFound
 	}
-	sid, err := uuid.Parse(strings.TrimSpace(sourceID))
+	keys, err := s.candidates(ctx, ListOrderExceptionsRequest{TenantID: tenantID})
 	if err != nil {
-		return nil, fmt.Errorf("invalid sourceId")
-	}
-	st := strings.TrimSpace(sourceType)
-
-	var markRows []OrderExceptionMark
-	markTx := applyTenant(s.DB.WithContext(ctx), tenantID, "tenant_id")
-	if err := markTx.Where("source_type = ? AND source_id = ?", st, sid.String()).Find(&markRows).Error; err != nil {
 		return nil, err
 	}
-	marks := buildMarkIndex(markRows)
-	detail := func(r aggRow) *OrderExceptionDTO {
-		d := exceptionToDTO(r, s.shopNames(ctx, tenantID, []aggRow{r}))
-		applyMarkDTO(&d, marks)
-		return &d
+	keys = keys.Where("exc.source_type=? AND exc.source_id=?", strings.TrimSpace(sourceType), id)
+	rows, err := s.hydrate(ctx, keys.Limit(1), *tenantID, true)
+	if err != nil {
+		return nil, err
 	}
-
-	switch st {
-	case SourceOrderItemSKUMatch:
-		var m order.OrderItemSKUMatch
-		matchTx := s.DB.WithContext(ctx).Where("order_item_sku_matches.id = ?", sid)
-		if tenantID != nil {
-			matchTx = matchTx.Joins("JOIN orders ON orders.id = order_item_sku_matches.order_id AND orders.tenant_id = ? AND orders.deleted_at IS NULL", *tenantID)
-		}
-		if err := matchTx.First(&m).Error; err != nil {
-			return nil, err
-		}
-		r, err := s.rowFromSKUMatch(ctx, tenantID, m)
-		if err != nil {
-			return nil, err
-		}
-		return detail(r), nil
-	case SourceOrderItem:
-		var oi order.OrderItem
-		itemTx := s.DB.WithContext(ctx).Where("order_items.id = ?", sid)
-		if tenantID != nil {
-			itemTx = itemTx.Joins("JOIN orders ON orders.id = order_items.order_id AND orders.tenant_id = ? AND orders.deleted_at IS NULL", *tenantID)
-		}
-		if err := itemTx.First(&oi).Error; err != nil {
-			return nil, err
-		}
-		r, err := s.rowFromOrderItem(ctx, tenantID, oi)
-		if err != nil {
-			return nil, err
-		}
-		return detail(r), nil
-	case SourceOrderInventoryEffect:
-		var e inventory.OrderInventoryEffect
-		effectTx := s.DB.WithContext(ctx).Where("id = ?", sid)
-		effectTx = applyTenant(effectTx, tenantID, "tenant_id")
-		if err := effectTx.First(&e).Error; err != nil {
-			return nil, err
-		}
-		req := ListOrderExceptionsRequest{TenantID: tenantID}
-		xs, err := s.collectInventoryEffects(ctx, req, e.EffectType)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range xs {
-			if r.sourceID == e.ID {
-				return detail(r), nil
-			}
-		}
+	if len(rows) == 0 {
 		return nil, gorm.ErrRecordNotFound
-	case SourceInventorySyncTask:
-		var t inventory.InventorySyncTask
-		taskTx := s.DB.WithContext(ctx).Where("id = ?", sid)
-		taskTx = applyTenant(taskTx, tenantID, "tenant_id")
-		if err := taskTx.First(&t).Error; err != nil {
-			return nil, err
-		}
-		if t.Status != inventory.StatusFailed || t.ProductSKUID == nil {
-			return nil, gorm.ErrRecordNotFound
-		}
-		req := ListOrderExceptionsRequest{TenantID: tenantID}
-		xs, err := s.collectInventorySyncFailed(ctx, req)
-		if err != nil {
-			return nil, err
-		}
-		for _, r := range xs {
-			if r.sourceID == t.ID {
-				return detail(r), nil
-			}
-		}
-		return nil, gorm.ErrRecordNotFound
-	default:
-		return nil, fmt.Errorf("unsupported sourceType")
 	}
-}
-
-func applyMarkDTO(d *OrderExceptionDTO, marks map[string]markPair) {
-	mp := marks[markKey(d.ExceptionType, d.SourceType, d.SourceID)]
-	d.Handled = mp.handled
-	d.Ignored = mp.ignored
-	switch {
-	case mp.handled:
-		d.Status = StatusHandled
-	case mp.ignored:
-		d.Status = StatusIgnored
-	default:
-		d.Status = StatusOpen
-	}
-}
-
-func (s *Service) rowFromSKUMatch(ctx context.Context, tenantID *int64, m order.OrderItemSKUMatch) (aggRow, error) {
-	var o order.Order
-	orderTx := s.DB.WithContext(ctx).Where("id = ? AND deleted_at IS NULL", m.OrderID)
-	orderTx = applyTenant(orderTx, tenantID, "tenant_id")
-	if err := orderTx.First(&o).Error; err != nil {
-		return aggRow{}, err
-	}
-	var oi order.OrderItem
-	if err := s.DB.WithContext(ctx).First(&oi, "id = ?", m.OrderItemID).Error; err != nil {
-		return aggRow{}, err
-	}
-	switch m.MatchStatus {
-	case order.MatchStatusMatched, order.MatchStatusManualBound:
-		return aggRow{}, gorm.ErrRecordNotFound
-	default:
-		break
-	}
-	extOid := ""
-	if o.ExternalOrderID != nil {
-		extOid = strings.TrimSpace(*o.ExternalOrderID)
-	}
-	sc := strings.TrimSpace(m.SKUCode)
-	if sc == "" {
-		sc = strings.TrimSpace(m.SellerSKU)
-	}
-	oiid := m.OrderItemID
-	switch m.MatchStatus {
-	case order.MatchStatusAmbiguous:
-		return aggRow{
-			exceptionType:   TypeSKUAmbiguous,
-			severity:        SeverityMedium,
-			sourceType:      SourceOrderItemSKUMatch,
-			sourceID:        m.ID,
-			orderID:         m.OrderID,
-			orderItemID:     &oiid,
-			platform:        strings.TrimSpace(m.Platform),
-			shopID:          o.ShopID,
-			orderNo:         strings.TrimSpace(o.OrderNo),
-			externalOrderID: extOid,
-			externalItemID:  derefStr(m.ExternalItemID),
-			externalSKUID:   derefStr(m.ExternalSKUID),
-			skuCode:         sc,
-			productTitle:    strings.TrimSpace(oi.ProductTitle),
-			quantity:        oi.Quantity,
-			suggestedAction: "请确认候选 SKU 后人工绑定。",
-			createdAt:       m.CreatedAt,
-			updatedAt:       m.UpdatedAt,
-		}, nil
-	default:
-		return aggRow{
-			exceptionType:   TypeSKUUnmatched,
-			severity:        SeverityHigh,
-			sourceType:      SourceOrderItemSKUMatch,
-			sourceID:        m.ID,
-			orderID:         m.OrderID,
-			orderItemID:     &oiid,
-			platform:        strings.TrimSpace(m.Platform),
-			shopID:          o.ShopID,
-			orderNo:         strings.TrimSpace(o.OrderNo),
-			externalOrderID: extOid,
-			externalItemID:  derefStr(m.ExternalItemID),
-			externalSKUID:   derefStr(m.ExternalSKUID),
-			skuCode:         sc,
-			productTitle:    strings.TrimSpace(oi.ProductTitle),
-			quantity:        oi.Quantity,
-			suggestedAction: "请人工绑定本地 SKU，绑定后可重新扣减库存。",
-			createdAt:       m.CreatedAt,
-			updatedAt:       m.UpdatedAt,
-		}, nil
-	}
-}
-
-func (s *Service) rowFromOrderItem(ctx context.Context, tenantID *int64, oi order.OrderItem) (aggRow, error) {
-	var o order.Order
-	orderTx := s.DB.WithContext(ctx).Where("id = ? AND deleted_at IS NULL", oi.OrderID)
-	orderTx = applyTenant(orderTx, tenantID, "tenant_id")
-	if err := orderTx.First(&o).Error; err != nil {
-		return aggRow{}, err
-	}
-	extOid := ""
-	if o.ExternalOrderID != nil {
-		extOid = strings.TrimSpace(*o.ExternalOrderID)
-	}
-	sc := strings.TrimSpace(oi.SKUCode)
-	if sc == "" {
-		sc = strings.TrimSpace(oi.SellerSKU)
-	}
-	oiid := oi.ID
-	return aggRow{
-		exceptionType:   TypeSKUUnmatched,
-		severity:        SeverityHigh,
-		sourceType:      SourceOrderItem,
-		sourceID:        oi.ID,
-		orderID:         oi.OrderID,
-		orderItemID:     &oiid,
-		platform:        strings.TrimSpace(o.Platform),
-		shopID:          o.ShopID,
-		orderNo:         strings.TrimSpace(o.OrderNo),
-		externalOrderID: extOid,
-		externalItemID:  derefStr(oi.ExternalItemID),
-		externalSKUID:   derefStr(oi.ExternalSKUID),
-		skuCode:         sc,
-		productTitle:    strings.TrimSpace(oi.ProductTitle),
-		quantity:        oi.Quantity,
-		suggestedAction: "请人工绑定本地 SKU，绑定后可重新扣减库存。",
-		createdAt:       oi.CreatedAt,
-		updatedAt:       oi.UpdatedAt,
-	}, nil
+	return &rows[0].OrderExceptionDTO, nil
 }
 
 func (s *Service) UpsertMark(ctx context.Context, tenantID *int64, exceptionType, sourceType, sourceID, markType, remark string, admin *uuid.UUID) error {
+	return s.recordMark(ctx, tenantID, exceptionType, sourceType, sourceID, markType, remark, admin, false)
+}
+func (s *Service) recordMark(ctx context.Context, tenantID *int64, exceptionType, sourceType, sourceID, markType, remark string, admin *uuid.UUID, afterBind bool) error {
 	if s == nil || s.DB == nil {
 		return fmt.Errorf("orderexception: unavailable")
 	}
-	oid, oiid, err := s.resolveOrderPointers(ctx, tenantID, sourceType, sourceID)
+	if tenantID == nil || *tenantID < 0 || (markType != MarkHandled && markType != MarkIgnored) {
+		return errors.New("invalid exception mark")
+	}
+	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		scoped := *s
+		scoped.DB = tx
+		return scoped.saveMark(ctx, tenantID, exceptionType, sourceType, sourceID, markType, remark, admin, afterBind)
+	})
+}
+
+func (s *Service) saveMark(ctx context.Context, tenantID *int64, exceptionType, sourceType, sourceID, markType, remark string, admin *uuid.UUID, afterBind bool) error {
+	oid, oiid, err := s.resolveOrderPointers(ctx, tenantID, sourceType, sourceID, true)
 	if err != nil {
 		return err
+	}
+	id, err := uuid.Parse(strings.TrimSpace(sourceID))
+	if err != nil {
+		return err
+	}
+	if !afterBind {
+		keys, err := s.candidates(ctx, ListOrderExceptionsRequest{TenantID: tenantID, ExceptionType: strings.TrimSpace(exceptionType)})
+		if err != nil {
+			return err
+		}
+		var n int64
+		if err := s.countKeys(ctx, keys.Where("exc.source_type=? AND exc.source_id=?", strings.TrimSpace(sourceType), id), &n); err != nil {
+			return err
+		}
+		if n != 1 || strings.TrimSpace(exceptionType) == "" {
+			return gorm.ErrRecordNotFound
+		}
 	}
 	now := time.Now().UTC()
 	row := OrderExceptionMark{
 		TenantID:      derefTenant(tenantID),
 		ExceptionType: strings.TrimSpace(exceptionType),
 		SourceType:    strings.TrimSpace(sourceType),
-		SourceID:      strings.TrimSpace(sourceID),
+		SourceID:      id.String(),
 		MarkType:      strings.TrimSpace(markType),
 		OrderID:       oid,
 		OrderItemID:   oiid,
@@ -1071,9 +256,11 @@ func (s *Service) UpsertMark(ctx context.Context, tenantID *int64, exceptionType
 		opposite = MarkHandled
 	}
 	markTx := applyTenant(s.DB.WithContext(ctx), tenantID, "tenant_id")
-	_ = markTx.
+	if err := markTx.
 		Where("exception_type = ? AND source_type = ? AND source_id = ? AND mark_type = ?", row.ExceptionType, row.SourceType, row.SourceID, opposite).
-		Delete(&OrderExceptionMark{}).Error
+		Delete(&OrderExceptionMark{}).Error; err != nil {
+		return err
+	}
 
 	var existing OrderExceptionMark
 	markTx = applyTenant(s.DB.WithContext(ctx), tenantID, "tenant_id")
@@ -1096,12 +283,34 @@ func (s *Service) UpsertMark(ctx context.Context, tenantID *int64, exceptionType
 }
 
 func (s *Service) DeleteMarks(ctx context.Context, tenantID *int64, sourceType, sourceID string) error {
-	return applyTenant(s.DB.WithContext(ctx), tenantID, "tenant_id").
-		Where("source_type = ? AND source_id = ?", strings.TrimSpace(sourceType), strings.TrimSpace(sourceID)).
-		Delete(&OrderExceptionMark{}).Error
+	if tenantID == nil || *tenantID < 0 {
+		return gorm.ErrRecordNotFound
+	}
+	id, err := uuid.Parse(strings.TrimSpace(sourceID))
+	if err != nil || id == uuid.Nil {
+		return gorm.ErrRecordNotFound
+	}
+	return s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		scoped := *s
+		scoped.DB = tx
+		if _, _, err := scoped.resolveOrderPointers(ctx, tenantID, sourceType, id.String(), true); err != nil {
+			if errors.Is(err, gorm.ErrRecordNotFound) {
+				return nil
+			}
+			return err
+		}
+		return tx.Where("tenant_id = ? AND source_type = ? AND source_id = ?", *tenantID, strings.TrimSpace(sourceType), id.String()).Delete(&OrderExceptionMark{}).Error
+	})
 }
 
-func (s *Service) resolveOrderPointers(ctx context.Context, tenantID *int64, sourceType, sourceID string) (*uuid.UUID, *uuid.UUID, error) {
+func (s *Service) resolveOrderPointers(ctx context.Context, tenantID *int64, sourceType, sourceID string, lock bool) (*uuid.UUID, *uuid.UUID, error) {
+	if tenantID == nil {
+		return nil, nil, gorm.ErrRecordNotFound
+	}
+	db := s.DB.WithContext(ctx)
+	if lock {
+		db = db.Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: clause.CurrentTable}}).Session(&gorm.Session{})
+	}
 	sid, err := uuid.Parse(strings.TrimSpace(sourceID))
 	if err != nil {
 		return nil, nil, fmt.Errorf("invalid sourceId")
@@ -1110,9 +319,9 @@ func (s *Service) resolveOrderPointers(ctx context.Context, tenantID *int64, sou
 	switch st {
 	case SourceOrderItemSKUMatch:
 		var m order.OrderItemSKUMatch
-		tx := s.DB.WithContext(ctx).Where("order_item_sku_matches.id = ?", sid)
+		tx := db.Where("order_item_sku_matches.id = ?", sid)
 		if tenantID != nil {
-			tx = tx.Joins("JOIN orders ON orders.id = order_item_sku_matches.order_id AND orders.tenant_id = ? AND orders.deleted_at IS NULL", *tenantID)
+			tx = tx.Joins("JOIN order_items oi ON oi.id=order_item_sku_matches.order_item_id AND oi.order_id=order_item_sku_matches.order_id JOIN orders ON orders.id = order_item_sku_matches.order_id AND orders.tenant_id = ? AND orders.deleted_at IS NULL", *tenantID)
 		}
 		if err := tx.First(&m).Error; err != nil {
 			return nil, nil, err
@@ -1121,7 +330,7 @@ func (s *Service) resolveOrderPointers(ctx context.Context, tenantID *int64, sou
 		return &m.OrderID, &oiid, nil
 	case SourceOrderItem:
 		var oi order.OrderItem
-		tx := s.DB.WithContext(ctx).Where("order_items.id = ?", sid)
+		tx := db.Where("order_items.id = ?", sid)
 		if tenantID != nil {
 			tx = tx.Joins("JOIN orders ON orders.id = order_items.order_id AND orders.tenant_id = ? AND orders.deleted_at IS NULL", *tenantID)
 		}
@@ -1133,7 +342,7 @@ func (s *Service) resolveOrderPointers(ctx context.Context, tenantID *int64, sou
 		return &oid, &iid, nil
 	case SourceOrderInventoryEffect:
 		var e inventory.OrderInventoryEffect
-		tx := applyTenant(s.DB.WithContext(ctx).Where("id = ?", sid), tenantID, "tenant_id")
+		tx := applyTenant(db.Where("id = ?", sid), tenantID, "tenant_id")
 		if err := tx.First(&e).Error; err != nil {
 			return nil, nil, err
 		}
@@ -1141,14 +350,14 @@ func (s *Service) resolveOrderPointers(ctx context.Context, tenantID *int64, sou
 		return &e.OrderID, &oiid, nil
 	case SourceInventorySyncTask:
 		var task inventory.InventorySyncTask
-		tx := applyTenant(s.DB.WithContext(ctx).Where("id = ?", sid), tenantID, "tenant_id")
+		tx := applyTenant(db.Where("id = ?", sid), tenantID, "tenant_id")
 		if err := tx.First(&task).Error; err != nil {
 			return nil, nil, err
 		}
 		return nil, nil, nil
 	case SourceOrderSyncTask:
 		var task ordersync.OrderSyncTask
-		tx := applyTenant(s.DB.WithContext(ctx).Where("id = ?", sid), tenantID, "tenant_id")
+		tx := applyTenant(db.Where("id = ?", sid), tenantID, "tenant_id")
 		if err := tx.First(&task).Error; err != nil {
 			return nil, nil, err
 		}
@@ -1158,57 +367,9 @@ func (s *Service) resolveOrderPointers(ctx context.Context, tenantID *int64, sou
 	}
 }
 
-func (s *Service) collectOrderSyncPartialFailed(ctx context.Context, req ListOrderExceptionsRequest) ([]aggRow, error) {
-	if s == nil || s.DB == nil {
-		return nil, nil
-	}
-	dst := &ordersync.OrderSyncTask{}
-	if !s.DB.Migrator().HasTable(dst) {
-		return nil, nil
-	}
-	var tasks []ordersync.OrderSyncTask
-	tx := s.DB.WithContext(ctx).Model(dst).Where("status = ?", ordersync.StatusPartialSuccess)
-	if req.TenantID != nil {
-		tx = tx.Where("tenant_id = ?", *req.TenantID)
-	}
-	if req.Platform != "" {
-		tx = tx.Where("LOWER(platform) = ?", strings.ToLower(strings.TrimSpace(req.Platform)))
-	}
-	if req.ShopID != "" {
-		if sid, err := uuid.Parse(strings.TrimSpace(req.ShopID)); err == nil {
-			tx = tx.Where("shop_id = ?", sid)
-		}
-	}
-	if err := tx.Find(&tasks).Error; err != nil {
-		return nil, err
-	}
-	out := make([]aggRow, 0, len(tasks))
-	for _, t := range tasks {
-		msg := strings.TrimSpace(t.ErrorMessage)
-		if msg == "" {
-			msg = "订单同步部分成功：存在失败页，请查看同步任务详情并重试失败页"
-		}
-		out = append(out, aggRow{
-			exceptionType:   TypeOrderSyncPartialFailed,
-			severity:        SeverityHigh,
-			sourceType:      SourceOrderSyncTask,
-			sourceID:        t.ID,
-			orderID:         uuid.Nil,
-			platform:        t.Platform,
-			shopID:          &t.ShopID,
-			orderNo:         "",
-			errorMessage:    msg,
-			suggestedAction: "打开同步任务详情，查看失败页列表并重试失败页；或在失败任务中心处理",
-			createdAt:       t.CreatedAt,
-			updatedAt:       t.UpdatedAt,
-		})
-	}
-	return out, nil
-}
-
 // ResolveOrderItemForBind maps an exception source to an order line id when bind-sku applies.
 func (s *Service) ResolveOrderItemForBind(ctx context.Context, tenantID *int64, sourceType, sourceID string) (uuid.UUID, error) {
-	_, oiid, err := s.resolveOrderPointers(ctx, tenantID, sourceType, sourceID)
+	_, oiid, err := s.resolveOrderPointers(ctx, tenantID, sourceType, sourceID, false)
 	if err != nil {
 		return uuid.Nil, err
 	}

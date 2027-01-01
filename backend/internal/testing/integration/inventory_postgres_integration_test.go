@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -19,9 +20,13 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/database"
 	"github.com/trademind-ai/trademind/backend/internal/modules/admin"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
+	"github.com/trademind-ai/trademind/backend/internal/modules/operationdashboard"
 	"github.com/trademind-ai/trademind/backend/internal/modules/order"
 	"github.com/trademind-ai/trademind/backend/internal/modules/orderexception"
+	"github.com/trademind-ai/trademind/backend/internal/modules/ordersync"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
+	"github.com/trademind-ai/trademind/backend/internal/modules/productpublish"
+	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/modules/taskcenter"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehouse"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
@@ -460,42 +465,109 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 			ChangeType: "adjust", BeforeStock: 6, AfterStock: 5, Delta: -1, BusinessEventKey: uuid.NewString(),
 		}).Error)
 	}
+	// 129 shops straddle a batch. Two publications per SKU and a skewed
+	// history exercise both the deduplication and newer-task anti-join.
+	stores := make([]shop.Shop, 129)
+	for i := range stores {
+		stores[i] = shop.Shop{TenantID: tenant, Platform: "mock", ShopName: fmt.Sprintf("store-%d", i), Status: "active"}
+	}
+	require.NoError(t, db.CreateInBatches(&stores, 64).Error)
+	ids := make([]uuid.UUID, len(stores))
+	var publications []productpublish.ProductPublication
+	for i, store := range stores {
+		ids[i] = store.ID
+		for range 2 {
+			publications = append(publications, productpublish.ProductPublication{TenantID: tenant, ShopID: store.ID, ProductID: skus[0].ProductID, Platform: "mock", Status: "published", PublishStatus: "success", ExternalProductID: uuid.NewString()})
+		}
+	}
+	require.NoError(t, db.CreateInBatches(&publications, 64).Error)
+	var bindings []productpublish.ProductPublicationSKU
+	remote := 12
+	for _, pub := range publications {
+		for i := range skus {
+			bindings = append(bindings, productpublish.ProductPublicationSKU{PublicationID: pub.ID, ProductSKUID: &skus[i].ID, ExternalSKUID: uuid.NewString(), Stock: &remote})
+		}
+	}
+	require.NoError(t, db.CreateInBatches(&bindings, 64).Error)
+	var history []inventory.InventorySyncTask
+	for i, b := range bindings {
+		depth := 4
+		if i == 0 {
+			depth = 512
+		}
+		for j := 0; j < depth; j++ {
+			status := inventory.StatusFailed
+			if j == 0 && i%2 == 1 {
+				status = inventory.StatusSuccess
+			}
+			history = append(history, inventory.InventorySyncTask{
+				HardDeleteBase: model.HardDeleteBase{CreatedAt: changedAt.Add(-time.Duration(j+1) * time.Minute), UpdatedAt: changedAt},
+				TenantID:       tenant, ShopID: ids[i/4], ProductID: skus[0].ProductID, ProductSKUID: b.ProductSKUID, PublicationSKUID: &bindings[i].ID, Platform: "mock", TaskType: inventory.TaskTypeInventorySync, Status: status, Mode: "manual",
+			})
+		}
+	}
+	require.NoError(t, db.CreateInBatches(&history, 100).Error)
+	for _, table := range []string{"shops", "product_publications", "product_publication_skus", "inventory_sync_tasks"} {
+		require.NoError(t, db.Exec("ANALYZE "+table).Error)
+	}
 	// Capture only parameterized statements from this isolated read. Do not
-	// interpolate binds or print raw plans. Tiny fixtures cannot predict cost.
+	// interpolate binds or print raw plans. This distribution is synthetic, not a production benchmark.
 	type query struct {
 		sql  string
 		args []any
 	}
 	var queries []query
+	record := true
 	capture := func(tx *gorm.DB) {
-		if !tx.DryRun {
+		if record && !tx.DryRun {
 			queries = append(queries, query{tx.Statement.SQL.String(), append([]any(nil), tx.Statement.Vars...)})
 		}
 	}
 	require.NoError(t, db.Callback().Row().After("gorm:row").Register("inventory:aggregate_rows", capture))
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("inventory:aggregate_counts", capture))
 	svc := inventory.Service{DB: db}
-	result, err := svc.ReadAlertSummary(t.Context(), inventory.AlertSummaryQuery{TenantID: tenant, ShopIDs: []uuid.UUID{uuid.New(), uuid.New()}})
+	result, err := svc.ReadAlertSummary(t.Context(), inventory.AlertSummaryQuery{TenantID: tenant, ShopIDs: ids[:128]})
 	require.NoError(t, err)
 	require.Len(t, queries, 3)
-	for _, metric := range []inventory.AlertCount{result.Low, result.Out, result.Mismatch, result.SyncFailed} {
-		require.Equal(t, inventory.AlertCount{SuccessfulBatches: 1}, metric)
-	}
+	require.Equal(t, inventory.AlertCount{Total: 256, SuccessfulBatches: 1}, result.Low)
+	require.Equal(t, inventory.AlertCount{SuccessfulBatches: 1}, result.Out)
+	require.Equal(t, result.Low, result.Mismatch)
+	require.Equal(t, inventory.AlertCount{Total: 128, SuccessfulBatches: 1}, result.SyncFailed)
 	pool, err := db.DB()
 	require.NoError(t, err)
-	for _, q := range queries {
+	explain := func(q query, name string, rows int, required, excluded []string) {
+		t.Helper()
 		var raw []byte
-		require.NoError(t, pool.QueryRowContext(t.Context(), "EXPLAIN (FORMAT JSON) "+q.sql, q.args...).Scan(&raw))
-		var plans []struct {
-			Plan struct {
-				Node string `json:"Node Type"`
-				Rows int    `json:"Plan Rows"`
+		require.NoError(t, pool.QueryRowContext(t.Context(), "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) "+q.sql, q.args...).Scan(&raw))
+		checkDashboardPlan(t, raw, name, rows, required, excluded)
+	}
+	record = false
+	for i, q := range queries {
+		require.Less(t, len(q.args), 200)
+		required := []string{"product_publication_skus"}
+		excluded := []string{"inventory_change_logs"}
+		for idx, relation := range map[int]string{0: "tenant_shop_inventory_overrides", 2: "inventory_sync_tasks"} {
+			if i == idx {
+				required = append(required, relation)
+			} else {
+				excluded = append(excluded, relation)
 			}
 		}
-		require.NoError(t, json.Unmarshal(raw, &plans))
-		require.Len(t, plans, 1)
-		require.Equal(t, "Aggregate", plans[0].Plan.Node)
-		require.Equal(t, 1, plans[0].Plan.Rows)
+		explain(q, []string{"local_stock", "stock_mismatch", "sync_failures"}[i], 1, required, excluded)
+	}
+	result, err = svc.ReadAlertSummary(t.Context(), inventory.AlertSummaryQuery{TenantID: tenant, ShopIDs: ids})
+	require.NoError(t, err)
+	require.Equal(t, 2, result.Batches)
+	require.EqualValues(t, 258, result.Low.Total)
+	require.EqualValues(t, 129, result.SyncFailed.Total)
+	for kind, want := range map[string]int64{"low_or_out": result.Low.Total, inventory.AlertTypeInventorySyncFailed: result.SyncFailed.Total, inventory.AlertTypePlatformStockMismatch: result.Mismatch.Total} {
+		page, err := svc.ListInventoryAlerts(t.Context(), inventory.AlertsListQuery{TenantID: tenant, AllowedShopIDs: ids, AlertType: kind, Page: 2, PageSize: 20})
+		require.NoError(t, err)
+		require.Equal(t, want, page.Total)
+		require.Len(t, page.Items, 20)
+		for _, row := range page.Items {
+			require.Len(t, row.PlatformStocks, 2)
+		}
 	}
 	result, err = svc.ReadAlertSummary(t.Context(), inventory.AlertSummaryQuery{TenantID: tenant, AllShops: true, SampleLimit: 1})
 	require.NoError(t, err)
@@ -503,8 +575,164 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	require.False(t, result.SampleFailed)
 	require.Len(t, result.Recent, 1)
 	require.True(t, changedAt.Equal(result.Recent[0].OccurredAt))
-	_, err = (&taskcenter.Service{DB: db}).DashboardFailedCount(t.Context(), taskcenter.ListFailureParams{TenantID: tenant, TenantScopeSet: true})
+	syncs := make([]ordersync.OrderSyncTask, 505)
+	for i := range syncs {
+		syncs[i] = ordersync.OrderSyncTask{HardDeleteBase: model.HardDeleteBase{CreatedAt: changedAt, UpdatedAt: changedAt}, TenantID: tenant, ShopID: ids[0], Platform: "mock", TaskType: "orders", Mode: "manual", Status: "failed"}
+	}
+	require.NoError(t, db.CreateInBatches(&syncs, 64).Error)
+	tasks := &taskcenter.Service{DB: db}
+	p := taskcenter.ListFailureParams{TenantID: tenant, TenantScopeSet: true, NormalizedStatus: "failed", Page: 51, PageSize: 20}
+	require.NoError(t, db.Exec("ANALYZE order_sync_tasks").Error)
+	queries, record = nil, true
+	n, err := tasks.DashboardFailedCount(t.Context(), p)
+	record = false
 	require.NoError(t, err)
-	_, err = (&orderexception.Service{DB: db}).OpenSummary(t.Context(), orderexception.ListOrderExceptionsRequest{TenantID: &tenant}, true)
+	require.EqualValues(t, len(history)-len(bindings)/2+len(syncs), n)
+	require.Len(t, queries, 1)
+	explain(queries[0], "failed_tasks", 9, []string{"order_sync_tasks", "inventory_sync_tasks", "task_failure_marks"}, []string{"task_alert_notifications"})
+	page, err := tasks.ListFailures(t.Context(), p)
 	require.NoError(t, err)
+	require.Equal(t, n, page.Total)
+	require.Equal(t, n, page.Summary.TotalFailed)
+	require.Len(t, page.List, 20)
+	require.EqualValues(t, 505, page.Summary.ByType[taskcenter.TaskTypeOrderSync])
+	p.Keyword = "mock"
+	p.UseCursor = true
+	p.Limit = 19
+	first, err := tasks.ListFailures(t.Context(), p)
+	require.NoError(t, err)
+	require.Equal(t, n, first.Total)
+	require.NotEmpty(t, first.NextCursor)
+	p.Cursor = first.NextCursor
+	second, err := tasks.ListFailures(t.Context(), p)
+	require.NoError(t, err)
+	require.Equal(t, n, second.Total)
+	require.Len(t, second.List, 19)
+	for _, a := range first.List {
+		for _, b := range second.List {
+			require.NotEqual(t, a.TaskType+a.ID, b.TaskType+b.ID)
+		}
+	}
+	_, err = tasks.DashboardFailedCount(t.Context(), taskcenter.ListFailureParams{TenantID: tenant, TenantScopeSet: true, AllowedShopIDs: ids, RestrictShopScope: true})
+	require.NoError(t, err)
+	partial := ordersync.OrderSyncTask{TenantID: tenant, ShopID: ids[0], Platform: "mock", TaskType: "orders", Mode: "manual", Status: ordersync.StatusPartialSuccess}
+	require.NoError(t, db.Create(&partial).Error)
+	large := append([]uuid.UUID{}, ids...)
+	for len(large) < 513 {
+		large = append(large, uuid.New())
+	}
+	exceptions := &orderexception.Service{DB: db}
+	req := orderexception.ListOrderExceptionsRequest{TenantID: &tenant, AllowedShopIDs: large, ExceptionType: orderexception.TypeOrderSyncPartialFailed}
+	queries, record = nil, true
+	open, err := exceptions.OpenSummary(t.Context(), req, true)
+	record = false
+	require.NoError(t, err)
+	require.EqualValues(t, 1, open.Counts.TotalOpen)
+	require.Len(t, queries, 1)
+	require.Less(t, len(queries[0].args), 100, "large store scopes must stay bound as a single parameter")
+	explain(queries[0], "order_exceptions", 1, []string{"order_sync_tasks", "order_exception_marks"}, []string{"product_skus", "product_images"})
+	rows, err := exceptions.ListOrderExceptions(t.Context(), req)
+	require.NoError(t, err)
+	require.Equal(t, open.Counts.TotalOpen, rows.Total)
+	require.Len(t, rows.List, 1)
+	require.Equal(t, partial.ID.String(), rows.List[0].SourceID)
+	require.Equal(t, stores[0].ShopName, rows.List[0].ShopName)
+
+	seedDashboardDrafts(t, db, tenant)
+	queries, record = nil, true
+	dash := operationdashboard.Service{DB: db}
+	overview, err := dash.GetOverview(t.Context(), operationdashboard.Query{Source: "custom"}, operationdashboard.Scope{TenantID: &tenant, IsAdmin: true})
+	record = false
+	require.NoError(t, err)
+	counts := map[string]int64{}
+	for _, card := range overview.Cards {
+		counts[card.Key] = card.Count
+	}
+	require.EqualValues(t, 256, counts["product_drafts"])
+	require.EqualValues(t, 128, counts["readiness_blocked"])
+	var products []query
+	for _, q := range queries {
+		if strings.Contains(q.sql, "products.status") && strings.Contains(q.sql, "product_images") {
+			products = append(products, q)
+		}
+	}
+	require.Len(t, products, 1)
+	explain(products[0], "draft_quality", 1, []string{"products", "product_skus", "product_images"}, []string{"inventory_sync_tasks"})
+}
+
+func seedDashboardDrafts(t *testing.T, db *gorm.DB, tenant int64) {
+	t.Helper()
+	items := make([]product.Product, 256)
+	for i := range items {
+		items[i] = product.Product{TenantID: tenant, Source: "custom", Title: fmt.Sprintf("sample product %d", i), Description: "Sample product with a complete description", Currency: "CNY", Status: product.StatusDraft}
+	}
+	require.NoError(t, db.CreateInBatches(&items, 64).Error)
+	var variants []product.ProductSKU
+	var images []product.ProductImage
+	for i, item := range items {
+		for j := range 4 {
+			price := float64(j + 1)
+			if i%2 == 0 && j == 3 {
+				price = 0
+			}
+			variants = append(variants, product.ProductSKU{ProductID: item.ID, SKUCode: fmt.Sprintf("sample-%d-%d", i, j), Price: &price})
+		}
+		for j := range 2 {
+			images = append(images, product.ProductImage{ProductID: item.ID, ImageType: product.ImageTypeMain, ObjectKey: fmt.Sprintf("sample/%d/%d", i, j)})
+		}
+	}
+	require.NoError(t, db.CreateInBatches(&variants, 100).Error)
+	require.NoError(t, db.CreateInBatches(&images, 100).Error)
+	for _, table := range []string{"products", "product_skus", "product_images"} {
+		require.NoError(t, db.Exec("ANALYZE "+table).Error)
+	}
+}
+
+// Check the actual relation footprint rather than enforcing scan or join
+// algorithms. Keep counters visible in CI without logging binds or plans.
+func checkDashboardPlan(t *testing.T, raw []byte, name string, rows int, required, excluded []string) {
+	t.Helper()
+	type node struct {
+		Type     string  `json:"Node Type"`
+		Relation string  `json:"Relation Name"`
+		Rows     float64 `json:"Actual Rows"`
+		Loops    float64 `json:"Actual Loops"`
+		Reads    int     `json:"Shared Read Blocks"`
+		Hits     int     `json:"Shared Hit Blocks"`
+		Temp     int     `json:"Temp Written Blocks"`
+		Plans    []node
+	}
+	var plans []struct {
+		Plan    node
+		Elapsed float64 `json:"Execution Time"`
+	}
+	require.NoError(t, json.Unmarshal(raw, &plans))
+	require.Len(t, plans, 1)
+	root := plans[0].Plan
+	require.EqualValues(t, rows, root.Rows, name)
+	relations := map[string]bool{}
+	var scanned float64
+	var sorts int
+	var visit func(node)
+	visit = func(n node) {
+		if n.Relation != "" {
+			relations[n.Relation] = true
+			scanned += n.Rows * n.Loops
+		}
+		if n.Type == "Sort" || n.Type == "Incremental Sort" {
+			sorts++
+		}
+		for _, child := range n.Plans {
+			visit(child)
+		}
+	}
+	visit(root)
+	require.Positive(t, scanned)
+	for _, relation := range required {
+		require.True(t, relations[relation], "%s must use %s", name, relation)
+	}
+	for _, relation := range excluded {
+		require.False(t, relations[relation], "%s unexpectedly used %s", name, relation)
+	}
+	t.Logf("dashboard aggregate %s relation rows x loops %.0f sorts %d shared hits %d reads %d temp written %d elapsed_ms %.3f", name, scanned, sorts, root.Hits, root.Reads, root.Temp, plans[0].Elapsed)
 }

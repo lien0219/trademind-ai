@@ -8,14 +8,16 @@ import (
 
 // Query binds GET /dashboard/product-operations.
 type Query struct {
-	summaryOnly bool
-	healthOnly  bool
-	Start       *time.Time
-	End         *time.Time
-	Platform    string
-	ShopID      string // raw UUID string
-	Source      string
-	Scope       Scope
+	summaryOnly  bool
+	healthOnly   bool
+	todosOnly    bool
+	overviewOnly bool
+	Start        *time.Time
+	End          *time.Time
+	Platform     string
+	ShopID       string // raw UUID string
+	Source       string
+	Scope        Scope
 }
 
 // Summary aggregates MVP operational KPIs (read-only; local DB only).
@@ -147,15 +149,16 @@ type RecentBuckets struct {
 
 // ProductOperationsDTO is the HTTP envelope for the admin board.
 type ProductOperationsDTO struct {
-	RecentIssue  string `json:"recentIssue,omitempty"`
-	config       *configstatus.DashboardSummary
-	MetricIssues MetricIssues    `json:"metricIssues"`
-	Summary      Summary         `json:"summary"`
-	Todos        []TodoCard      `json:"todos"`
-	Funnel       []FunnelStep    `json:"funnel"`
-	Exceptions   []ExceptionItem `json:"exceptions"`
-	Charts       map[string]any  `json:"charts"`
-	QuickLinks   []QuickLink     `json:"quickLinks"`
-	Recent       RecentBuckets   `json:"recent"`
-	FiltersEcho  map[string]any  `json:"filters,omitempty"`
+	lastAI, lastImage *time.Time
+	RecentIssue       string `json:"recentIssue,omitempty"`
+	config            *configstatus.DashboardSummary
+	MetricIssues      MetricIssues    `json:"metricIssues"`
+	Summary           Summary         `json:"summary"`
+	Todos             []TodoCard      `json:"todos"`
+	Funnel            []FunnelStep    `json:"funnel"`
+	Exceptions        []ExceptionItem `json:"exceptions"`
+	Charts            map[string]any  `json:"charts"`
+	QuickLinks        []QuickLink     `json:"quickLinks"`
+	Recent            RecentBuckets   `json:"recent"`
+	FiltersEcho       map[string]any  `json:"filters,omitempty"`
 }

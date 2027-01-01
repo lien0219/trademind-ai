@@ -1,3 +1,5 @@
+import { permissionScopeKey, hasShopWriteScope } from '@/utils/shopActionAccess';
+import { usePermission } from '@/hooks/usePermission';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { type ActionType, type ProColumns, type ProFormInstance } from '@ant-design/pro-components';
@@ -50,6 +52,13 @@ function tagFromStatus(raw: string) {
 const BATCH_RETRY_LIMIT = 100;
 
 export default function InventorySyncTasksPage() {
+  const { user } = usePermission();
+  return <Workspace key={permissionScopeKey(user)} />;
+}
+
+function Workspace() {
+  const { user, canWriteInventory, readonly } = usePermission();
+  const canRetry = (row: InventorySyncTaskDTO) => row.status === 'failed' && canWriteInventory && !readonly && hasShopWriteScope(user, row.shopId);
   const language = useLanguage();
   const emptyLocale = useListEmptyLocale('inventorySyncTasks', { permissionScoped: true });
   const { state: urlState, setState: setUrlState, clearState: clearUrlState } =
@@ -98,24 +107,22 @@ export default function InventorySyncTasksPage() {
   }, [batchIdFromUrl, skuIdFromUrl, statusFromUrl]);
 
   useEffect(() => {
-    if (!taskIdFromUrl) return;
-    void (async () => {
-      try {
-        const d = await getInventorySyncTask(taskIdFromUrl);
-        setDetail(d);
+    let active = true;
+    setDetail(null);
+    setDetailOpen(false);
+    if (taskIdFromUrl) {
+      void getInventorySyncTask(taskIdFromUrl).then((data) => {
+        if (!active) return;
+        setDetail(data);
         setDetailOpen(true);
-      } catch {
-        /* ignore invalid id */
-      }
-    })();
+      }).catch((error: unknown) => {
+        if (active) message.error((error as Error)?.message || tr('加载失败'));
+      });
+    }
+    return () => { active = false; };
   }, [taskIdFromUrl]);
 
-  const openTaskDetail = async (taskId: string) => {
-    const d = await getInventorySyncTask(taskId);
-    setDetail(d);
-    setDetailOpen(true);
-    setUrlState({ drawer: 'task', id: taskId });
-  };
+  const openTaskDetail = (taskId: string) => setUrlState({ drawer: 'task', id: taskId });
 
   const closeTaskDetail = () => {
     setDetailOpen(false);
@@ -250,7 +257,7 @@ export default function InventorySyncTasksPage() {
             >
               {tr("查看")}
             </a>
-            {r.status === 'failed' || r.status === 'partial_success' ? (
+            {canRetry(r) ? (
               <Button
                 type="link"
                 size="small"
@@ -270,7 +277,7 @@ export default function InventorySyncTasksPage() {
         ),
       },
     ],
-    [language],
+    [language, user, canWriteInventory, readonly],
   );
 
   return (
@@ -321,12 +328,12 @@ export default function InventorySyncTasksPage() {
           selectedRowKeys: failedSelectedIds,
           onChange: (keys) => setFailedSelectedIds(keys.map(String)),
           getCheckboxProps: (record) => ({
-            disabled: record.status !== 'failed',
+            disabled: !canRetry(record),
           }),
         }}
         tableAlertRender={false}
         locale={emptyLocale}
-        toolBarRender={() => [
+        toolBarRender={() => !canWriteInventory || readonly ? [] : [
           <Button
             key="batch-retry"
             disabled={failedSelectedIds.length === 0}
@@ -352,6 +359,7 @@ export default function InventorySyncTasksPage() {
           </Button>,
         ]}
         request={async (params) => {
+          setFailedSelectedIds([]);
           const bid =
             typeof params.batchId === 'string' && params.batchId.trim()
               ? params.batchId.trim()

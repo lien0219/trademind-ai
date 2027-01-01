@@ -1,3 +1,5 @@
+import { permissionScopeKey, hasShopWriteScope } from '@/utils/shopActionAccess';
+import { usePermission } from '@/hooks/usePermission';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { ProCard, type ActionType, type ProColumns, type ProFormInstance } from '@ant-design/pro-components';
@@ -161,6 +163,16 @@ function detailLinkLabel(detailUrl?: string | null): string {
 }
 
 export default function TaskCenterFailuresPage() {
+  const { user } = usePermission();
+  return <Workspace key={permissionScopeKey(user)} />;
+}
+
+function Workspace() {
+  const { user, canRetryTasks, readonly } = usePermission();
+  const canAct = (row: UnifiedTaskDTO) => canRetryTasks && !readonly &&
+    (!row.shopId || hasShopWriteScope(user, row.shopId));
+  const listSequence = useRef(0);
+  const detailSequence = useRef(0);
   const language = useLanguage();
   const emptyLocale = useListEmptyLocale('taskFailures');
   const location = useLocation();
@@ -287,15 +299,15 @@ export default function TaskCenterFailuresPage() {
     })();
   }, []);
 
+  const jumpId = (urlState.drawer === 'failure' && urlState.id) || urlState.jumpId;
+  const taskType = (urlState.drawer === 'failure' && urlState.detailTaskType) || urlState.taskType;
   useEffect(() => {
+    const sequence = ++detailSequence.current;
+    setDetail(null);
+    setDetailOpen(false);
+    setDetailLoading(false);
+    if (!jumpId || !taskType) return;
     const sp = new URLSearchParams(location.search || '');
-    const drawerId = sp.get('drawer') === 'failure' ? sp.get('id') : '';
-    const drawerTaskType = sp.get('drawer') === 'failure' ? sp.get('detailTaskType') : '';
-    const jumpId = drawerId || sp.get('jumpId');
-    const taskType = drawerTaskType || sp.get('taskType');
-    if (!jumpId || !taskType) {
-      return;
-    }
     if (!canOpenFailureDetail(taskType, jumpId)) {
       if (taskType.trim() === 'douyin_platform') {
         message.info(tr("该平台级告警无对应失败任务详情，已跳转到平台运行状态页"));
@@ -321,24 +333,19 @@ export default function TaskCenterFailuresPage() {
       history.replace(qs ? `${location.pathname}?${qs}` : location.pathname);
       return;
     }
-    if (detailOpen && detail?.id === jumpId && detail?.taskType === taskType) {
-      return;
-    }
-    void (async () => {
-      try {
-        setDetail(null);
-        setDetailOpen(true);
-        setDetailLoading(true);
-        const d = await getTaskFailureDetail(taskType, jumpId);
-        setDetail(d);
-      } catch (e) {
-        message.error((e as Error).message);
-        setDetailOpen(false);
-      } finally {
-        setDetailLoading(false);
-      }
-    })();
-  }, [detail?.id, detail?.taskType, detailOpen, location.pathname, location.search]);
+    setDetailOpen(true);
+    setDetailLoading(true);
+    void getTaskFailureDetail(taskType, jumpId).then((data) => {
+      if (sequence === detailSequence.current) setDetail(data);
+    }).catch((error: unknown) => {
+      if (sequence !== detailSequence.current) return;
+      message.error((error as Error).message);
+      setDetailOpen(false);
+    }).finally(() => {
+      if (sequence === detailSequence.current) setDetailLoading(false);
+    });
+    return () => { ++detailSequence.current; };
+  }, [jumpId, taskType, location.pathname]);
 
   const columns: ProColumns<UnifiedTaskDTO>[] = useMemo(
     () => [
@@ -523,7 +530,7 @@ export default function TaskCenterFailuresPage() {
             <Button size="small" type="link" onClick={() => void openDetail(r)}>
               {tr("详情")}
             </Button>
-            <Button size="small" type="link" onClick={() => void doGenerateAlert(r)}>
+            <Button size="small" type="link" disabled={!canAct(r)} onClick={() => void doGenerateAlert(r)}>
               {tr("生成告警")}
             </Button>
             <Button
@@ -542,12 +549,13 @@ export default function TaskCenterFailuresPage() {
             <Button
               size="small"
               type="link"
-              disabled={!r.retryable}
+              disabled={!canAct(r) || !r.retryable}
               onClick={() => confirmRetry(r)}
             >
               {tr("重试")}
             </Button>
             <Dropdown
+              disabled={!canAct(r)}
               menu={{
                 items: [
                   {
@@ -577,7 +585,7 @@ export default function TaskCenterFailuresPage() {
         ),
       },
     ],
-    [failureCatOpts, keywordFieldProps],
+    [failureCatOpts, keywordFieldProps, user, canRetryTasks, readonly],
   );
 
   async function doGenerateAlert(row: UnifiedTaskDTO) {
@@ -595,20 +603,8 @@ export default function TaskCenterFailuresPage() {
     });
   }
 
-  async function openDetail(row: UnifiedTaskDTO) {
-    setUrlState({ drawer: 'failure', id: row.id, detailTaskType: row.taskType });
-    setDetail(null);
-    setDetailOpen(true);
-    setDetailLoading(true);
-    try {
-      const d = await getTaskFailureDetail(row.taskType, row.id);
-      setDetail(d);
-    } catch (e) {
-      message.error((e as Error).message);
-      setDetailOpen(false);
-    } finally {
-      setDetailLoading(false);
-    }
+  function openDetail(row: UnifiedTaskDTO) {
+    setUrlState({ drawer: 'failure', id: row.id, detailTaskType: row.taskType, jumpId: undefined });
   }
 
   function confirmRetry(row: UnifiedTaskDTO) {
@@ -862,6 +858,8 @@ export default function TaskCenterFailuresPage() {
           }}
           rowSelection={{
             selections: true,
+            selectedRowKeys: sel.map((row) => `${row.taskType}:${row.id}`),
+            getCheckboxProps: (row) => ({ disabled: !canAct(row) }),
             onChange: (_, rows) => setSel(rows),
           }}
           pagination={{
@@ -881,6 +879,9 @@ export default function TaskCenterFailuresPage() {
           tableAlertRender={false}
           locale={emptyLocale}
           request={async (params) => {
+            const sequence = ++listSequence.current;
+            setSel([]);
+            setSummary(null);
             const kw = prepareKeyword(params.keyword) ?? '';
             try {
               const qp: Record<string, string | number | undefined> = {
@@ -923,10 +924,11 @@ export default function TaskCenterFailuresPage() {
                 { replace: true },
               );
               const data = await queryTaskFailures(qp);
+              if (sequence !== listSequence.current) return { data: [], total: 0, success: false };
               setSummary(data.summary);
               return { data: data.list, total: data.total, success: true };
             } catch (e) {
-              message.error((e as Error).message);
+              if (sequence === listSequence.current) message.error((e as Error).message);
               return { data: [], total: 0, success: false };
             }
           }}
@@ -939,7 +941,7 @@ export default function TaskCenterFailuresPage() {
         onClose={() => {
           setDetailOpen(false);
           setDetail(null);
-          setUrlState({ drawer: undefined, id: undefined, detailTaskType: undefined }, { replace: true });
+          setUrlState({ drawer: undefined, id: undefined, detailTaskType: undefined, jumpId: undefined }, { replace: true });
         }}
         title={tr("失败任务详情（摘要）")}
       >
@@ -1120,7 +1122,7 @@ export default function TaskCenterFailuresPage() {
                   {tr("打开拼多多采集浏览器登录")}
                 </Button>
               ) : null}
-              {canRecoverDouyinDraft(detail) ? (
+              {canAct(detail) && canRecoverDouyinDraft(detail) ? (
                 <Button
                   type="primary"
                   loading={recovering}
@@ -1136,7 +1138,7 @@ export default function TaskCenterFailuresPage() {
                           message.success(tr("已提交恢复，请刷新查看任务状态"));
                           actionRef.current?.reload?.();
                           const refreshed = await getTaskFailureDetail(detail.taskType, detail.id);
-                          setDetail(refreshed);
+                          setDetail((current) => current?.taskType === refreshed.taskType && current.id === refreshed.id ? refreshed : current);
                         } catch (e) {
                           message.error((e as Error).message);
                         } finally {
@@ -1149,7 +1151,7 @@ export default function TaskCenterFailuresPage() {
                   {tr("尝试恢复")}
                 </Button>
               ) : null}
-              {detail.retryable ? (
+              {canAct(detail) && detail.retryable ? (
                 <Button
                   onClick={() => {
                     confirmFailureTaskRetry(1, async () => {
@@ -1176,7 +1178,7 @@ export default function TaskCenterFailuresPage() {
                   {tr("打开原始失败页面")}
                 </Button>
               ) : null}
-              {detail.taskType ? (
+              {canAct(detail) && detail.taskType ? (
                 <Button
                   onClick={() => {
                     Modal.confirm({
@@ -1187,7 +1189,7 @@ export default function TaskCenterFailuresPage() {
                           message.success(tr("已生成/刷新告警"));
                           actionRef.current?.reload?.();
                           const refreshed = await getTaskFailureDetail(detail.taskType, detail.id);
-                          setDetail(refreshed);
+                          setDetail((current) => current?.taskType === refreshed.taskType && current.id === refreshed.id ? refreshed : current);
                         } catch (e) {
                           message.error((e as Error).message);
                         }

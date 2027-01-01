@@ -6,6 +6,7 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/gorm"
 )
 
@@ -101,7 +102,7 @@ func (s *Service) ReadAlertSummary(ctx context.Context, q AlertSummaryQuery) (Al
 				return out, err
 			}
 			batch.AlertType = metric.kind
-			base := scope.filtered(ctx, s, batch, pol)
+			base := scope.match(ctx, s, batch, pol, []string{metric.kind}, false)
 			var n int64
 			queryErr := countAlertKeys(ctx, s.DB, base, scope.key(), &n)
 			metric.count.record(n, queryErr)
@@ -130,17 +131,17 @@ func countAlertKeys(ctx context.Context, db, base *gorm.DB, key string, n *int64
 }
 
 func (a alertScope) stockTotals(ctx context.Context, s *Service) *gorm.DB {
-	base := a.base(ctx, s, AlertsListQuery{}, false)
+	base := a.base(ctx, s, AlertsListQuery{}, false, true)
 	if a.shops == nil && a.platform == "" {
 		return base.Select("COUNT(CASE WHEN " + lowStockSQL(a.warning()) + " THEN 1 END) AS low, COUNT(CASE WHEN " + outOfStockSQL + " THEN 1 END) AS empty_stock")
 	}
 	// Deduplicate before counting, not after transferring a group per SKU.
-	keys := base.Select("DISTINCT " + a.key() + ", CASE WHEN " + lowStockSQL(a.warning()) + " THEN 1 END AS low_stock, CASE WHEN " + outOfStockSQL + " THEN 1 END AS empty_stock")
+	keys := base.Select("CASE WHEN " + lowStockSQL(a.warning()) + " THEN 1 END AS low_stock, CASE WHEN " + outOfStockSQL + " THEN 1 END AS empty_stock").Where("((" + lowStockSQL(a.warning()) + ") OR (" + outOfStockSQL + "))")
 	return s.DB.WithContext(ctx).Raw("SELECT COUNT(low_stock) AS low, COUNT(empty_stock) AS empty_stock FROM (?) AS local_alerts", keys)
 }
 
 func (a alertScope) lowStockSample(ctx context.Context, s *Service, limit int) ([]LowStockSample, error) {
-	keys := a.base(ctx, s, AlertsListQuery{}, false).Where(lowStockSQL(a.warning())).
+	keys := a.base(ctx, s, AlertsListQuery{}, false, true).Where(lowStockSQL(a.warning())).
 		Select("DISTINCT " + a.key() + ", sk.updated_at").Order("sk.updated_at DESC, " + a.key()).Limit(limit)
 	// Resolve timestamps only for the bounded keys. Global stock logs are SKU
 	// facts. A failed platform task must belong to the sampled binding.
@@ -151,7 +152,7 @@ func (a alertScope) lowStockSample(ctx context.Context, s *Service, limit int) (
 	}
 	var rows []struct {
 		ProductTitle, SKUCode string
-		Changed, Failed       *time.Time
+		Changed, Failed       *repository.ReadTime
 	}
 	err := s.DB.WithContext(ctx).Raw(`SELECT p.title AS product_title, sk.sku_code,
  (SELECT l.created_at FROM inventory_change_logs l
@@ -166,9 +167,9 @@ func (a alertScope) lowStockSample(ctx context.Context, s *Service, limit int) (
 	}
 	var result []LowStockSample
 	for _, r := range rows {
-		at := r.Changed
-		if r.Failed != nil && (at == nil || r.Failed.After(*at)) {
-			at = r.Failed
+		at, failed := (*time.Time)(r.Changed), (*time.Time)(r.Failed)
+		if failed != nil && (at == nil || failed.After(*at)) {
+			at = failed
 		}
 		if at != nil && !at.IsZero() {
 			result = append(result, LowStockSample{r.ProductTitle, r.SKUCode, *at})

@@ -285,6 +285,11 @@ func TestAlertSummaryMatchesScopedListsAndBoundsQueries(t *testing.T) {
 		ids = append(ids, uuid.New())
 	}
 	statements = nil
+	boundary, err := svc.ReadAlertSummary(t.Context(), AlertSummaryQuery{TenantID: 11, ShopIDs: ids[:128]})
+	require.NoError(t, err)
+	require.Len(t, statements, 3)
+	require.Equal(t, 1, boundary.Batches)
+	statements = nil
 	result, err := svc.ReadAlertSummary(t.Context(), AlertSummaryQuery{TenantID: 11, ShopIDs: ids})
 	require.NoError(t, err)
 	require.Len(t, statements, 6)
@@ -303,4 +308,130 @@ func TestAlertSummaryMatchesScopedListsAndBoundsQueries(t *testing.T) {
 	require.Equal(t, 1, result.SyncFailed.FailedBatches)
 	require.EqualValues(t, 2, result.Out.Total)
 	require.EqualValues(t, 2, result.Mismatch.Total)
+}
+
+func TestAlertBindingsAndBatchTargetsStayWithinSelectedShop(t *testing.T) {
+	db := newInventoryAlertsTestDB(t)
+	svc := Service{DB: db}
+	item := product.Product{TenantID: 7, Title: "shared", Source: "manual"}
+	require.NoError(t, db.Create(&item).Error)
+	stock := 3
+	sku := product.ProductSKU{ProductID: item.ID, Stock: &stock, WarningStock: 6, SafetyStock: 3, SKUCode: "shared"}
+	require.NoError(t, db.Create(&sku).Error)
+	var stores, bindings []uuid.UUID
+	for _, platform := range []string{"first", "second"} {
+		store := shop.Shop{TenantID: 7, Platform: platform, ShopName: platform}
+		require.NoError(t, db.Create(&store).Error)
+		stores = append(stores, store.ID)
+		pub := productpublish.ProductPublication{TenantID: 7, ProductID: item.ID, ShopID: store.ID, Platform: platform, Status: "published"}
+		require.NoError(t, db.Create(&pub).Error)
+		line := productpublish.ProductPublicationSKU{PublicationID: pub.ID, ProductSKUID: &sku.ID, Stock: &stock}
+		require.NoError(t, db.Create(&line).Error)
+		bindings = append(bindings, line.ID)
+	}
+	q := AlertsListQuery{TenantID: 7, AllowedShopIDs: stores, AlertType: "low_or_out"}
+	page, err := svc.ListInventoryAlerts(t.Context(), q)
+	require.NoError(t, err)
+	require.Zero(t, page.Total, "safety is not low stock")
+	require.NoError(t, db.Model(&sku).Update("stock", nil).Error)
+	page, err = svc.ListInventoryAlerts(t.Context(), q)
+	require.NoError(t, err)
+	require.EqualValues(t, 2, page.Total)
+	large := append([]uuid.UUID{}, stores...)
+	for len(large) < 513 {
+		large = append(large, uuid.New())
+	}
+	wide, err := svc.ListInventoryAlerts(t.Context(), AlertsListQuery{TenantID: 7, AllowedShopIDs: large, AlertType: q.AlertType})
+	require.NoError(t, err)
+	require.Equal(t, page.Total, wide.Total)
+	require.Len(t, wide.Items, 2)
+
+	require.NoError(t, db.AutoMigrate(&product.ProductPlatformPublishConfig{}))
+	for _, scope := range []struct {
+		tenant int64
+		shops  []uuid.UUID
+		want   int64
+	}{
+		{7, stores[:1], 0}, {7, []uuid.UUID{}, 0}, {8, nil, 0}, {7, large, 1},
+	} {
+		query := db.Model(&product.ProductSKU{}).Where("id=?", sku.ID)
+		update := product.RestrictSKUStockUpdate(query, scope.tenant, scope.shops).Updates(product.StockThresholdUpdates(6, 3))
+		require.NoError(t, update.Error)
+		require.Equal(t, scope.want, update.RowsAffected)
+	}
+
+	body := CreateInventorySyncBatchBody{Source: BatchSourceInventoryAlert, allowedShops: stores, ProductSKUIDs: []string{sku.ID.String()}}
+	_, err = svc.queryInventoryBatchCandidates(t.Context(), 7, body)
+	require.Error(t, err)
+	body.PublicationSKUIDs = []string{bindings[0].String()}
+	rows, err := svc.queryInventoryBatchCandidates(t.Context(), 7, body)
+	require.NoError(t, err)
+	require.Len(t, rows, 1)
+	require.Equal(t, stores[0], rows[0].ShopID)
+	body.allowedShops = stores[1:]
+	_, err = svc.queryInventoryBatchCandidates(t.Context(), 7, body)
+	require.Error(t, err)
+	preview, err := svc.PreviewStockSettingsBatch(t.Context(), 7, StockSettingsBatchPreviewBody{allowedShops: stores, ShopID: stores[0].String(), ProductSKUIDs: body.ProductSKUIDs, IncludeNormal: true})
+	require.NoError(t, err)
+	require.Zero(t, preview.MatchedCount, "a global setting cannot be applied to just one shop")
+	for _, status := range []string{StatusFailed, StatusSuccess} {
+		task := InventorySyncTask{TenantID: 7, ShopID: stores[0], ProductID: item.ID, PublicationSKUID: &bindings[0], Status: status}
+		task.CreatedAt = time.Date(2026, 12, 31, 12, 0, 0, 0, time.UTC)
+		require.NoError(t, db.Create(&task).Error)
+	}
+	q.AlertType = AlertTypeInventorySyncFailed
+	page, err = svc.ListInventoryAlerts(t.Context(), q)
+	require.NoError(t, err)
+	require.Len(t, page.Items, 1)
+	require.Equal(t, StatusFailed, page.Items[0].LastSyncStatus)
+	require.NoError(t, db.AutoMigrate(&InventorySyncBatch{}))
+	batch := InventorySyncBatch{TenantID: 7, BatchNo: "multi", Source: BatchSourceInventoryAlert, TotalCount: 2}
+	require.NoError(t, db.Create(&batch).Error)
+	require.NoError(t, db.Model(&InventorySyncTask{}).Where("tenant_id=?", 7).Updates(map[string]any{"batch_id": batch.ID, "product_sku_id": sku.ID}).Error)
+	require.NoError(t, db.Model(&InventorySyncTask{}).Where("tenant_id=? AND status=?", 7, StatusSuccess).Update("shop_id", stores[1]).Error)
+	tasks, err := svc.listTasks(t.Context(), 7, stores[:1], ListQuery{})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, tasks.Total)
+	require.Len(t, tasks.Items, 1)
+	require.Equal(t, sku.SKUCode, tasks.Items[0].SKUCode)
+	require.Equal(t, "first", tasks.Items[0].ShopName)
+	_, err = svc.readTask(t.Context(), 7, tasks.Items[0].ID, stores[1:])
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = svc.readBatch(t.Context(), 7, batch.ID, 20, stores[:1])
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	_, err = svc.retryBatch(t.Context(), 7, batch.ID, nil, stores[:1])
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
+	all, err := svc.readBatch(t.Context(), 7, batch.ID, 20, stores)
+	require.NoError(t, err)
+	require.Equal(t, batch.ID, all.ID)
+	q.AllowedShopIDs = []uuid.UUID{}
+	q.ShopID = &stores[0]
+	_, err = svc.ListInventoryAlerts(t.Context(), q)
+	require.Error(t, err)
+}
+
+func TestSyncRetryDoesNotReassignConcurrentAttempt(t *testing.T) {
+	db := newInventoryAlertsTestDB(t)
+	require.NoError(t, db.AutoMigrate(&InventorySyncBatch{}))
+	first := InventorySyncBatch{TenantID: 7, BatchNo: "first", Source: BatchSourceFailedRetry}
+	second := InventorySyncBatch{TenantID: 7, BatchNo: "second", Source: BatchSourceFailedRetry}
+	require.NoError(t, db.Create(&first).Error)
+	require.NoError(t, db.Create(&second).Error)
+	task := InventorySyncTask{TenantID: 7, ShopID: uuid.New(), ProductID: uuid.New(), Status: StatusFailed, ErrorMessage: "failed"}
+	require.NoError(t, db.Create(&task).Error)
+	var old InventorySyncTask
+	require.NoError(t, db.Select(retryColumns).First(&old, "id=?", task.ID).Error)
+	require.NoError(t, claimSyncRetry(db, old, &first))
+	require.Error(t, claimSyncRetry(db, old, &second))
+	var claimed InventorySyncTask
+	require.NoError(t, db.First(&claimed, "id=?", task.ID).Error)
+	require.Equal(t, StatusPending, claimed.Status)
+	require.Equal(t, &first.ID, claimed.BatchID)
+	require.Empty(t, claimed.ErrorMessage)
+	require.NoError(t, db.Model(&task).Updates(map[string]any{"status": StatusFailed, "updated_at": old.UpdatedAt.Add(time.Minute)}).Error)
+	claimed.Status = StatusFailed
+	require.Error(t, claimSyncRetry(db, claimed, &second))
+	require.NoError(t, db.First(&claimed, "id=?", task.ID).Error)
+	require.Equal(t, StatusFailed, claimed.Status)
+	require.Equal(t, &first.ID, claimed.BatchID)
 }

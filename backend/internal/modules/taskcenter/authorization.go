@@ -87,7 +87,7 @@ func requestTaskPrincipal(c *gin.Context, db *gorm.DB, requiredPermissions ...st
 	if err != nil {
 		return 0, nil, err
 	}
-	if principal == nil || principal.Disabled || !knownTaskCenterRole(principal.Role) {
+	if principal == nil || principal.Disabled || principal.SystemContext || principal.TenantID != tenantID || !knownTaskCenterRole(principal.Role) {
 		return 0, nil, errTaskPermissionDenied
 	}
 	if len(requiredPermissions) == 0 {
@@ -138,7 +138,7 @@ func (s *Service) ensureTaskStoreScope(c *gin.Context, task UnifiedTaskDTO, writ
 	if err != nil {
 		return err
 	}
-	if principal == nil || principal.Disabled || !knownTaskCenterRole(principal.Role) || !principal.Can(adminperm.PermTaskRetry) {
+	if principal == nil || principal.Disabled || principal.SystemContext || principal.TenantID != tenantID || !knownTaskCenterRole(principal.Role) || !principal.Can(adminperm.PermTaskRetry) {
 		return errTaskPermissionDenied
 	}
 	shopIDText := strings.TrimSpace(task.ShopID)
@@ -155,7 +155,7 @@ func (s *Service) ensureTaskStoreScope(c *gin.Context, task UnifiedTaskDTO, writ
 		}
 	}
 	var count int64
-	if err := s.DB.WithContext(c.Request.Context()).Table("shops").Where("id = ? AND tenant_id = ?", shopID, tenantID).Count(&count).Error; err != nil {
+	if err := s.DB.WithContext(c.Request.Context()).Table("shops").Where("id = ? AND tenant_id = ? AND deleted_at IS NULL", shopID, tenantID).Count(&count).Error; err != nil {
 		return err
 	}
 	if count != 1 {

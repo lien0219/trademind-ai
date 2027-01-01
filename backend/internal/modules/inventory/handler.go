@@ -733,7 +733,11 @@ func (h *Handler) ListPublicationSKURows(c *gin.Context) {
 			filter = &u
 		}
 	}
-	rows, err := h.Svc.ListPublicationSKUs(c.Request.Context(), tenantID, pid, filter)
+	allowed, ok := h.inventoryStores(c, tenantID, "", false)
+	if !ok {
+		return
+	}
+	rows, err := h.Svc.listPublicationSKUs(c.Request.Context(), tenantID, pid, filter, allowed)
 	if err != nil {
 		response.HandleError(c, err)
 		return
@@ -919,6 +923,29 @@ func (h *Handler) ListGlobalOrderEffects(c *gin.Context) {
 	})
 }
 
+// The caller cannot supply this scope. A non-nil empty set must never
+// fall back to the whole tenant, including for filter-based batch actions.
+func (h *Handler) inventoryStores(c *gin.Context, tenantID int64, shop string, write bool) ([]uuid.UUID, bool) {
+	p, err := adminperm.LoadPrincipal(c, h.Svc.DB)
+	if err == nil && p != nil && !p.Disabled && !p.SystemContext && p.TenantID == tenantID {
+		var allowed []uuid.UUID
+		if write {
+			allowed = p.OperableStoreIDs()
+		} else {
+			allowed = p.AllowedStoreIDs()
+		}
+		if raw := strings.TrimSpace(shop); raw != "" {
+			if id, err := uuid.Parse(raw); err == nil && p.CanViewStore(id) && (!write || p.CanOperateStore(id)) {
+				return allowed, true
+			}
+		} else if !write || allowed == nil || len(allowed) > 0 {
+			return allowed, true
+		}
+	}
+	response.Fail(c, http.StatusForbidden, response.CodeForbidden, "inventory permission denied")
+	return nil, false
+}
+
 // ListCenter GET /inventory
 func (h *Handler) ListCenter(c *gin.Context) {
 	if h == nil || h.Svc == nil {
@@ -933,19 +960,24 @@ func (h *Handler) ListCenter(c *gin.Context) {
 		response.Fail(c, http.StatusUnauthorized, response.CodeUnauthorized, "tenant context required")
 		return
 	}
+	allowed, ok := h.inventoryStores(c, tenantID, c.Query("shopId"), false)
+	if !ok {
+		return
+	}
 	q := CenterListQuery{
-		TenantID:      tenantID,
-		Cursor:        strings.TrimSpace(c.Query("cursor")),
-		Limit:         atoiQ(c, "limit", 0),
-		Keyword:       strings.TrimSpace(c.Query("keyword")),
-		Platform:      strings.TrimSpace(c.Query("platform")),
-		StockStatus:   strings.TrimSpace(c.Query("stockStatus")),
-		AlertStatus:   strings.TrimSpace(c.Query("alertStatus")),
-		SKUBindStatus: strings.TrimSpace(c.Query("skuBindStatus")),
-		SyncStatus:    strings.TrimSpace(c.Query("syncStatus")),
-		HasException:  parseBoolQuery(c, "hasException"),
-		Page:          atoiQ(c, "page", 1),
-		PageSize:      atoiQ(c, "pageSize", 20),
+		AllowedShopIDs: allowed,
+		TenantID:       tenantID,
+		Cursor:         strings.TrimSpace(c.Query("cursor")),
+		Limit:          atoiQ(c, "limit", 0),
+		Keyword:        strings.TrimSpace(c.Query("keyword")),
+		Platform:       strings.TrimSpace(c.Query("platform")),
+		StockStatus:    strings.TrimSpace(c.Query("stockStatus")),
+		AlertStatus:    strings.TrimSpace(c.Query("alertStatus")),
+		SKUBindStatus:  strings.TrimSpace(c.Query("skuBindStatus")),
+		SyncStatus:     strings.TrimSpace(c.Query("syncStatus")),
+		HasException:   parseBoolQuery(c, "hasException"),
+		Page:           atoiQ(c, "page", 1),
+		PageSize:       atoiQ(c, "pageSize", 20),
 	}
 	q.UseCursor = q.Cursor != "" || q.Limit > 0
 	if raw := strings.TrimSpace(c.Query("productId")); raw != "" {
@@ -1009,13 +1041,12 @@ func (h *Handler) ListAlerts(c *gin.Context) {
 		response.Fail(c, http.StatusUnauthorized, response.CodeUnauthorized, "tenant context required")
 		return
 	}
-	principal, err := adminperm.LoadPrincipal(c, h.Svc.DB)
-	if err != nil || principal == nil || principal.Disabled || principal.TenantID != tenantID {
-		response.Fail(c, http.StatusForbidden, response.CodeForbidden, "inventory permission denied")
+	allowed, ok := h.inventoryStores(c, tenantID, c.Query("shopId"), false)
+	if !ok {
 		return
 	}
 	q := AlertsListQuery{
-		AllowedShopIDs: principal.AllowedStoreIDs(),
+		AllowedShopIDs: allowed,
 		TenantID:       tenantID,
 		Keyword:        strings.TrimSpace(c.Query("keyword")),
 		Platform:       strings.TrimSpace(c.Query("platform")),
@@ -1038,7 +1069,7 @@ func (h *Handler) ListAlerts(c *gin.Context) {
 	}
 	if raw := strings.TrimSpace(c.Query("shopId")); raw != "" {
 		u, parseErr := uuid.Parse(raw)
-		if parseErr != nil || u == uuid.Nil || !principal.CanViewStore(u) {
+		if parseErr != nil || u == uuid.Nil {
 			response.Fail(c, http.StatusForbidden, response.CodeForbidden, "inventory permission denied")
 			return
 		}
@@ -1140,7 +1171,11 @@ func (h *Handler) GetTask(c *gin.Context) {
 		response.HandleError(c, err)
 		return
 	}
-	out, err := h.Svc.GetDTO(c.Request.Context(), tid, id, uuid.Nil, "")
+	allowed, ok := h.inventoryStores(c, tid, "", false)
+	if !ok {
+		return
+	}
+	out, err := h.Svc.readTask(c.Request.Context(), tid, id, allowed)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			response.Fail(c, 404, response.CodeNotFound, "not found")
@@ -1205,6 +1240,11 @@ func (h *Handler) CreateInventorySyncBatch(c *gin.Context) {
 		response.Fail(c, 400, response.CodeBadRequest, "invalid json body")
 		return
 	}
+	allowed, ok := h.inventoryStores(c, tenantID, body.ShopID, true)
+	if !ok {
+		return
+	}
+	body.allowedShops = allowed
 	out, err := h.Svc.CreateInventorySyncBatch(c.Request.Context(), tenantID, body, adminUUID(c))
 	if err != nil {
 		response.Fail(c, 400, response.CodeBadRequest, err.Error())
@@ -1227,15 +1267,20 @@ func (h *Handler) ListInventorySyncBatches(c *gin.Context) {
 		response.Fail(c, http.StatusUnauthorized, response.CodeUnauthorized, "tenant context required")
 		return
 	}
+	allowed, ok := h.inventoryStores(c, tenantID, c.Query("shopId"), false)
+	if !ok {
+		return
+	}
 	q := InventorySyncBatchListQuery{
-		TenantID:  tenantID,
-		Source:    strings.TrimSpace(strings.ToLower(c.Query("source"))),
-		Status:    strings.TrimSpace(strings.ToLower(c.Query("status"))),
-		Platform:  strings.TrimSpace(strings.ToLower(c.Query("platform"))),
-		ShopID:    parseUUIDQueryPtr(c, "shopId"),
-		ProductID: parseUUIDQueryPtr(c, "productId"),
-		Page:      atoiQ(c, "page", 1),
-		PageSize:  atoiQ(c, "pageSize", 20),
+		allowedShops: allowed,
+		TenantID:     tenantID,
+		Source:       strings.TrimSpace(strings.ToLower(c.Query("source"))),
+		Status:       strings.TrimSpace(strings.ToLower(c.Query("status"))),
+		Platform:     strings.TrimSpace(strings.ToLower(c.Query("platform"))),
+		ShopID:       parseUUIDQueryPtr(c, "shopId"),
+		ProductID:    parseUUIDQueryPtr(c, "productId"),
+		Page:         atoiQ(c, "page", 1),
+		PageSize:     atoiQ(c, "pageSize", 20),
 	}
 	if raw := strings.TrimSpace(c.Query("start")); raw != "" {
 		if t, err := time.Parse(time.RFC3339, raw); err == nil {
@@ -1286,7 +1331,11 @@ func (h *Handler) GetInventorySyncBatch(c *gin.Context) {
 	if recent > 50 {
 		recent = 50
 	}
-	out, err := h.Svc.GetInventorySyncBatch(c.Request.Context(), tenantID, id, recent)
+	allowed, ok := h.inventoryStores(c, tenantID, "", false)
+	if !ok {
+		return
+	}
+	out, err := h.Svc.readBatch(c.Request.Context(), tenantID, id, recent, allowed)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			response.Fail(c, 404, response.CodeNotFound, "not found")
@@ -1366,7 +1415,11 @@ func (h *Handler) RetryInventorySyncBatchFailed(c *gin.Context) {
 		response.Fail(c, 400, response.CodeBadRequest, "invalid id")
 		return
 	}
-	out, err := h.Svc.RetryInventorySyncBatchFailed(c.Request.Context(), tenantID, id, adminUUID(c))
+	allowed, ok := h.inventoryStores(c, tenantID, "", true)
+	if !ok {
+		return
+	}
+	out, err := h.Svc.retryBatch(c.Request.Context(), tenantID, id, adminUUID(c), allowed)
 	if err != nil {
 		if errors.Is(err, gorm.ErrRecordNotFound) {
 			response.Fail(c, http.StatusNotFound, response.CodeNotFound, "not found")
@@ -1410,7 +1463,11 @@ func (h *Handler) RetryInventorySyncTasksBatch(c *gin.Context) {
 		}
 		ids = append(ids, u)
 	}
-	out, err := h.Svc.RetryInventorySyncTasksIntoBatch(c.Request.Context(), tenantID, ids, adminUUID(c))
+	allowed, ok := h.inventoryStores(c, tenantID, "", true)
+	if !ok {
+		return
+	}
+	out, err := h.Svc.retrySelected(c.Request.Context(), tenantID, ids, adminUUID(c), allowed)
 	if err != nil {
 		response.Fail(c, 400, response.CodeBadRequest, err.Error())
 		return
@@ -1437,6 +1494,11 @@ func (h *Handler) BatchPreviewStockSettings(c *gin.Context) {
 		response.Fail(c, 400, response.CodeBadRequest, "invalid json body")
 		return
 	}
+	allowed, ok := h.inventoryStores(c, tenantID, body.ShopID, true)
+	if !ok {
+		return
+	}
+	body.allowedShops = allowed
 	out, err := h.Svc.PreviewStockSettingsBatch(c.Request.Context(), tenantID, body)
 	if err != nil {
 		response.Fail(c, 400, response.CodeBadRequest, err.Error())
@@ -1464,6 +1526,11 @@ func (h *Handler) BatchUpdateStockSettings(c *gin.Context) {
 		response.Fail(c, 400, response.CodeBadRequest, "invalid json body")
 		return
 	}
+	allowed, ok := h.inventoryStores(c, tenantID, body.ShopID, true)
+	if !ok {
+		return
+	}
+	body.allowedShops = allowed
 	out, err := h.Svc.BatchUpdateStockSettings(c.Request.Context(), tenantID, body, adminUUID(c))
 	if err != nil {
 		response.Fail(c, 400, response.CodeBadRequest, err.Error())

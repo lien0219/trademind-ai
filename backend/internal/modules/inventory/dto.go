@@ -348,6 +348,7 @@ type AlertsListResult struct {
 
 // CreateInventorySyncBatchBody POST /inventory-sync/batches
 type CreateInventorySyncBatchBody struct {
+	allowedShops      []uuid.UUID    // server-resolved, never bound from JSON
 	Source            string         `json:"source"`
 	Platform          string         `json:"platform"`
 	ShopID            string         `json:"shopId"`
@@ -398,16 +399,17 @@ type InventorySyncBatchDTO struct {
 
 // InventorySyncBatchListQuery filters GET /inventory-sync/batches.
 type InventorySyncBatchListQuery struct {
-	TenantID  int64
-	Source    string
-	Status    string
-	Platform  string
-	ShopID    *uuid.UUID
-	ProductID *uuid.UUID
-	Start     *time.Time
-	End       *time.Time
-	Page      int
-	PageSize  int
+	allowedShops []uuid.UUID
+	TenantID     int64
+	Source       string
+	Status       string
+	Platform     string
+	ShopID       *uuid.UUID
+	ProductID    *uuid.UUID
+	Start        *time.Time
+	End          *time.Time
+	Page         int
+	PageSize     int
 }
 
 // InventorySyncBatchListResult paginates batches.
@@ -426,17 +428,18 @@ type RetryInventorySyncTasksBatchBody struct {
 
 // StockSettingsBatchPreviewBody POST /inventory/stock-settings/batch-preview
 type StockSettingsBatchPreviewBody struct {
-	ProductID     string   `json:"productId"`
-	ProductSKUIDs []string `json:"productSkuIds"`
-	Platform      string   `json:"platform"`
-	ShopID        string   `json:"shopId"`
-	StockStatus   string   `json:"stockStatus"`
-	AlertTypes    []string `json:"alertTypes"`
-	Keyword       string   `json:"keyword"`
-	OnlyPublished bool     `json:"onlyPublished"`
-	IncludeNormal bool     `json:"includeNormal"`
-	Page          int      `json:"page"`
-	PageSize      int      `json:"pageSize"`
+	allowedShops  []uuid.UUID // server-resolved, never bound from JSON
+	ProductID     string      `json:"productId"`
+	ProductSKUIDs []string    `json:"productSkuIds"`
+	Platform      string      `json:"platform"`
+	ShopID        string      `json:"shopId"`
+	StockStatus   string      `json:"stockStatus"`
+	AlertTypes    []string    `json:"alertTypes"`
+	Keyword       string      `json:"keyword"`
+	OnlyPublished bool        `json:"onlyPublished"`
+	IncludeNormal bool        `json:"includeNormal"`
+	Page          int         `json:"page"`
+	PageSize      int         `json:"pageSize"`
 }
 
 // StockSettingsBatchUpdateBody POST /inventory/stock-settings/batch-update

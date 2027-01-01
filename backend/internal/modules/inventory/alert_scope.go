@@ -7,6 +7,7 @@ import (
 	"strings"
 
 	"github.com/google/uuid"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/gorm"
 )
 
@@ -34,7 +35,7 @@ func (a alertScope) publications(tx *gorm.DB) *gorm.DB {
 		Joins("JOIN product_publications pp ON pp.id = ps.publication_id AND pp.tenant_id = ? AND pp.deleted_at IS NULL", a.tenant).
 		Joins("JOIN shops sh ON sh.id = pp.shop_id AND sh.tenant_id = pp.tenant_id AND sh.deleted_at IS NULL")
 	if a.shops != nil {
-		tx = tx.Where("pp.shop_id IN ?", a.shops)
+		tx = tx.Where("pp.shop_id IN ?", repository.UUIDSet(tx, a.shops))
 	}
 	if a.platform != "" {
 		tx = tx.Where("LOWER(pp.platform) = ?", a.platform)
@@ -59,7 +60,7 @@ func (a alertScope) key() string {
 const (
 	outOfStockSQL  = "COALESCE(sk.stock,0) <= 0"
 	belowSafetySQL = "sk.safety_stock > 0 AND COALESCE(sk.stock,0) > 0 AND COALESCE(sk.stock,0) <= sk.safety_stock"
-	mismatchSQL    = "(b.stock IS NOT NULL AND ABS(COALESCE(sk.stock,0) - b.stock) > ?)"
+	mismatchSQL    = "(b.stock IS NOT NULL AND ABS(CAST(COALESCE(sk.stock,0) AS NUMERIC) - b.stock) > ?)"
 	// Any failure at the latest timestamp counts, including ties.
 	latestFailureSQL = `tf.tenant_id = ? AND tf.shop_id = b.shop_id AND tf.publication_sku_id = b.id
  AND tf.status = ? AND NOT EXISTS (
@@ -70,52 +71,84 @@ const (
 )
 
 func lowStockSQL(warning string) string {
-	return "COALESCE(sk.stock,0) > 0 AND (sk.safety_stock = 0 OR COALESCE(sk.stock,0) > sk.safety_stock) AND COALESCE(sk.stock,0) <= " + warning
+	return "COALESCE(sk.stock,0) > 0 AND (COALESCE(sk.safety_stock,0) <= 0 OR COALESCE(sk.stock,0) > sk.safety_stock) AND COALESCE(sk.stock,0) <= " + warning
 }
 
 // Join the filtered bindings once. A different publication of the same SKU
 // cannot satisfy the platform, shop, mismatch or latest-failure predicate.
-func (a alertScope) base(ctx context.Context, s *Service, q AlertsListQuery, bindings bool) *gorm.DB {
+func (a alertScope) base(ctx context.Context, s *Service, q AlertsListQuery, bindings, threshold bool) *gorm.DB {
 	tx := s.buildSKUAlertBaseTX(ctx, skuAlertBaseQuery{TenantID: a.tenant, Keyword: q.Keyword, ProductID: q.ProductID, ProductSKUID: q.ProductSKUID})
 	required := a.shops != nil || a.platform != "" || q.OnlyPublished
 	if required || bindings {
-		pubs := a.publications(s.DB.WithContext(ctx)).Select("ps.id, ps.stock, ps.product_sku_id, pp.shop_id, pp.product_id")
+		pubs := a.publications(s.DB.WithContext(ctx))
+		if bindings {
+			pubs = pubs.Select("ps.id, ps.stock, ps.product_sku_id, pp.shop_id, pp.product_id")
+		} else {
+			// Collapse repeated listings before joining local SKU facts.
+			keys := "DISTINCT ps.product_sku_id, pp.product_id"
+			if a.shops != nil {
+				keys += ", pp.shop_id"
+			}
+			pubs = pubs.Select(keys)
+		}
 		join := "LEFT JOIN"
 		if required {
 			join = "JOIN"
 		}
 		tx = tx.Joins(join+" (?) AS b ON b.product_sku_id = sk.id AND b.product_id = sk.product_id", pubs)
 	}
-	if a.shops != nil {
+	if a.shops != nil && threshold {
 		tx = tx.Joins("LEFT JOIN tenant_shop_inventory_overrides tso ON tso.tenant_id = ? AND tso.shop_id = b.shop_id", a.tenant)
 	}
 	return filterStockStatus(tx, q.StockStatus, a.warning())
 }
 
-func (a alertScope) filtered(ctx context.Context, s *Service, q AlertsListQuery, pol inventoryAlertPolicy) *gorm.DB {
-	kind := strings.ToLower(strings.TrimSpace(q.AlertType))
-	bindings := kind == AlertTypePlatformStockMismatch || kind == AlertTypeInventorySyncFailed || kind == AlertTypePlatformStockUnknown || (kind == "" && !q.IncludeNormal)
-	tx := a.base(ctx, s, q, bindings)
-	switch kind {
-	case "low_or_out":
-		return tx.Where("((" + lowStockSQL(a.warning()) + ") OR (" + outOfStockSQL + "))")
-	case AlertTypeLowStock:
-		return tx.Where(lowStockSQL(a.warning()))
-	case AlertTypeOutOfStock:
-		return tx.Where(outOfStockSQL)
-	case AlertTypeBelowSafetyStock:
-		return tx.Where(belowSafetySQL)
-	case AlertTypePlatformStockMismatch:
-		return tx.Where(mismatchSQL, pol.PlatformStockMismatchThresh)
-	case AlertTypePlatformStockUnknown:
-		return tx.Where("b.id IS NOT NULL AND b.stock IS NULL")
-	case AlertTypeInventorySyncFailed:
-		return tx.Where(failedBindingSQL, a.tenant, StatusFailed)
-	case "":
-		if !q.IncludeNormal {
-			return tx.Where("((? AND COALESCE(sk.stock,0) <= "+a.warning()+") OR (b.id IS NOT NULL AND (b.stock IS NULL OR (? AND "+mismatchSQL+") OR "+failedBindingSQL+")))",
-				pol.EnableInventoryAlerts, pol.AlertPlatformStockMismatch, pol.PlatformStockMismatchThresh, a.tenant, StatusFailed)
+// Keep COUNT, pagination and stock settings on the same predicates.
+// Explicit filters intentionally ignore notification switches.
+func (a alertScope) match(ctx context.Context, s *Service, q AlertsListQuery, pol inventoryAlertPolicy, kinds []string, threshold bool) *gorm.DB {
+	var parts []string
+	var args []any
+	bindings := false
+	if len(kinds) == 0 && !q.IncludeNormal {
+		kinds = []string{AlertTypePlatformStockUnknown, AlertTypeInventorySyncFailed}
+		if pol.EnableInventoryAlerts {
+			kinds = append(kinds, AlertTypeLowStock, AlertTypeBelowSafetyStock)
+			if pol.AlertOutOfStock {
+				kinds = append(kinds, AlertTypeOutOfStock)
+			}
+		}
+		if pol.AlertPlatformStockMismatch {
+			kinds = append(kinds, AlertTypePlatformStockMismatch)
 		}
 	}
-	return tx
+	for _, kind := range kinds {
+		switch kind {
+		case "low_or_out":
+			parts = append(parts, "("+lowStockSQL(a.warning())+") OR ("+outOfStockSQL+")")
+		case AlertTypeLowStock:
+			parts = append(parts, lowStockSQL(a.warning()))
+		case AlertTypeOutOfStock:
+			parts = append(parts, outOfStockSQL)
+		case AlertTypeBelowSafetyStock:
+			parts = append(parts, belowSafetySQL)
+		case AlertTypePlatformStockMismatch:
+			bindings = true
+			parts = append(parts, mismatchSQL)
+			args = append(args, pol.PlatformStockMismatchThresh)
+		case AlertTypePlatformStockUnknown:
+			bindings = true
+			parts = append(parts, "b.id IS NOT NULL AND b.stock IS NULL")
+		case AlertTypeInventorySyncFailed:
+			bindings = true
+			parts = append(parts, failedBindingSQL)
+			args = append(args, a.tenant, StatusFailed)
+		default:
+			parts = append(parts, "FALSE")
+		}
+	}
+	tx := a.base(ctx, s, q, bindings, threshold)
+	if len(parts) == 0 {
+		return tx
+	}
+	return tx.Where("(("+strings.Join(parts, ") OR (")+"))", args...)
 }

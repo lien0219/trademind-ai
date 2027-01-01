@@ -2,12 +2,15 @@ package operationdashboard
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/security"
 	"gorm.io/gorm"
 )
 
@@ -61,7 +64,22 @@ func (m MetricIssues) derive(key string, inputs ...string) {
 // request cancellation. Log fixed source names, never SQL or error contents.
 func dashboardRead[T any](ctx context.Context, source string, load func(context.Context) (T, error)) (T, error) {
 	started := time.Now()
-	child, cancel := context.WithTimeout(ctx, 4*time.Second)
+	if err := ctx.Err(); err != nil {
+		var zero T
+		return zero, err
+	}
+	budget := 4 * time.Second
+	if end, ok := ctx.Deadline(); ok && source != "products" {
+		// Leave room for later sources, then stop starting optional queries
+		// while the handler can still return the partial response.
+		left := time.Until(end) - 500*time.Millisecond
+		if left <= 0 {
+			var zero T
+			return zero, context.DeadlineExceeded
+		}
+		budget = min(budget, left/3)
+	}
+	child, cancel := context.WithTimeout(ctx, budget)
 	defer cancel()
 	var result T
 	err := child.Err()
@@ -72,10 +90,48 @@ func dashboardRead[T any](ctx context.Context, source string, load func(context.
 		}
 	}
 	elapsed := time.Since(started)
-	if ctx.Err() == nil && (err != nil || elapsed >= time.Second) {
-		slog.WarnContext(ctx, "dashboard source", "source", source, "duration_ms", elapsed.Milliseconds(), "failed", err != nil, "timeout", child.Err() == context.DeadlineExceeded)
+	if err != nil || elapsed >= time.Second {
+		status := "slow"
+		switch {
+		case errors.Is(err, context.Canceled) || ctx.Err() == context.Canceled:
+			status = "canceled"
+		case errors.Is(err, context.DeadlineExceeded) || child.Err() == context.DeadlineExceeded:
+			status = "timeout"
+		case err != nil:
+			status = "error"
+		}
+		logRead(ctx, source, status, "duration_ms", elapsed.Milliseconds())
 	}
 	return result, err
+}
+
+func logRead(ctx context.Context, source, status string, detail ...any) {
+	fields := []any{"source", source, "status", status}
+	if tc := security.FromContext(ctx); tc != nil && tc.RequestID != "" {
+		fields = append(fields, "traceId", tc.RequestID)
+	}
+	slog.WarnContext(ctx, "dashboard source", append(fields, detail...)...)
+}
+
+// Use one statement for each failure total and its card timestamp.
+func (m MetricIssues) failureCount(key string, tx *gorm.DB, n *int64, summary bool) *time.Time {
+	if summary {
+		m.count(key, tx, n)
+		return nil
+	}
+	var row struct {
+		N    int64
+		Last *repository.ReadTime
+	}
+	_, err := dashboardRead(tx.Statement.Context, key, func(child context.Context) (struct{}, error) {
+		return struct{}{}, tx.WithContext(child).Select("COUNT(*) AS n,MAX(updated_at) AS last").Scan(&row).Error
+	})
+	if err != nil {
+		m[key] = unavailable
+		return nil
+	}
+	*n = row.N
+	return (*time.Time)(row.Last)
 }
 
 func inventoryTotals(ctx context.Context, q Query, shop *uuid.UUID, out *ProductOperationsDTO,
@@ -95,6 +151,7 @@ func inventoryTotals(ctx context.Context, q Query, shop *uuid.UUID, out *Product
 	if !denied {
 		result, err = dashboardRead(ctx, "inventory", func(ctx context.Context) (inventory.AlertSummary, error) { return read(ctx, query) })
 	}
+	incomplete := result.SampleFailed
 	for _, metric := range []struct {
 		key    string
 		count  inventory.AlertCount
@@ -117,9 +174,10 @@ func inventoryTotals(ctx context.Context, q Query, shop *uuid.UUID, out *Product
 				out.MetricIssues[metric.key] = partial
 			}
 		}
-		if metric.count.FailedBatches > 0 {
-			slog.WarnContext(ctx, "dashboard inventory incomplete", "metric", metric.key, "failed_batches", metric.count.FailedBatches)
-		}
+		incomplete = incomplete || metric.count.FailedBatches > 0
+	}
+	if incomplete && err == nil {
+		logRead(ctx, "inventory", partial, "batches", result.Batches, "sample_failed", result.SampleFailed)
 	}
 	out.MetricIssues.derive("inventoryAlerts", "lowStockSkus", "outOfStockSkus")
 	if q.summaryOnly || denied {
@@ -127,9 +185,6 @@ func inventoryTotals(ctx context.Context, q Query, shop *uuid.UUID, out *Product
 	}
 	if result.SampleFailed || err != nil || out.MetricIssues["lowStockSkus"] != "" {
 		out.RecentIssue = partial
-	}
-	if result.SampleFailed {
-		slog.WarnContext(ctx, "dashboard inventory sample unavailable")
 	}
 	var recent []RecentItem
 	for _, r := range result.Recent {

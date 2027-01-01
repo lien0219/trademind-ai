@@ -86,12 +86,26 @@ test.describe('@contract operating cash flow', () => {
       const data = cashResponse(new URL(route.request().url()).searchParams);
       const s = data.currencies[0];
       const big = '123456789012345678901';
-      const second = { ...s, currency: 'KWD', scale: 3, incoming: { ...s.incoming, missing: 1, period: big }, current: { in: big, out: '80000' }, previous: { in: '0', out: '0' }, trend: [] };
+      // One undated receipt makes the previous zero unknown. Only dated
+      // installments enter the current period and its two trend buckets.
+      const second = {
+        ...s, currency: 'KWD', scale: 3,
+        incoming: { ...s.incoming, missing: 1, period: big, paid: (BigInt(big) + 1n).toString(),
+          confirmed: (BigInt(big) + 80001n).toString() },
+        current: { in: big, out: '80000' }, previous: { out: '0' },
+        trend: [
+          { date: data.start, in: (BigInt(big) - 1n).toString(), out: '80000' },
+          { date: data.end, in: '1' },
+        ],
+      };
       return route.fulfill({ json: ok({ ...data, currencies: [s, second] }) });
     });
     await admin.goto(path);
     await expect(page.getByText('KWD 123456789012345678.901', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: /缺少实际发生日/ })).toBeVisible();
+    await expect(page.getByRole('button', { name: /净现金流 KWD/ })).toHaveCount(0);
+    const bars = page.locator('.cash-bars').getByRole('button', { name: /销售回款 KWD/ });
+    await expect(bars.locator('strong')).toHaveText(['—', '—']);
     await expectNoRootOverflow(page);
     fail = true;
     await page.getByRole('button', { name: /刷\s*新/ }).last().click();

@@ -4,6 +4,11 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- Keep inventory sync actions within selected listings and writable shops. Check access to every task before exposing or retrying an entire batch.
+- Count filtered failures across all source pages and fetch order exception details after pagination. Discard stale dashboard and drawer results when access changes.
+- Verify receipt and payment evidence, reversal references and per-currency cash-flow trends. Preserve valid historical credits and incomplete amounts.
+- Reduce the Admin entry bundle by keeping UTF-8 text in minified JavaScript.
+
 - Batch inventory alert counts across authorized shops, preserve shop thresholds and scope list results to the matching publications. Dashboard summaries avoid loading detail pages.
 - Align open exceptions and failed task drill-downs with dashboard counts. Preserve incomplete metric states on legacy responses and validate cash movements against the UTC ledger snapshot.
 

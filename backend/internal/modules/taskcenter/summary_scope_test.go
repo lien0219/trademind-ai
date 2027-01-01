@@ -24,6 +24,9 @@ func TestSummaryCountsMarksOnlyForAuthorizedShops(t *testing.T) {
 	const tenantID int64 = 27
 	allowedShopID := uuid.New()
 	deniedShopID := uuid.New()
+	for _, id := range []uuid.UUID{allowedShopID, deniedShopID} {
+		require.NoError(t, db.Create(&shop.Shop{Base: model.Base{ID: id}, TenantID: tenantID, Platform: "test", ShopName: "test"}).Error)
+	}
 	allowedTaskID := uuid.New()
 	deniedTaskID := uuid.New()
 	now := time.Now().UTC()
@@ -48,6 +51,10 @@ func TestSummaryCountsMarksOnlyForAuthorizedShops(t *testing.T) {
 	require.EqualValues(t, 1, summary.IgnoredCount)
 	require.EqualValues(t, 0, summary.HandledCount)
 	svc := &Service{DB: db}
+	_, err = svc.Summary(t.Context(), ListFailureParams{TaskType: TaskTypeOrderSync})
+	require.ErrorIs(t, err, errTaskTenantMissing)
+	_, err = svc.ListFailures(t.Context(), ListFailureParams{TaskType: TaskTypeOrderSync})
+	require.ErrorIs(t, err, errTaskTenantMissing)
 	p := ListFailureParams{TenantID: tenantID, TenantScopeSet: true, TaskType: TaskTypeOrderSync, RestrictShopScope: true, AllowedShopIDs: []uuid.UUID{allowedShopID}}
 	count, err := svc.DashboardFailedCount(t.Context(), p)
 	require.NoError(t, err)
@@ -74,6 +81,30 @@ func TestSummaryCountsMarksOnlyForAuthorizedShops(t *testing.T) {
 	require.Len(t, list.List, 1)
 	require.Equal(t, allowedShopID.String(), list.List[0].ShopID)
 	require.False(t, list.HasMore)
+	p.NormalizedStatus = ""
+	p.Keyword = "test"
+	page, err := svc.ListFailures(t.Context(), p)
+	require.NoError(t, err)
+	require.EqualValues(t, 503, page.Total)
+	require.Len(t, page.List, 3)
+	require.EqualValues(t, 501, page.Summary.TotalFailed)
+	require.EqualValues(t, 502, page.Summary.RetryableCount)
+	require.EqualValues(t, 1, page.Summary.RetryingTotal)
+	require.EqualValues(t, 503, page.Summary.ByPlatform["test"])
+	require.EqualValues(t, 1, page.Summary.IgnoredCount)
+	again, err := svc.Summary(t.Context(), p)
+	require.NoError(t, err)
+	require.Equal(t, page.Summary, again)
+	p.Keyword = tasks[4].ID.String()
+	p.Status = NormFailed
+	p.Page = 1
+	p.UseCursor = true
+	p.Limit = 2
+	one, err := svc.ListFailures(t.Context(), p)
+	require.NoError(t, err)
+	require.EqualValues(t, 1, one.Total)
+	require.Len(t, one.List, 1)
+	require.Equal(t, tasks[4].ID.String(), one.List[0].ID)
 	p.AllowedShopIDs = nil
 	_, err = svc.DashboardFailedCount(t.Context(), p)
 	require.Error(t, err)
@@ -94,8 +125,12 @@ func TestDashboardFailureLabelsAndCustomerEventsStayInScope(t *testing.T) {
 		stores = append(stores, store.ID)
 		products = append(products, item.ID)
 	}
-	require.Equal(t, map[uuid.UUID]string{stores[0]: "store"}, svc.batchShopNames(t.Context(), 11, stores))
-	require.Equal(t, map[uuid.UUID]string{products[0]: "product"}, svc.batchProductTitles(t.Context(), 11, products))
+	storesFound, err := svc.batchShopNames(t.Context(), 11, stores)
+	require.NoError(t, err)
+	require.Equal(t, map[uuid.UUID]string{stores[0]: "store"}, storesFound)
+	productsFound, err := svc.batchProductTitles(t.Context(), 11, products)
+	require.NoError(t, err)
+	require.Equal(t, map[uuid.UUID]string{products[0]: "product"}, productsFound)
 	for _, source := range []struct {
 		tenant int64
 		shop   uuid.UUID

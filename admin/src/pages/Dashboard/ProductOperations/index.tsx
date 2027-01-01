@@ -1,3 +1,4 @@
+import { permissionScopeKey } from '@/utils/shopActionAccess';
 import { usePermission } from '@/hooks/usePermission';
 import { PERMISSIONS } from '@/utils/permission';
 import { useLanguage } from '@/i18n/useLanguage';
@@ -765,7 +766,7 @@ export default function ProductOperationsDashboardPage() {
   useLanguage();
   const { can, user } = usePermission();
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const session = `${user?.tenantId}:${user?.id}`;
+  const session = permissionScopeKey(user);
   const { state, setState } = useUrlQueryState<{ view?: string }>(['view']);
   const canUseBoard = can(PERMISSIONS.PRODUCT_VIEW) && user?.tenantId !== 0;
   const canReport = canUseBoard && can(PERMISSIONS.ORDER_PROFIT_VIEW);
@@ -799,7 +800,7 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
   const { can, user } = usePermission();
   const filters = useMemo(() => buildDashboardFiltersFromUrl(urlState), [urlState]);
   const shops = useDashboardRead(readShops, can(PERMISSIONS.STORE_VIEW));
-  const [board, setBoard] = useState<ProductOperationDashboard | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; data: ProductOperationDashboard }>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
@@ -814,6 +815,8 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
     };
   }, [filters]);
 
+  const queryKey = JSON.stringify(queryParams);
+  const board = loaded?.key === queryKey ? loaded.data : null;
   const boardGuard = useMemo(createTenantReadGuard, []);
   const pending = useRef<AbortController | null>(null);
   const loadBoard = useCallback(async () => {
@@ -830,19 +833,19 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
         key !== 'configRiskCount' && !Number.isSafeInteger(res.summary[key]))) {
         throw new Error('Missing dashboard metric');
       }
-      setBoard(res);
+      setLoaded({ key: queryKey, data: res });
     } catch (e) {
       if (!current()) return;
-      setBoard(null);
+      setLoaded(undefined);
       setError(e instanceof Error ? e : new Error(String(e ?? 'load_failed')));
     } finally {
       if (pending.current === controller) pending.current = null;
       if (current()) setLoading(false);
     }
-  }, [queryParams, boardGuard]);
+  }, [queryParams, queryKey, boardGuard]);
 
   useEffect(() => {
-    setBoard(null);
+    setLoaded(undefined);
     void loadBoard();
     return () => {
       boardGuard.invalidate();

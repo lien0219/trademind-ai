@@ -116,6 +116,9 @@ func payableSources(po *PurchaseOrder, receipts []GoodsReceipt, returns []Purcha
 	facts := orderFacts{received: map[uuid.UUID]int{}}
 	lines := map[uuid.UUID]PurchaseOrderItem{}
 	for _, line := range po.Items {
+		if _, duplicate := lines[line.ID]; duplicate {
+			return row, false
+		}
 		if line.ID == uuid.Nil || line.ProductSKUID == uuid.Nil || line.TenantID != po.TenantID || line.PurchaseOrderID != po.ID {
 			return row, false
 		}
@@ -127,10 +130,14 @@ func payableSources(po *PurchaseOrder, receipts []GoodsReceipt, returns []Purcha
 		left int
 	}
 	available := map[uuid.UUID]*receiptLine{}
+	seenReceipts := map[uuid.UUID]bool{}
+	seenReturns := map[uuid.UUID]bool{}
+	seenReturnItems := map[uuid.UUID]bool{}
 	for _, r := range receipts {
-		if r.ID == uuid.Nil || r.TenantID != po.TenantID || r.PurchaseOrderID != po.ID || r.WarehouseID != po.WarehouseID || len(r.Items) == 0 || r.ReceivedAt.IsZero() {
+		if seenReceipts[r.ID] || r.ID == uuid.Nil || r.TenantID != po.TenantID || r.PurchaseOrderID != po.ID || r.WarehouseID != po.WarehouseID || len(r.Items) == 0 || r.ReceivedAt.IsZero() {
 			return row, false
 		}
+		seenReceipts[r.ID] = true
 		if facts.firstReceipt.IsZero() || r.ReceivedAt.Before(facts.firstReceipt) {
 			facts.firstReceipt = r.ReceivedAt
 		}
@@ -164,15 +171,17 @@ func payableSources(po *PurchaseOrder, receipts []GoodsReceipt, returns []Purcha
 		if r.Status != ReturnStatusCompleted {
 			continue
 		}
-		if r.ID == uuid.Nil || r.TenantID != po.TenantID || r.PurchaseOrderID != po.ID || r.SupplierID != po.SupplierID || r.WarehouseID != po.WarehouseID || r.CompletedAt == nil || r.CompletedAt.After(now) || len(r.Items) == 0 {
+		if seenReturns[r.ID] || r.ID == uuid.Nil || r.TenantID != po.TenantID || r.PurchaseOrderID != po.ID || r.SupplierID != po.SupplierID || r.WarehouseID != po.WarehouseID || r.CompletedAt == nil || r.CompletedAt.After(now) || len(r.Items) == 0 {
 			return row, false
 		}
+		seenReturns[r.ID] = true
 		src := PayableSource{ID: r.ID, Number: r.ReturnNo, At: r.CompletedAt.UTC()}
 		for _, i := range r.Items {
 			orig := available[i.GoodsReceiptItemID]
-			if orig == nil || i.TenantID != po.TenantID || i.PurchaseReturnID != r.ID || orig.item.PurchaseOrderItemID != i.PurchaseOrderItemID || orig.item.ProductSKUID != i.ProductSKUID || r.CompletedAt.Before(orig.at) || i.Quantity <= 0 || i.Quantity > orig.left {
+			if i.ID == uuid.Nil || seenReturnItems[i.ID] || orig == nil || i.TenantID != po.TenantID || i.PurchaseReturnID != r.ID || orig.item.PurchaseOrderItemID != i.PurchaseOrderItemID || orig.item.ProductSKUID != i.ProductSKUID || r.CompletedAt.Before(orig.at) || i.Quantity <= 0 || i.Quantity > orig.left {
 				return row, false
 			}
+			seenReturnItems[i.ID] = true
 			orig.left -= i.Quantity
 			src.Amount += int64(i.Quantity) * lines[i.PurchaseOrderItemID].UnitCostMinor
 		}
@@ -215,13 +224,19 @@ func validDate(value string) bool {
 func (row *Payable) replay(entries []PayableEntry, now time.Time) bool {
 	var active []PayableEntry
 	var paid, previousReturns int64
+	seenIDs := make(map[uuid.UUID]bool, len(entries))
+	seenRefs := make(map[string]bool, len(entries))
 	for i, e := range entries {
-		if e.ID == uuid.Nil || e.ActorID == uuid.Nil || e.Sequence != i+1 || !e.validCommand() ||
+		if e.CreatedAt.IsZero() || e.CreatedAt.After(now) || e.ID == uuid.Nil || e.ActorID == uuid.Nil || e.Sequence != i+1 || !e.validCommand() ||
 			e.PurchaseOrderID != row.PurchaseOrderID || e.SupplierID != row.SupplierID || e.Currency != row.Currency ||
 			e.BasisHash != row.basis || e.ReturnedMinor < previousReturns || e.ReturnedMinor > *row.Returned {
 			return false
 		}
 		previousReturns = e.ReturnedMinor
+		if seenIDs[e.ID] || seenRefs[e.Reference] {
+			return false
+		}
+		seenIDs[e.ID], seenRefs[e.Reference] = true, true
 		switch e.Kind {
 		case payableConfirm:
 			if len(active) != 0 || e.AmountMinor > *row.Received || e.Reverses != nil || !validDate(e.DueDate) {

@@ -3,7 +3,6 @@ package cashflow
 import (
 	"context"
 	"errors"
-	"gorm.io/gorm"
 	"testing"
 	"time"
 
@@ -11,13 +10,14 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/cashplan"
+	"gorm.io/gorm"
 )
 
 func sample(side string, opening int64, amounts ...int64) cashplan.Document {
 	d := cashplan.Document{ID: uuid.New(), Direction: side, State: "settled", Currency: "CNY", First: "2025-12-29", Last: "2025-12-31", Due: "2026-01-03", Opening: opening, Paid: opening}
 	for i, v := range amounts {
 		d.Paid += v
-		d.Movements = append(d.Movements, cashplan.Movement{ID: uuid.New(), Amount: v, OccurredOn: plus("2026-01-01", i), CreatedAt: mustDate("2026-02-01")})
+		d.Movements = append(d.Movements, cashplan.Movement{ID: uuid.New(), Actor: uuid.New(), Reference: uuid.NewString(), Amount: v, OccurredOn: plus("2026-01-01", i), CreatedAt: mustDate("2026-02-01")})
 	}
 	d.Confirmed = d.Paid
 	return d
@@ -193,6 +193,10 @@ func TestReadCashEvidenceRejectsDuplicatesAndCrossDayDrift(t *testing.T) {
 	require.ErrorIs(t, err, errConflict)
 	for _, change := range []func(*cashplan.Document){
 		func(d *cashplan.Document) { d.Direction = "out" },
+		func(d *cashplan.Document) { d.Movements[1].Reference = d.Movements[0].Reference },
+		func(d *cashplan.Document) { d.Movements[1].Reference = "" },
+		func(d *cashplan.Document) { d.Movements[1].Actor = uuid.Nil },
+		func(d *cashplan.Document) { d.State = "partial" },
 		func(d *cashplan.Document) { d.Movements[1].ID = d.Movements[0].ID },
 		func(d *cashplan.Document) { d.Movements[1].OccurredOn = "2026-02-02" },
 		func(d *cashplan.Document) { d.Movements[0].CreatedAt = now.Add(time.Nanosecond) },
@@ -215,4 +219,29 @@ func TestReadCashEvidenceRejectsDuplicatesAndCrossDayDrift(t *testing.T) {
 	cancel()
 	_, err = svc.read(ctx, nil, a, Query{}, now)
 	require.ErrorIs(t, err, context.Canceled)
+}
+
+func TestCashReversalReferencesAreLedgerScoped(t *testing.T) {
+	d := sample("out", 20, 50, 30, 5)
+	d.Movements[1].Reversal = "rev1"
+	d.Movements[2].Reversal = "rev2"
+	d.Paid = 70
+	d.Confirmed = 40
+	d.Excess = 30
+	d.State = "credit"
+	svc := Service{Payments: func(context.Context, *gorm.DB, cashplan.Filter) ([]cashplan.Document, error) {
+		return []cashplan.Document{d}, nil
+	}}
+	read := func() error {
+		_, err := svc.read(t.Context(), nil, Scope{Tenant: 1, Outgoing: true}, Query{}, mustDate("2026-02-02"))
+		return err
+	}
+	require.NoError(t, read())
+	d.Movements[2].Reversal = "rev1"
+	require.ErrorIs(t, read(), errConflict)
+	d.Movements[2].Reversal = d.Movements[0].Reference
+	require.ErrorIs(t, read(), errConflict)
+	// Reject an oversized response before constructing the reference maps.
+	d.Movements = make([]cashplan.Movement, cashplan.MaxMovements+1)
+	require.ErrorIs(t, read(), cashplan.ErrLimit)
 }

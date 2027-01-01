@@ -69,7 +69,6 @@ const (
 	maxErrorMessageLen   = 500
 	maxRawSummaryLen     = 400
 	maxBatchItems        = 50
-	maxMergeFetchPerTbl  = 500
 	staleRetryAfterDrift = 30 // minutes past next_retry_at before we label stale
 
 	detailEventsCollectLimit = 10

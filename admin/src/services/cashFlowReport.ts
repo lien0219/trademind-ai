@@ -40,7 +40,7 @@ function validStats(s?: Stats) {
   if (!s) return true;
   return [s.count, s.blocked, s.review, s.unconfirmed, s.missing, s.lateCount, s.dueCount, s.settled, s.partial, s.unpaid].every((n) => Number.isSafeInteger(n) && n >= 0) &&
     Array.isArray(s.aging) && s.aging.length === 7 && [s.open, s.confirmed, s.excess, s.paid, s.dueAmount, s.overdue, s.period, s.prior, s.weight, s.weightedDays, s.today, s.seven, s.thirty, ...s.aging].every(integer) &&
-    [s.open, s.confirmed, s.excess, s.paid, s.dueAmount, s.weight, ...s.aging].every((v) => BigInt(v) >= 0n) &&
+    [s.open, s.confirmed, s.excess, s.paid, s.dueAmount, s.weight, s.period, s.prior, ...s.aging].every((v) => BigInt(v) >= 0n) &&
     BigInt(s.confirmed) - BigInt(s.paid) === BigInt(s.open) - BigInt(s.excess) && s.aging.reduce((n, v) => n + BigInt(v), 0n) === BigInt(s.open);
 }
 export function excludedForecastCount(s?: Stats) {
@@ -71,6 +71,33 @@ function validPairs(s: Summary, basis: string) {
     (point.out !== '0' || (actual && !excludedForecastCount(s.outgoing))));
 }
 
+function validUTCDate(value: string) {
+  return typeof value === 'string' && /^\d{4}-\d{2}-\d{2}$/.test(value) &&
+    Number.isFinite(Date.parse(value)) && utcDate(Date.parse(value)) === value;
+}
+
+// A summary intentionally omits trends. In a full report every effective
+// movement belongs to exactly one UTC bucket in its original currency.
+function validTrend(s: Summary, q: CashParams) {
+  if (q.view === 'summary') return s.trend.length === 0;
+  const firstBucket = q.interval === 'week' || q.interval === 'month' ? range(q.interval, q.start).start : q.start;
+  let incoming = 0n;
+  let outgoing = 0n;
+  let previous = '';
+  for (const point of s.trend) {
+    if (!validUTCDate(point.date) || point.date <= previous || point.date < firstBucket || point.date > q.end ||
+        (q.interval === 'week' && new Date(point.date).getUTCDay() !== 1) ||
+        (q.interval === 'month' && !point.date.endsWith('-01'))) return false;
+    previous = point.date;
+    const receipt = BigInt(point.in ?? '0');
+    const payment = BigInt(point.out ?? '0');
+    if (receipt < 0n || payment < 0n || receipt + payment === 0n) return false;
+    incoming += receipt;
+    outgoing += payment;
+  }
+  return incoming === BigInt(s.incoming?.period ?? '0') && outgoing === BigInt(s.outgoing?.period ?? '0');
+}
+
 export function validCash(data: CashReport, q: CashParams) {
   const valid = (a: Amounts) => !!a && [a.in, a.out, a.net].every((v) => v === undefined || integer(v)) &&
     (a.net === undefined || (data.enterprise && a.in != null && a.out != null && BigInt(a.net) === BigInt(a.in) - BigInt(a.out)));
@@ -78,18 +105,20 @@ export function validCash(data: CashReport, q: CashParams) {
     BigInt(s.today) >= 0n && BigInt(s.today) <= BigInt(s.seven) && BigInt(s.seven) <= BigInt(s.thirty) && BigInt(s.overdue) >= 0n && BigInt(s.thirty) + BigInt(s.overdue) <= BigInt(s.open));
   const visible = (row: { currency: string; direction: Side }) => data.currencies.some((s) =>
     s.currency === row.currency && (row.direction === 'in' ? !!s.incoming : row.direction === 'out' && !!s.outgoing));
-  return data?.start === q.start && data.end === q.end && data.basis === (q.basis ?? 'actual') && typeof data.enterprise === 'boolean' &&
+  return validUTCDate(q.start) && validUTCDate(q.end) && q.start <= q.end && data?.start === q.start && data.end === q.end && data.basis === (q.basis ?? 'actual') && typeof data.enterprise === 'boolean' &&
     typeof data.asOf === 'string' && data.asOf.endsWith('Z') && Number.isFinite(Date.parse(data.asOf)) &&
     (!data.enterprise || !(q.platform || q.shopId || q.direction || q.supplierId || q.warehouseId)) &&
-    Array.isArray(data.currencies) && new Set(data.currencies.map((s) => s.currency)).size === data.currencies.length && data.currencies.every((s) =>
+    Array.isArray(data.currencies) && data.currencies.every(Boolean) &&
+    (data.enterprise || !data.currencies.some((s) => s.incoming) || !data.currencies.some((s) => s.outgoing)) &&
+    new Set(data.currencies.map((s) => s.currency)).size === data.currencies.length && data.currencies.every((s) =>
       /^[A-Z]{3}$/.test(s.currency) && (!q.currency || q.currency === s.currency) && s.scale === Math.max(2, currencyMinorExponent(s.currency)) &&
       (s.incoming || s.outgoing) && data.enterprise === !!(s.incoming && s.outgoing) && statsMatch(s.incoming) && statsMatch(s.outgoing) &&
       (!q.direction || (q.direction === 'in' ? !!s.incoming : q.direction === 'out' && !!s.outgoing)) &&
       (!(q.platform || q.shopId) || !!s.incoming) && (!(q.supplierId || q.warehouseId) || !!s.outgoing) && Array.isArray(s.trend) &&
-      [s.current, s.previous, s.today, s.seven, s.thirty, ...s.trend].every(valid) && validPairs(s, data.basis)) && Array.isArray(data.groups) && data.groups.every((g) => !!g && statsMatch(g) && visible(g)) &&
+      [s.current, s.previous, s.today, s.seven, s.thirty, ...s.trend].every(valid) && validPairs(s, data.basis) && validTrend(s, q)) && Array.isArray(data.groups) && data.groups.every((g) => !!g && statsMatch(g) && visible(g)) &&
     Number.isSafeInteger(data.total) && data.total >= 0 && (q.view !== 'summary' || (data.total === 0 && data.groups.length === 0)) &&
     Array.isArray(data.rows) && data.rows.length === Math.min(20, Math.max(0, data.total - ((q.page ?? 1) - 1) * 20)) &&
-    data.rows.every((r) => visible(r) && [r.open, r.amount, r.excess, r.confirmed, r.adjusted].every((v) => v === undefined || integer(v)));
+    data.rows.every((r) => !!r && visible(r) && [r.open, r.amount, r.excess, r.confirmed, r.adjusted].every((v) => v === undefined || integer(v)));
 }
 export async function readCash(q: CashParams) {
   const data = await queryCashFlow(q);

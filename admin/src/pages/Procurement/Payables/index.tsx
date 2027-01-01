@@ -1,3 +1,4 @@
+import { permissionScopeKey } from '@/utils/shopActionAccess';
 import { ArrowLeftOutlined, ReloadOutlined } from '@ant-design/icons';
 import { Button, Card, Result, Select, Skeleton, Space, Tabs, Typography } from 'antd';
 import { useCallback, useMemo, useState } from 'react';
@@ -163,5 +164,5 @@ export default function PayablePage() {
   if (user?.tenantId === 0 || !can(PERMISSIONS.PROCUREMENT_VIEW) || !can(PERMISSIONS.PAYABLE_VIEW)) {
     return <Result status="403" title={tr('无权限')} />;
   }
-  return <PayableWorkspace key={`${user?.tenantId}:${user?.id}`} />;
+  return <PayableWorkspace key={permissionScopeKey(user)} />;
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -11,6 +12,8 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
+	"github.com/trademind-ai/trademind/backend/internal/modules/product"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	platformp "github.com/trademind-ai/trademind/backend/internal/providers/platform"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
@@ -29,13 +32,6 @@ func deriveInventorySyncBatchStatus(pending, running, success, failed int) strin
 		return BatchStatusFailed
 	}
 	return BatchStatusPartialSuccess
-}
-
-func absInt(a int) int {
-	if a < 0 {
-		return -a
-	}
-	return a
 }
 
 func normalizeBatchSource(s string) string {
@@ -96,18 +92,15 @@ func publicationSKUMatchesAlerts(localStock int, warningStock int, safetyStock i
 	if len(alertTypes) == 0 {
 		return true
 	}
+	stockStatus := product.CalculateSKUStockStatus(localStock, warningStock, safetyStock)
 	for _, at := range alertTypes {
 		switch strings.TrimSpace(strings.ToLower(at)) {
-		case AlertTypeOutOfStock:
-			if localStock <= 0 {
+		case "low_or_out":
+			if stockStatus == product.StockStatusLowStock || stockStatus == product.StockStatusOutOfStock {
 				return true
 			}
-		case AlertTypeLowStock:
-			if localStock > 0 && (safetyStock == 0 || localStock > safetyStock) && localStock <= warningStock {
-				return true
-			}
-		case AlertTypeBelowSafetyStock:
-			if safetyStock > 0 && localStock > 0 && localStock <= safetyStock {
+		case AlertTypeOutOfStock, AlertTypeLowStock, AlertTypeBelowSafetyStock:
+			if strings.EqualFold(strings.TrimSpace(at), stockStatus) {
 				return true
 			}
 		case AlertTypePlatformStockUnknown:
@@ -115,7 +108,7 @@ func publicationSKUMatchesAlerts(localStock int, warningStock int, safetyStock i
 				return true
 			}
 		case AlertTypePlatformStockMismatch:
-			if mismatchEnabled && platformStock != nil && absInt(localStock-*platformStock) > mismatchTh {
+			if platformLineStatus(localStock, platformStock, mismatchTh, mismatchEnabled) == PlatformStockMismatch {
 				return true
 			}
 		case AlertTypeInventorySyncFailed:
@@ -156,7 +149,10 @@ func (s *Service) nextInventoryBatchNo(ctx context.Context) (string, error) {
 		Order("batch_no DESC").
 		Limit(1).
 		Scan(&last).Error
-	if err != nil || strings.TrimSpace(last) == "" {
+	if err != nil {
+		return "", err
+	}
+	if strings.TrimSpace(last) == "" {
 		return prefix + fmt.Sprintf("%04d", 1), nil
 	}
 	suf := strings.TrimPrefix(strings.TrimSpace(last), prefix)
@@ -217,11 +213,19 @@ func (s *Service) queryInventoryBatchCandidates(ctx context.Context, tenantID in
 		Select(`pps.id AS publication_sku_id, pps.publication_id, pp.product_id, pp.shop_id, pp.platform AS platform_raw,
 			pp.external_product_id, pps.external_sku_id, pps.product_sku_id, sk.stock AS local_stock,
 			pps.stock AS platform_stock,
-			sk.warning_stock AS warning_stock, sk.safety_stock AS safety_stock`).
-		Joins("INNER JOIN product_publications pp ON pp.id = pps.publication_id AND pp.deleted_at IS NULL").
+			COALESCE(tso.warning_stock,sk.warning_stock) AS warning_stock, sk.safety_stock AS safety_stock`).
+		Joins("INNER JOIN product_publications pp ON pp.id = pps.publication_id AND pp.deleted_at IS NULL AND pp.tenant_id = ?", tenantID).
 		Joins("INNER JOIN products p ON p.id = pp.product_id AND p.deleted_at IS NULL AND p.tenant_id = ?", tenantID).
 		Joins("INNER JOIN shops sh ON sh.id = pp.shop_id AND sh.deleted_at IS NULL AND sh.tenant_id = ?", tenantID).
-		Joins("LEFT JOIN product_skus sk ON sk.id = pps.product_sku_id AND sk.product_id = pp.product_id")
+		Joins("LEFT JOIN tenant_shop_inventory_overrides tso ON tso.tenant_id=pp.tenant_id AND tso.shop_id=pp.shop_id").
+		Joins("LEFT JOIN product_skus sk ON sk.id = pps.product_sku_id AND sk.product_id = pp.product_id").
+		Where("(pps.product_sku_id IS NULL OR sk.id IS NOT NULL)")
+	if body.allowedShops != nil {
+		tx = tx.Where("pp.shop_id IN ?", repository.UUIDSet(tx, body.allowedShops))
+	}
+	if normalizeBatchSource(body.Source) == BatchSourceInventoryAlert && strings.TrimSpace(body.ShopID) == "" && len(body.PublicationSKUIDs) == 0 && body.allowedShops != nil {
+		return nil, fmt.Errorf("inventory: specify shopId or publicationSkuIds for scoped alerts")
+	}
 
 	if pid := strings.TrimSpace(body.ProductID); pid != "" {
 		u, err := uuid.Parse(pid)
@@ -240,48 +244,60 @@ func (s *Service) queryInventoryBatchCandidates(ctx context.Context, tenantID in
 	if pl := strings.TrimSpace(strings.ToLower(body.Platform)); pl != "" {
 		tx = tx.Where("LOWER(pp.platform) = ?", pl)
 	}
-	if body.effectiveOnlyPublished() {
-		tx = tx.Where(`EXISTS (
-			SELECT 1 FROM product_publications ppx WHERE ppx.id = pps.publication_id AND ppx.deleted_at IS NULL
-		)`)
-	}
 	if len(body.ProductSKUIDs) > 0 {
 		uuids := make([]uuid.UUID, 0, len(body.ProductSKUIDs))
 		for _, raw := range body.ProductSKUIDs {
 			u, err := uuid.Parse(strings.TrimSpace(raw))
-			if err != nil {
-				continue
+			if err != nil || u == uuid.Nil {
+				return nil, fmt.Errorf("invalid batch identifier")
 			}
 			uuids = append(uuids, u)
 		}
 		if len(uuids) == 0 {
 			return nil, fmt.Errorf("invalid productSkuIds")
 		}
-		tx = tx.Where("pps.product_sku_id IN ?", uuids)
+		tx = tx.Where("pps.product_sku_id IN ?", repository.UUIDSet(tx, uuids))
 	}
 	if len(body.PublicationSKUIDs) > 0 {
 		uuids := make([]uuid.UUID, 0, len(body.PublicationSKUIDs))
 		for _, raw := range body.PublicationSKUIDs {
 			u, err := uuid.Parse(strings.TrimSpace(raw))
-			if err != nil {
-				continue
+			if err != nil || u == uuid.Nil {
+				return nil, fmt.Errorf("invalid batch identifier")
 			}
 			uuids = append(uuids, u)
 		}
 		if len(uuids) == 0 {
 			return nil, fmt.Errorf("invalid publicationSkuIds")
 		}
-		tx = tx.Where("pps.id IN ?", uuids)
+		tx = tx.Where("pps.id IN ?", repository.UUIDSet(tx, uuids))
 	}
 
 	var rows []batchCandScan
-	if err := tx.Order("pp.updated_at DESC, pps.created_at ASC").Scan(&rows).Error; err != nil {
+	const candidateLimit = 5000
+	if err := tx.Order("pp.updated_at DESC, pps.created_at ASC, pps.id").Limit(candidateLimit + 1).Scan(&rows).Error; err != nil {
 		return nil, err
+	}
+	if len(rows) > candidateLimit {
+		return nil, fmt.Errorf("inventory: narrow batch scope to at most %d listings", candidateLimit)
+	}
+	if len(body.PublicationSKUIDs) > 0 {
+		requested := map[uuid.UUID]bool{}
+		for _, raw := range body.PublicationSKUIDs {
+			id, err := uuid.Parse(strings.TrimSpace(raw))
+			if err != nil {
+				return nil, err
+			}
+			requested[id] = true
+		}
+		if len(rows) != len(requested) {
+			return nil, fmt.Errorf("inventory: invalid or unavailable listing scope")
+		}
 	}
 	return rows, nil
 }
 
-func (s *Service) blockingPublicationSKUSet(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]struct{}, error) {
+func (s *Service) blockingPublicationSKUSet(ctx context.Context, tenantID int64, ids []uuid.UUID) (map[uuid.UUID]struct{}, error) {
 	out := map[uuid.UUID]struct{}{}
 	if len(ids) == 0 {
 		return out, nil
@@ -292,7 +308,7 @@ func (s *Service) blockingPublicationSKUSet(ctx context.Context, ids []uuid.UUID
 	var rows []row
 	if err := s.DB.WithContext(ctx).Model(&InventorySyncTask{}).
 		Select("DISTINCT publication_sku_id AS publication_sku_id").
-		Where("publication_sku_id IN ? AND status IN ?", ids, []string{StatusPending, StatusRunning}).
+		Where("tenant_id=? AND publication_sku_id IN ? AND status IN ?", tenantID, repository.UUIDSet(s.DB, ids), []string{StatusPending, StatusRunning}).
 		Scan(&rows).Error; err != nil {
 		return nil, err
 	}
@@ -364,7 +380,7 @@ func (s *Service) reconcileInventorySyncBatch(ctx context.Context, batchID uuid.
 		}
 		if err := tx.Model(&InventorySyncTask{}).
 			Select("status, COUNT(*) AS n").
-			Where("batch_id = ?", batchID).
+			Where("batch_id = ? AND tenant_id = ?", batchID, batch.TenantID).
 			Group("status").
 			Scan(&rows).Error; err != nil {
 			return err
@@ -516,7 +532,16 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 	for _, c := range cands {
 		pubIDs = append(pubIDs, c.PublicationSKUID)
 	}
-	latestMap := s.loadLatestTasksByPubSKU(ctx, tenantID, pubIDs)
+	var latestMap map[uuid.UUID]latestTaskScan
+	if body.OnlyAlerts {
+		if len(alertTypes) == 0 {
+			return nil, fmt.Errorf("inventory: missing alert types")
+		}
+		latestMap, err = s.latestAlertTasks(ctx, tenantID, pubIDs)
+		if err != nil {
+			return nil, fmt.Errorf("inventory: cannot verify latest sync")
+		}
+	}
 
 	type planned struct {
 		scan batchCandScan
@@ -524,13 +549,23 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 	plannedRows := make([]planned, 0, len(cands))
 	skipReasons := make([]string, 0, 8)
 
+	// Multiple listings frequently share a store. Retain the validation
+	// outcome for this request only, never the auth data.
+	type storeKey struct {
+		shop     uuid.UUID
+		platform string
+	}
+	eligibility := make(map[storeKey]string)
 	for _, c := range cands {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		pl := strings.TrimSpace(strings.ToLower(c.PlatformRaw))
 		localStock := derefStock(c.LocalStock)
 
 		if body.OnlyAlerts {
 			if !publicationSKUMatchesAlerts(localStock, c.WarningStock, c.SafetyStock, c.PlatformStock,
-				pol.PlatformStockMismatchThresh, pol.AlertPlatformStockMismatch, latestMap[c.PublicationSKUID], alertTypes) {
+				pol.PlatformStockMismatchThresh, pol.AlertPlatformStockMismatch || len(body.AlertTypes) > 0, latestMap[c.PublicationSKUID], alertTypes) {
 				skipReasons = appendSkippedReason(skipReasons, "alert_filter_no_match", 12)
 				continue
 			}
@@ -556,13 +591,23 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 			continue
 		}
 
-		shopRow, auth, err := s.Shops.PlainAuthForProviderCtx(ctx, c.ShopID)
-		if err != nil {
-			skipReasons = appendSkippedReason(skipReasons, "shop_auth_error", 12)
-			continue
+		key := storeKey{c.ShopID, pl}
+		reason, checked := eligibility[key]
+		if !checked {
+			if s.Shops == nil || s.Shops.DB == nil {
+				return nil, fmt.Errorf("inventory: shop service unavailable")
+			}
+			row, auth, err := s.Shops.PlainAuthForProviderCtx(ctx, c.ShopID)
+			switch {
+			case err != nil:
+				reason = "shop_auth_error"
+			case row == nil || row.TenantID != tenantID || !strings.EqualFold(strings.TrimSpace(row.Platform), pl) || ValidateShopInventoryPush(row, auth, prov) != nil:
+				reason = "shop_not_eligible:" + pl
+			}
+			eligibility[key] = reason
 		}
-		if err := ValidateShopInventoryPush(shopRow, auth, prov); err != nil {
-			skipReasons = appendSkippedReason(skipReasons, fmt.Sprintf("shop_not_eligible:%s", pl), 12)
+		if reason != "" {
+			skipReasons = appendSkippedReason(skipReasons, reason, 12)
 			continue
 		}
 
@@ -575,7 +620,7 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 		for _, p := range plannedRows {
 			ids = append(ids, p.scan.PublicationSKUID)
 		}
-		blocking, err = s.blockingPublicationSKUSet(ctx, ids)
+		blocking, err = s.blockingPublicationSKUSet(ctx, tenantID, ids)
 		if err != nil {
 			return nil, err
 		}
@@ -698,7 +743,12 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 
 	s.reconcileInventorySyncBatch(ctx, batchRow.ID)
 	var refreshed InventorySyncBatch
-	_ = s.DB.WithContext(ctx).First(&refreshed, "id = ?", batchRow.ID).Error
+	if err := s.DB.WithContext(ctx).First(&refreshed, "id = ? AND tenant_id=?", batchRow.ID, tenantID).Error; err != nil {
+		// Creation has already committed. Do not report an empty batch ID or
+		// invite a duplicate submission if only the refresh failed.
+		refreshed = batchRow
+		slog.WarnContext(ctx, "inventory batch refresh unavailable")
+	}
 	shopLabel := ""
 	if refreshed.ShopID != nil {
 		shopLabel = s.shopNameLookup(ctx, refreshed.TenantID, *refreshed.ShopID)
@@ -711,8 +761,36 @@ func localStockFromScan(c batchCandScan) int {
 	return derefStock(c.LocalStock)
 }
 
+func scopeSyncBatches(tx *gorm.DB, tenant int64, allowed []uuid.UUID) *gorm.DB {
+	tx = tx.Model(&InventorySyncBatch{}).Where("tenant_id=?", tenant)
+	if allowed == nil {
+		return tx
+	}
+	if len(allowed) == 0 {
+		return tx.Where("1=0")
+	}
+	// A batch exposes totals, errors and input for all member tasks. Never
+	// expose an authorized subset as though it were the complete batch.
+	ids := repository.UUIDSet(tx, allowed)
+	const stores = "SELECT id FROM shops WHERE tenant_id=? AND deleted_at IS NULL AND id IN ?"
+	const members = "SELECT 1 FROM inventory_sync_tasks t WHERE t.tenant_id=inventory_sync_batches.tenant_id AND t.batch_id=inventory_sync_batches.id"
+	return tx.Where("(shop_id IN ("+stores+") OR (shop_id IS NULL AND EXISTS ("+members+")))", tenant, ids).
+		Where("NOT EXISTS ("+members+" AND (t.shop_id IS NULL OR t.shop_id NOT IN ("+stores+")))", tenant, ids)
+}
+
 // ListInventorySyncBatches paginates batch rows for admin APIs.
 func (s *Service) ListInventorySyncBatches(ctx context.Context, q InventorySyncBatchListQuery) (*InventorySyncBatchListResult, error) {
+	if s == nil || s.DB == nil {
+		return nil, fmt.Errorf("inventory: no db")
+	}
+	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (*InventorySyncBatchListResult, error) {
+		svc := *s
+		svc.DB = tx
+		return svc.listBatches(ctx, q)
+	})
+}
+
+func (s *Service) listBatches(ctx context.Context, q InventorySyncBatchListQuery) (*InventorySyncBatchListResult, error) {
 	if s == nil || s.DB == nil {
 		return nil, fmt.Errorf("inventory: no db")
 	}
@@ -724,7 +802,7 @@ func (s *Service) ListInventorySyncBatches(ctx context.Context, q InventorySyncB
 	if ps < 1 || ps > 100 {
 		ps = 20
 	}
-	tx := s.DB.WithContext(ctx).Model(&InventorySyncBatch{}).Where("tenant_id = ?", q.TenantID)
+	tx := scopeSyncBatches(s.DB.WithContext(ctx), q.TenantID, q.allowedShops)
 	if strings.TrimSpace(q.Source) != "" {
 		tx = tx.Where("source = ?", strings.TrimSpace(strings.ToLower(q.Source)))
 	}
@@ -750,18 +828,21 @@ func (s *Service) ListInventorySyncBatches(ctx context.Context, q InventorySyncB
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, err
 	}
-	offset := (page - 1) * ps
-	var rows []InventorySyncBatch
-	if err := tx.Order("created_at DESC").Offset(offset).Limit(ps).Find(&rows).Error; err != nil {
-		return nil, err
+	var rows []struct {
+		InventorySyncBatch `gorm:"embedded"`
+		StoreName          string
+	}
+	if total > 0 && int64(page-1) <= (total-1)/int64(ps) {
+		keys := tx.Select("inventory_sync_batches.*").Order("created_at DESC,id DESC").Offset((page - 1) * ps).Limit(ps)
+		if err := s.DB.WithContext(ctx).Raw(`SELECT b.*,sh.shop_name AS store_name FROM (?) b
+			LEFT JOIN shops sh ON sh.id=b.shop_id AND sh.tenant_id=b.tenant_id AND sh.deleted_at IS NULL
+			ORDER BY b.created_at DESC,b.id DESC`, keys).Scan(&rows).Error; err != nil {
+			return nil, err
+		}
 	}
 	items := make([]InventorySyncBatchDTO, 0, len(rows))
 	for i := range rows {
-		shopLabel := ""
-		if rows[i].ShopID != nil {
-			shopLabel = s.shopNameLookup(ctx, rows[i].TenantID, *rows[i].ShopID)
-		}
-		items = append(items, s.batchToDTO(ctx, &rows[i], shopLabel, nil))
+		items = append(items, s.batchToDTO(ctx, &rows[i].InventorySyncBatch, rows[i].StoreName, nil))
 	}
 	return &InventorySyncBatchListResult{
 		Items:      items,
@@ -774,29 +855,37 @@ func (s *Service) ListInventorySyncBatches(ctx context.Context, q InventorySyncB
 
 // GetInventorySyncBatch returns one batch plus optional recent tasks (detail API).
 func (s *Service) GetInventorySyncBatch(ctx context.Context, tenantID int64, id uuid.UUID, recentLimit int) (*InventorySyncBatchDTO, error) {
+	return s.readBatch(ctx, tenantID, id, recentLimit, nil)
+}
+
+func (s *Service) readBatch(ctx context.Context, tenantID int64, id uuid.UUID, recentLimit int, allowed []uuid.UUID) (*InventorySyncBatchDTO, error) {
 	if s == nil || s.DB == nil {
 		return nil, fmt.Errorf("inventory: no db")
 	}
-	var b InventorySyncBatch
-	if err := s.DB.WithContext(ctx).First(&b, "id = ? AND tenant_id = ?", id, tenantID).Error; err != nil {
-		return nil, err
-	}
-	shopLabel := ""
-	if b.ShopID != nil {
-		shopLabel = s.shopNameLookup(ctx, b.TenantID, *b.ShopID)
-	}
-	var recent []TaskDTO
-	if recentLimit > 0 {
-		var tasks []InventorySyncTask
-		if err := s.DB.WithContext(ctx).Where("batch_id = ? AND tenant_id = ?", id, tenantID).
-			Order("created_at DESC").Limit(recentLimit).Find(&tasks).Error; err == nil {
-			for _, t := range tasks {
-				recent = append(recent, s.taskToDTO(ctx, &t, "", ""))
+	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (*InventorySyncBatchDTO, error) {
+		var b InventorySyncBatch
+		if err := scopeSyncBatches(tx, tenantID, allowed).First(&b, "id=?", id).Error; err != nil {
+			return nil, err
+		}
+		shopLabel := ""
+		if b.ShopID != nil {
+			if err := tx.Table("shops").Select("shop_name").Where("tenant_id=? AND id=? AND deleted_at IS NULL", tenantID, *b.ShopID).Scan(&shopLabel).Error; err != nil {
+				return nil, err
 			}
 		}
-	}
-	out := s.batchToDTO(ctx, &b, shopLabel, recent)
-	return &out, nil
+		var recent []TaskDTO
+		if recentLimit > 0 {
+			svc := *s
+			svc.DB = tx
+			var err error
+			recent, err = svc.taskPage(ctx, scopeSyncTasks(tx, tenantID, allowed).Where("batch_id=?", id).Order("created_at DESC,id DESC").Limit(min(recentLimit, 50)))
+			if err != nil {
+				return nil, err
+			}
+		}
+		out := s.batchToDTO(ctx, &b, shopLabel, recent)
+		return &out, nil
+	})
 }
 
 // ListInventorySyncBatchTasks lists tasks belonging to one batch (paginates via ListTasks).
@@ -807,37 +896,40 @@ func (s *Service) ListInventorySyncBatchTasks(c *gin.Context, batchID uuid.UUID,
 
 // RetryInventorySyncBatchFailed retries every failed task still tied to this batch (same batch record).
 func (s *Service) RetryInventorySyncBatchFailed(ctx context.Context, tenantID int64, batchID uuid.UUID, admin *uuid.UUID) (*InventorySyncBatchDTO, error) {
+	return s.retryBatch(ctx, tenantID, batchID, admin, nil)
+}
+
+func (s *Service) retryBatch(ctx context.Context, tenantID int64, batchID uuid.UUID, admin *uuid.UUID, allowed []uuid.UUID) (*InventorySyncBatchDTO, error) {
 	if s == nil || s.DB == nil {
 		return nil, fmt.Errorf("inventory: no db")
 	}
-	var ids []uuid.UUID
+	var tasks []InventorySyncTask
 	var batchCount int64
-	if err := s.DB.WithContext(ctx).Model(&InventorySyncBatch{}).
-		Where("id = ? AND tenant_id = ?", batchID, tenantID).Count(&batchCount).Error; err != nil {
+	if err := scopeSyncBatches(s.DB.WithContext(ctx), tenantID, allowed).Where("id = ?", batchID).Count(&batchCount).Error; err != nil {
 		return nil, err
 	}
 	if batchCount == 0 {
 		return nil, gorm.ErrRecordNotFound
 	}
-	if err := s.DB.WithContext(ctx).Model(&InventorySyncTask{}).
-		Where("batch_id = ? AND tenant_id = ? AND status = ?", batchID, tenantID, StatusFailed).
-		Pluck("id", &ids).Error; err != nil {
+	if err := scopeSyncTasks(s.DB.WithContext(ctx), tenantID, allowed).Where("batch_id = ? AND status = ?", batchID, StatusFailed).Select(retryColumns).Order("id").Limit(5001).Find(&tasks).Error; err != nil {
 		return nil, err
 	}
-	if len(ids) == 0 {
+	if len(tasks) == 0 {
 		return nil, fmt.Errorf("no failed tasks in this batch")
 	}
-	for _, id := range ids {
-		var row InventorySyncTask
-		if err := s.DB.WithContext(ctx).First(&row, "id = ? AND tenant_id = ?", id, tenantID).Error; err != nil {
+	if len(tasks) > 5000 {
+		return nil, fmt.Errorf("inventory: too many retry tasks")
+	}
+	for _, task := range tasks {
+		if err := claimSyncRetry(s.DB.WithContext(ctx), task, nil); err != nil {
 			return nil, err
 		}
-		if _, err := s.retryInventorySyncTaskScoped(ctx, row.TenantID, id, admin); err != nil {
+		if err := s.dispatchSyncRetry(ctx, task, admin); err != nil {
 			return nil, err
 		}
 	}
 	if s.OpLog != nil {
-		msg := fmt.Sprintf("batchId=%s retriedFailed=%d", batchID.String(), len(ids))
+		msg := fmt.Sprintf("batchId=%s retriedFailed=%d", batchID.String(), len(tasks))
 		_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
 			AdminUserID: admin,
 			Action:      "inventory.sync_batch.retry_failed",
@@ -848,11 +940,15 @@ func (s *Service) RetryInventorySyncBatchFailed(ctx context.Context, tenantID in
 		})
 	}
 	s.reconcileInventorySyncBatch(ctx, batchID)
-	return s.GetInventorySyncBatch(ctx, tenantID, batchID, 20)
+	return s.readBatch(ctx, tenantID, batchID, 20, allowed)
 }
 
 // RetryInventorySyncTasksIntoBatch binds failed tasks to a new batch and retries them (≤100).
 func (s *Service) RetryInventorySyncTasksIntoBatch(ctx context.Context, tenantID int64, taskIDs []uuid.UUID, admin *uuid.UUID) (*InventorySyncBatchDTO, error) {
+	return s.retrySelected(ctx, tenantID, taskIDs, admin, nil)
+}
+
+func (s *Service) retrySelected(ctx context.Context, tenantID int64, taskIDs []uuid.UUID, admin *uuid.UUID, allowed []uuid.UUID) (*InventorySyncBatchDTO, error) {
 	if s == nil || s.DB == nil {
 		return nil, fmt.Errorf("inventory: no db")
 	}
@@ -863,7 +959,7 @@ func (s *Service) RetryInventorySyncTasksIntoBatch(ctx context.Context, tenantID
 		return nil, fmt.Errorf("too many tasks (max %d)", inventoryRetryBatchMaxTasks)
 	}
 	var tasks []InventorySyncTask
-	if err := s.DB.WithContext(ctx).Where("id IN ? AND tenant_id = ?", taskIDs, tenantID).Find(&tasks).Error; err != nil {
+	if err := scopeSyncTasks(s.DB.WithContext(ctx), tenantID, allowed).Where("id IN ?", taskIDs).Select(retryColumns).Order("id").Find(&tasks).Error; err != nil {
 		return nil, err
 	}
 	if len(tasks) != len(taskIDs) {
@@ -894,20 +990,26 @@ func (s *Service) RetryInventorySyncTasksIntoBatch(ctx context.Context, tenantID
 		Input:        datatypes.JSON(inputJSON),
 		CreatedBy:    admin,
 	}
-	if err := s.DB.WithContext(ctx).Create(&batchRow).Error; err != nil {
+	// If the first attempt already changed, roll the empty batch back. Keep
+	// later tasks failed until each can be handed to the existing dispatcher.
+	if err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if err := tx.Create(&batchRow).Error; err != nil {
+			return err
+		}
+		return claimSyncRetry(tx, tasks[0], &batchRow)
+	}); err != nil {
 		return nil, err
 	}
 	bid := batchRow.ID
-	for _, t := range tasks {
-		if err := s.DB.WithContext(ctx).Model(&InventorySyncTask{}).Where("id = ? AND tenant_id = ?", t.ID, tenantID).
-			Updates(map[string]any{
-				"batch_id":   bid,
-				"batch_no":   batchNo,
-				"updated_at": time.Now().UTC(),
-			}).Error; err != nil {
-			return nil, err
+	for i, task := range tasks {
+		if i > 0 {
+			if err := claimSyncRetry(s.DB.WithContext(ctx), task, &batchRow); err != nil {
+				s.reconcileInventorySyncBatch(ctx, bid)
+				return nil, err
+			}
 		}
-		if _, err := s.retryInventorySyncTaskScoped(ctx, t.TenantID, t.ID, admin); err != nil {
+		if err := s.dispatchSyncRetry(ctx, task, admin); err != nil {
+			s.reconcileInventorySyncBatch(ctx, bid)
 			return nil, err
 		}
 	}
@@ -923,5 +1025,5 @@ func (s *Service) RetryInventorySyncTasksIntoBatch(ctx context.Context, tenantID
 		})
 	}
 	s.reconcileInventorySyncBatch(ctx, bid)
-	return s.GetInventorySyncBatch(ctx, tenantID, bid, 20)
+	return s.readBatch(ctx, tenantID, bid, 20, allowed)
 }

@@ -2,6 +2,7 @@ package operationdashboard
 
 import (
 	"context"
+	"time"
 
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"gorm.io/gorm"
@@ -10,21 +11,42 @@ import (
 // Query local completeness only once. The draft list owns the rules. Both
 // projections use the same tenant, product range and authorized store links.
 func (s *Service) productCounts(ctx context.Context, q Query, sum *Summary) error {
-	blocked := product.FilterDraftStep(s.productTimeScope(ctx, q), product.OperationStepPublishCheck).Select("products.id")
-	facts := s.productTimeScope(ctx, q).Joins("LEFT JOIN (?) AS blocked ON blocked.id = products.id", blocked).
-		Select(`products.status, blocked.id IS NOT NULL AS blocked,
+	scoped := s.productTimeScope(ctx, q)
+	if q.healthOnly {
+		return product.FilterDraftStep(scoped, product.OperationStepPublishCheck).Count(&sum.ReadinessBlocked).Error
+	}
+	var start, end *time.Time = q.Start, q.End
+	if start == nil && end == nil {
+		today := startOfDayUTC(time.Now().UTC())
+		start = &today
+	}
+	created := "TRUE"
+	args := []any{product.StatusArchived, descShort, []string{"1688", "pinduoduo", "pdd", "taobao", "custom", "aliexpress"}}
+	if start != nil {
+		created += " AND products.created_at>=?"
+		args = append(args, *start)
+	}
+	if end != nil {
+		created += " AND products.created_at<=?"
+		args = append(args, *end)
+	}
+	facts := scoped.Select("products.status, ("+product.DraftPublishBlockedSQL()+") AS blocked,"+`
  products.status <> ? AS active,
  TRIM(COALESCE(products.ai_title,'')) <> '' AS has_title,
  TRIM(COALESCE(products.ai_description,'')) <> '' AS has_description,
  (TRIM(COALESCE(products.title,'')) <> '' OR TRIM(COALESCE(products.original_title,'')) <> '') AS has_source_title,
- LENGTH(TRIM(COALESCE(products.description,''))) < ? AS short_description`, product.StatusArchived, descShort)
+ LENGTH(TRIM(COALESCE(products.description,''))) < ? AS short_description,
+ (TRIM(COALESCE(products.source_url,'')) <> '' OR products.source IN ?) AS collected, (`+created+") AS newly_created", args...)
 	var counts struct {
+		Collected, NewlyCreated                                                         int64
 		Total, Draft, Ready, Published, Archived                                        int64
 		Blocked, Warning, Complete, Publishable                                         int64
 		MissingTitle, MissingDescription, Pending, TitleDone, DescriptionDone, TextDone int64
 	}
-	err := s.DB.WithContext(ctx).Raw(`SELECT
+	err := s.DB.WithContext(ctx).Raw(`WITH facts AS MATERIALIZED (?) SELECT
  COUNT(*) AS total,
+ COUNT(CASE WHEN active AND collected THEN 1 END) AS collected,
+ COUNT(CASE WHEN newly_created THEN 1 END) AS newly_created,
  COUNT(CASE WHEN status=? THEN 1 END) AS draft,
  COUNT(CASE WHEN status=? THEN 1 END) AS ready,
  COUNT(CASE WHEN status=? THEN 1 END) AS published,
@@ -38,11 +60,12 @@ func (s *Service) productCounts(ctx context.Context, q Query, sum *Summary) erro
  COUNT(CASE WHEN active AND ((NOT has_title AND has_source_title) OR (NOT has_description AND short_description)) THEN 1 END) AS pending,
  COUNT(CASE WHEN active AND has_title THEN 1 END) AS title_done,
  COUNT(CASE WHEN active AND has_description THEN 1 END) AS description_done,
- COUNT(CASE WHEN active AND has_title AND has_description THEN 1 END) AS text_done FROM (?) AS facts`,
-		product.StatusDraft, product.StatusReady, product.StatusPublished, product.StatusArchived, []string{product.StatusDraft, product.StatusReady}, facts).Scan(&counts).Error
+ COUNT(CASE WHEN active AND has_title AND has_description THEN 1 END) AS text_done FROM facts`,
+		facts, product.StatusDraft, product.StatusReady, product.StatusPublished, product.StatusArchived, []string{product.StatusDraft, product.StatusReady}).Scan(&counts).Error
 	if err != nil {
 		return err
 	}
+	sum.CollectedProducts, sum.TodayNewProducts = counts.Collected, counts.NewlyCreated
 	sum.TotalProducts, sum.DraftProducts, sum.ReadyProducts = counts.Total, counts.Draft, counts.Ready
 	sum.PublishedProducts, sum.ArchivedProducts = counts.Published, counts.Archived
 	sum.ReadinessBlocked, sum.ReadinessWarningProducts, sum.ReadinessReadyProducts, sum.Publishable = counts.Blocked, counts.Warning, counts.Complete, counts.Publishable

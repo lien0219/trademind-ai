@@ -1,3 +1,4 @@
+import { permissionScopeKey } from '@/utils/shopActionAccess';
 import { ReloadOutlined } from '@ant-design/icons';
 import type { ProColumns } from '@ant-design/pro-components';
 import { Button, Card, Grid, Input, Result, Select, Skeleton, Space, Tabs, Tag, Typography } from 'antd';
@@ -116,7 +117,7 @@ export default function ReceivablesPage() {
     return <Result status="403" title={tr('无权限')} />;
   }
   const forecast = state.view === 'forecast' && canForecast;
-  return <TmPageContainer key={`${user?.tenantId}:${user?.id}`} title={tr('销售应收')} className="tm-ar-workspace">
+  return <TmPageContainer key={permissionScopeKey(user)} title={tr('销售应收')} className="tm-ar-workspace">
     {canForecast && <Tabs activeKey={forecast ? 'forecast' : 'ledger'} onChange={(view) => setState({ view }, { replace: true })}
       items={[{ key: 'ledger', label: tr('回款明细') }, { key: 'forecast', label: tr('资金预测') }]} />}
     {forecast ? <CashForecast currency={state.currency} /> : <Ledger />}

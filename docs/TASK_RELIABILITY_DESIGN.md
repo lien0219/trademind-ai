@@ -77,3 +77,11 @@ Claim 条件：`status` 为 pending/retrying（且 `next_retry_at` 到期），�
 - Env：`WORKER_HEARTBEAT_*`、`WORKER_REAPER_*`、`COLLECT_TASK_TIMEOUT_SECONDS` 等见 `.env.example`。
 - `/health` 查队列深度；失败任务中心筛 `lease_expired` / `rate_limited`。
 - 多实例须 Redis 队列 + DB 租约。
+
+## 失败统计与分页
+
+`ListFailures` 与 `Summary` 在一次读取内固定分类时间。先按来源所属租户、商品或会话和店铺授权过滤。客服失败事件要求会话仍存在且同店。含店铺过滤时排除没有店铺维度的来源。处理标记以租户、任务类型和来源 ID 关联，标记数描述隐藏标记前的筛选范围。可见任务数由 `byType` 求和，`totalFailed` 只统计标准失败，`retryableCount` 由源任务的重试规则决定。订单部分成功可以重试，AI 质量提醒不因此获得重试权限。
+
+PostgreSQL 对可直接映射的租约任务按状态、平台和标记分组。复杂分类、关键词、恢复状态、AI 和客服使用原分类器，每次最多读取 128 行。完整汇总需要扫描全部匹配候选，内存按来源窗口和页面控制。普通分页按更新时间、ID 降序再按来源类型排序，纯失败深页在 SQL 中先取联合键。游标保留原来源优先级，只推进已消费的位置。请求间发生更新时需刷新第一页重新核对。
+
+看板按未处理且未忽略的 `normalizedStatus=failed` 计数。AI 运营工作台的有界待办只展示候选，完整统计以失败任务中心为准。人工核对多来源同刻、超过 500 条、标记后恢复、空授权和快速切换抽屉。CI 入口为 `taskcenter/summary_scope_test.go`、`merge_test.go` 与库存 PostgreSQL 集成套件。未增加 Worker 或自动重试。

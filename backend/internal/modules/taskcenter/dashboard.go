@@ -9,6 +9,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/aiproductimage"
 	"github.com/trademind-ai/trademind/backend/internal/modules/aiproducttext"
 	"github.com/trademind-ai/trademind/backend/internal/modules/customerchat"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/gorm"
 )
 
@@ -64,89 +65,101 @@ func (p ListFailureParams) dashboardFailures() bool {
 func (s *Service) failedSources(ctx context.Context, p ListFailureParams, keys bool) (string, []any) {
 	parts := make([]string, 0, 9)
 	args := make([]any, 0, 9)
-	for _, source := range []struct {
-		kind, table string
-		shop        bool
-	}{
-		{TaskTypeCollect, SourceTableCollectTasks, false},
-		{TaskTypeImage, SourceTableImageTasks, false},
-		{TaskTypeOrderSync, SourceTableOrderSyncTasks, true},
-		{TaskTypeCustomerMessageSync, SourceTableCustomerMessageSyncTasks, true},
-		{TaskTypeProductPublish, SourceTableProductPublishTasks, true},
-		{TaskTypeInventorySync, SourceTableInventorySyncTasks, true},
-		{TaskTypeAIText, SourceTableAIProductTextItems, false},
-		{TaskTypeAIImage, SourceTableAIProductImageItems, false},
-		{TaskTypeCustomerFailure, SourceTableCustomerFailureEvents, true},
-	} {
-		if p.TaskType != "" && !strings.EqualFold(p.TaskType, source.kind) {
+	p.NormalizedStatus = NormFailed
+	for _, kind := range taskTypesFor(p) {
+		if !sourceApplicable(kind, p) {
 			continue
 		}
-		if !source.shop && (p.ShopID != "" || p.Platform != "" && source.kind != TaskTypeCollect) {
-			continue
-		}
-		tx := s.DB.WithContext(ctx).Table(source.table)
-		switch source.kind {
-		case TaskTypeAIText, TaskTypeAIImage:
-			tx = tx.Where("product_id IN (SELECT id FROM products WHERE tenant_id = ? AND deleted_at IS NULL)", p.TenantID)
-			if source.kind == TaskTypeAIText {
-				tx = aiTextFailureRowFilter(tx.Model(&aiproducttext.AIProductTextItem{}), false)
-			} else {
-				tx = aiImageFailureRowFilter(tx.Model(&aiproductimage.AIProductImageItem{}), false)
-			}
-		case TaskTypeCustomerFailure:
-			tx = customerFailureScope(tx, p).
-				Where("status = ?", customerchat.FailureEventStatusOpen)
-		default:
-			tx = s.applyTenantListFilter(tx, p).Where("status = ?", NormFailed)
-		}
-		if source.shop {
-			if p.RestrictShopScope && source.kind != TaskTypeCustomerFailure {
-				tx = tx.Where("shop_id IN ?", p.AllowedShopIDs)
-			}
-			if p.ShopID != "" {
-				tx = tx.Where("shop_id = ?", p.ShopID)
-			}
-			if p.Platform != "" {
-				tx = tx.Where("LOWER(platform) = LOWER(?)", p.Platform)
-			}
-		} else if p.Platform != "" {
-			tx = tx.Where("LOWER(TRIM(source)) = LOWER(?)", p.Platform)
-		}
-		tx = s.markedRows(s.applyTimeRange(tx, p), source.kind, "CAST("+source.table+".id AS text)", p)
+		tx := s.sourceRows(ctx, kind, p, time.Time{})
 		parts = append(parts, "?")
 		if keys {
-			tx = tx.Select("CAST(? AS text) AS kind, id, updated_at", source.kind)
+			tx = tx.Select("CAST(? AS text) AS kind, id, updated_at", kind)
 		} else {
-			tx = tx.Select("CAST(? AS text) AS kind, COUNT(*) AS n", source.kind)
+			tx = tx.Select("CAST(? AS text) AS kind, COUNT(*) AS n", kind)
 		}
 		args = append(args, tx)
 	}
 	return strings.Join(parts, " UNION ALL "), args
 }
 
-// Apply shop/status constraints before each LIMIT so denied tasks and
-// retrying rows cannot displace a failure from the first page.
-func (p ListFailureParams) filterDashboardSource(q *gorm.DB, kind string) *gorm.DB {
-	if !p.dashboardFailures() {
-		return q
+func sourceApplicable(kind string, p ListFailureParams) bool {
+	switch kind {
+	case TaskTypeAIText, TaskTypeAIImage, TaskTypeImage:
+		return p.ShopID == "" && p.Platform == ""
+	case TaskTypeCollect:
+		return p.ShopID == ""
 	}
+	return true
+}
+
+// table is drawn only from the fixed task-type whitelist.
+func (s *Service) sourceRows(ctx context.Context, kind string, p ListFailureParams, now time.Time) *gorm.DB {
+	table := sourceTableForType(kind)
+	tx := s.applyTimeRange(s.DB.WithContext(ctx).Table(table), p)
+	switch kind {
+	case TaskTypeAIText, TaskTypeAIImage:
+		tx = tx.Where("product_id IN (SELECT id FROM products WHERE tenant_id=? AND deleted_at IS NULL)", p.TenantID)
+		if kind == TaskTypeAIText {
+			tx = aiTextFailureRowFilter(tx.Model(&aiproducttext.AIProductTextItem{}), p.IncludeResolved)
+		} else {
+			tx = aiImageFailureRowFilter(tx.Model(&aiproductimage.AIProductImageItem{}), p.IncludeResolved)
+		}
+	case TaskTypeCustomerFailure:
+		tx = customerFailureScope(tx, p).Where("status=?", customerchat.FailureEventStatusOpen)
+	default:
+		tx = s.applyTenantListFilter(tx, p)
+		if p.NormalizedStatus != NormFailed {
+			tx = failureRowFilter(tx, now, p.IncludeResolved)
+		}
+	}
+	if kind != TaskTypeImage && kind != TaskTypeCollect && kind != TaskTypeAIText && kind != TaskTypeAIImage {
+		if kind != TaskTypeCustomerFailure {
+			// The existing background scan may cover several tenants. Resolve
+			// ownership from each task, including for explicitly scoped reads.
+			tx = tx.Where("EXISTS (SELECT 1 FROM shops sh WHERE sh.id=" + table + ".shop_id AND sh.tenant_id=" + table + ".tenant_id AND sh.deleted_at IS NULL)")
+		}
+		if p.ShopID != "" {
+			tx = tx.Where("shop_id=?", p.ShopID)
+		}
+		if p.Platform != "" {
+			tx = tx.Where("LOWER(TRIM(platform))=LOWER(?)", p.Platform)
+		}
+	}
+	return s.applyMarkFilters(tx, kind, "CAST("+table+".id AS text)", p)
+}
+
+// Apply authorization and all safe SQL predicates before each keyset limit.
+// Keywords can also match derived labels, shop names and product titles.
+func (p ListFailureParams) filterSource(q *gorm.DB, kind string) *gorm.DB {
 	if p.pageIDs != nil {
 		q = q.Where("id IN ?", p.pageIDs)
 	}
+	if p.Status != "" {
+		q = q.Where("LOWER(TRIM(status))=LOWER(?)", p.Status)
+	}
 	switch kind {
-	case TaskTypeAIImage, TaskTypeAIText, TaskTypeCustomerFailure:
-		return q
+	case TaskTypeAIImage, TaskTypeAIText, TaskTypeImage:
+		if p.Platform != "" || p.ShopID != "" {
+			return q.Where("1=0")
+		}
 	case TaskTypeCollect:
+		if p.ShopID != "" {
+			return q.Where("1=0")
+		}
 		if p.Platform != "" {
 			q = q.Where("LOWER(TRIM(source))=LOWER(?)", p.Platform)
 		}
-	case TaskTypeImage:
+	case TaskTypeCustomerFailure:
+		return q
 	default:
 		if p.RestrictShopScope {
-			q = q.Where("shop_id IN ?", p.AllowedShopIDs)
+			q = q.Where("shop_id IN ?", repository.UUIDSet(q, p.AllowedShopIDs))
 		}
 	}
-	return q.Where("status = ?", NormFailed)
+	if p.NormalizedStatus == NormFailed && kind != TaskTypeAIImage && kind != TaskTypeAIText {
+		q = q.Where("status=?", NormFailed)
+	}
+	return q
 }
 
 // Only deep pages need the global key slice. Hydrate at most one page using

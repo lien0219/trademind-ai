@@ -172,11 +172,17 @@ func (r *Receivable) replay(entries []ReceiptEntry, now time.Time) bool {
 	var terms *ReceiptEntry
 	var payments []ReceiptEntry
 	var installments int64
+	seenIDs := make(map[uuid.UUID]bool, len(entries))
+	seenRefs := make(map[string]bool, len(entries))
 	for i := range entries {
 		e := &entries[i]
 		if !e.valid() || e.CreatedAt.IsZero() || e.CreatedAt.After(now) || e.Sequence != i+1 || e.ShopID != r.ShopID || e.ReconciliationID != r.ID || e.OrderID != *r.OrderID || e.Currency != r.Currency {
 			return false
 		}
+		if seenIDs[e.ID] || seenRefs[e.Reference] {
+			return false
+		}
+		seenIDs[e.ID], seenRefs[e.Reference] = true, true
 		switch e.Kind {
 		case "confirm", "review":
 			if (terms == nil) != (e.Kind == "confirm") || !jsonSafeInteger(installments+e.AmountMinor) {

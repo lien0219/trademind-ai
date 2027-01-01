@@ -116,13 +116,13 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 			statusMetric{productpublish.TaskRunning, "publishRunningTasks", &sum.PublishRunningTasks},
 			statusMetric{productpublish.TaskFailed, "publishFailedTasks", &sum.PublishFailedTasks})
 
-		if !q.healthOnly {
+		if !q.healthOnly && !q.overviewOnly && !q.todosOnly {
 			pubRec := s.publicationScope(ctx, q).Where("status = ? AND deleted_at IS NULL", productpublish.StatusPublishedRecord)
 			issues.count("publishedPublicationCount", pubRec.Session(&gorm.Session{}), &sum.PublishedPublicationCount)
 
 			// AI tasks (product text; exclude customer_reply_generate noise for this MVP board)
 			aiFailTx := s.DB.WithContext(ctx).Model(&aitask.AITask{}).
-				Where("ai_tasks.product_id IN (SELECT id FROM products WHERE tenant_id = ?)", tenantID).
+				Where("ai_tasks.product_id IN (SELECT id FROM products WHERE tenant_id = ? AND deleted_at IS NULL)", tenantID).
 				Where("ai_tasks.status = ?", aitask.StatusFailed).
 				Where("ai_tasks.task_type IN ?", []string{"title_optimize", "product_description_generate"})
 			aiFailTx = q.Scope.applyProductIDScope(aiFailTx, tenantID, "ai_tasks.product_id")
@@ -132,7 +132,9 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 			if q.End != nil {
 				aiFailTx = aiFailTx.Where("ai_tasks.updated_at <= ?", *q.End)
 			}
-			issues.count("aiTaskFailedCount", aiFailTx, &sum.AiTaskFailedCount)
+			out.lastAI = issues.failureCount("aiTaskFailedCount", aiFailTx, &sum.AiTaskFailedCount, q.summaryOnly)
+		}
+		if !q.healthOnly && !q.overviewOnly {
 
 			batchScope := s.DB.WithContext(ctx).Model(&aioperationbatch.AIOperationBatch{}).
 				Where("tenant_id = ?", tenantID)
@@ -151,13 +153,13 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 	} else {
 		if !sc.CanViewCustomer {
 			issues["customerSendFailedCount"] = restricted
-		} else {
+		} else if !q.overviewOnly {
 			issues.count("customerSendFailedCount", customerchat.WithOpenSendFailure(s.customerConvScope(ctx, q)), &sum.CustomerSendFailedCount)
 		}
 		issues.statusCounts(s.customerConvScope(ctx, q),
 			statusMetric{customerchat.StatusOpen, "customerOpenConversations", &sum.CustomerOpenConversations},
 			statusMetric{customerchat.StatusPendingReply, "customerPendingReplyCount", &sum.CustomerPendingReplyCount})
-		if !q.healthOnly {
+		if !q.healthOnly && !q.todosOnly {
 			issues.count("aiReplySuggestionPendingCount", s.suggestionPendingScope(ctx, q), &sum.AiReplySuggestionPendingCount)
 		}
 	}
@@ -201,7 +203,7 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 	} else {
 		out.RecentIssue = restricted
 	}
-	out.Exceptions = s.buildExceptions(ctx, q, sum, out.Recent, lastOrderException)
+	out.Exceptions = buildExceptions(sum, out.Recent, lastOrderException, out.lastAI, out.lastImage)
 	for i, item := range out.Exceptions {
 		out.Exceptions[i].Link = q.drillDown(item.Link)
 		out.Exceptions[i].Issue = issues.item(item.Key)
@@ -418,8 +420,7 @@ func lastFailure(recent RecentBuckets, kind string, n int64) *time.Time {
 	return nil
 }
 
-func (s *Service) buildExceptions(ctx context.Context, q Query, sum *Summary, recent RecentBuckets, lastOrderException *time.Time) []ExceptionItem {
-	tenantID := dashboardTenantID(q)
+func buildExceptions(sum *Summary, recent RecentBuckets, lastOrderException, lastAI, lastImage *time.Time) []ExceptionItem {
 	var out []ExceptionItem
 
 	// Collect failures
@@ -434,18 +435,7 @@ func (s *Service) buildExceptions(ctx context.Context, q Query, sum *Summary, re
 
 	// AI text failures
 	{
-		tx := s.DB.WithContext(ctx).Model(&aitask.AITask{}).
-			Where("ai_tasks.product_id IN (SELECT id FROM products WHERE tenant_id = ?)", tenantID).
-			Where("ai_tasks.status = ?", aitask.StatusFailed).
-			Where("ai_tasks.task_type IN ?", []string{"title_optimize", "product_description_generate"})
-		tx = q.Scope.applyProductIDScope(tx, tenantID, "ai_tasks.product_id")
-		if q.Start != nil {
-			tx = tx.Where("ai_tasks.updated_at >= ?", *q.Start)
-		}
-		if q.End != nil {
-			tx = tx.Where("ai_tasks.updated_at <= ?", *q.End)
-		}
-		last := scanOptionalMaxTime(tx, sum.AiTaskFailedCount)
+		last := lastAI
 		out = append(out, ExceptionItem{
 			Key: "ai_text_failed", Title: "AI 文本任务失败", Count: sum.AiTaskFailedCount, LastOccurred: last,
 			Link:        "/ai/tasks?status=failed",
@@ -455,17 +445,7 @@ func (s *Service) buildExceptions(ctx context.Context, q Query, sum *Summary, re
 
 	// AI image failures
 	{
-		tx := s.DB.WithContext(ctx).Model(&imagetask.ImageTask{}).
-			Where("tenant_id = ?", tenantID).
-			Where("status = ?", imagetask.StatusFailed)
-		tx = q.Scope.applyProductIDScope(tx, tenantID, "image_tasks.product_id")
-		if q.Start != nil {
-			tx = tx.Where("updated_at >= ?", *q.Start)
-		}
-		if q.End != nil {
-			tx = tx.Where("updated_at <= ?", *q.End)
-		}
-		last := scanOptionalMaxTime(tx, sum.ImageTaskFailed)
+		last := lastImage
 		out = append(out, ExceptionItem{
 			Key: "ai_image_failed", Title: "AI 图片任务失败", Count: sum.ImageTaskFailed, LastOccurred: last,
 			Link:        "/ai/image-tasks?status=failed",
@@ -570,7 +550,7 @@ func (s *Service) buildRecent(ctx context.Context, q Query, shopPtr *uuid.UUID) 
 	{
 		var rows []aitask.AITask
 		tx := s.DB.WithContext(ctx).Model(&aitask.AITask{}).
-			Where("ai_tasks.product_id IN (SELECT id FROM products WHERE tenant_id = ?)", tenantID).
+			Where("ai_tasks.product_id IN (SELECT id FROM products WHERE tenant_id = ? AND deleted_at IS NULL)", tenantID).
 			Where("ai_tasks.task_type IN ?", []string{"title_optimize", "product_description_generate"}).
 			Order("ai_tasks.updated_at DESC").Limit(recentLimit)
 		tx = q.Scope.applyProductIDScope(tx, tenantID, "ai_tasks.product_id")
@@ -828,22 +808,24 @@ func (s *Service) readTaskAndOrderMetrics(ctx context.Context, q Query, shopPtr 
 		}
 	}
 	issues.derive("failedTasks", "failedTaskTotal")
-	if sc.denyAlerts || noShops || shopPtr != nil || q.healthOnly {
-		// Alerts have no shop key. Never expose tenant-wide titles or counts as scoped data.
-		issues.mark(restricted, "criticalAlertCount", "openAlertCount")
-	} else {
-		counts, err := dashboardRead(ctx, "alerts", func(ctx context.Context) (struct{ Total, Critical int64 }, error) {
-			var counts struct{ Total, Critical int64 }
-			err := s.openAlerts(ctx, q).Select("COUNT(*) AS total, COUNT(CASE WHEN severity=? THEN 1 END) AS critical", failureclassifier.SeverityCritical).Scan(&counts).Error
-			return counts, err
-		})
-		if err != nil {
-			issues.mark(unavailable, "criticalAlertCount", "openAlertCount")
+	if !q.todosOnly && !q.healthOnly {
+		if sc.denyAlerts || noShops || shopPtr != nil {
+			// Alerts have no shop key. Never expose tenant-wide titles or counts as scoped data.
+			issues.mark(restricted, "criticalAlertCount", "openAlertCount")
 		} else {
-			sum.OpenAlertCount, sum.CriticalAlertCount = counts.Total, counts.Critical
+			counts, err := dashboardRead(ctx, "alerts", func(ctx context.Context) (struct{ Total, Critical int64 }, error) {
+				var counts struct{ Total, Critical int64 }
+				err := s.openAlerts(ctx, q).Select("COUNT(*) AS total, COUNT(CASE WHEN severity=? THEN 1 END) AS critical", failureclassifier.SeverityCritical).Scan(&counts).Error
+				return counts, err
+			})
+			if err != nil {
+				issues.mark(unavailable, "criticalAlertCount", "openAlertCount")
+			} else {
+				sum.OpenAlertCount, sum.CriticalAlertCount = counts.Total, counts.Critical
+			}
 		}
-	}
 
+	}
 	var lastOrderException *time.Time
 	if noShops || sc.denyOrders {
 		issues["orderExceptionTotal"] = restricted
@@ -894,6 +876,8 @@ func (s *Service) readSupportingMetrics(ctx context.Context, q Query, noShops bo
 		}
 		issues.count("imageTaskPending", imgPendingTx, &sum.ImageTaskPending)
 
+	}
+	if !q.healthOnly && !q.overviewOnly && !q.todosOnly && !noShops {
 		imgFailedTx := s.DB.WithContext(ctx).Model(&imagetask.ImageTask{}).
 			Where("tenant_id = ?", tenantID).
 			Where("status = ?", imagetask.StatusFailed)
@@ -904,7 +888,7 @@ func (s *Service) readSupportingMetrics(ctx context.Context, q Query, noShops bo
 		if q.End != nil {
 			imgFailedTx = imgFailedTx.Where("updated_at <= ?", *q.End)
 		}
-		issues.count("imageTaskFailed", imgFailedTx, &sum.ImageTaskFailed)
+		out.lastImage = issues.failureCount("imageTaskFailed", imgFailedTx, &sum.ImageTaskFailed, q.summaryOnly)
 
 		// Products with AI-processed images
 		imgProdTx := s.DB.WithContext(ctx).Table("product_images AS pi").
@@ -915,13 +899,6 @@ func (s *Service) readSupportingMetrics(ctx context.Context, q Query, noShops bo
 		imgProdTx = imgProdTx.Where("p.deleted_at IS NULL")
 		imgProdTx = s.applyProductJoinScope(imgProdTx, q, "p")
 		issues.count("imageProcessedProducts", imgProdTx.Distinct("pi.product_id"), &sum.ImageProcessedCount)
-
-		// Collected products (have source URL or known collector source)
-		collectedTx := s.productTimeScope(ctx, q).
-			Where("products.status <> ?", product.StatusArchived).
-			Where(`(TRIM(COALESCE(products.source_url,'')) <> '' OR products.source IN ?)`,
-				[]string{"1688", "pinduoduo", "pdd", "taobao", "custom", "aliexpress"})
-		issues.count("collectedProductsCount", collectedTx, &sum.CollectedProducts)
 
 		sum.ReadinessPassed = sum.Publishable // Legacy response key: local draft completeness only.
 	}
@@ -949,23 +926,7 @@ func (s *Service) readSupportingMetrics(ctx context.Context, q Query, noShops bo
 		}
 	}
 
-	if !q.healthOnly && !noShops {
-		// Today new products
-		todayStart := startOfDayUTC(time.Now().UTC())
-		todayNewTx := s.productTimeScope(ctx, q)
-		if q.Start != nil || q.End != nil {
-			if q.Start != nil {
-				todayNewTx = todayNewTx.Where("products.created_at >= ?", *q.Start)
-			}
-			if q.End != nil {
-				todayNewTx = todayNewTx.Where("products.created_at <= ?", *q.End)
-			}
-		} else {
-			todayNewTx = todayNewTx.Where("products.created_at >= ?", todayStart)
-		}
-		issues.count("todayNewProducts", todayNewTx, &sum.TodayNewProducts)
-
-	} else if noShops {
+	if noShops {
 		issues.mark(restricted, "totalProducts", "draftProducts", "readyProducts", "publishedProducts", "archivedProducts", "draftTotal", "published", "aiPendingProducts", "readinessBlockedProducts", "readinessBlocked", "publishable", "readinessPassedCount", "readinessWarningProducts", "readinessReadyProducts", "missingAiTitle", "missingAiDescription", "missingAiTitleCount", "missingAiDescriptionCount", "todayNewProducts", "collectedProductsCount", "aiTitleCompletedCount", "aiDescriptionCompletedCount", "aiTextCompletedCount", "aiTaskFailedCount", "aiBatchRunningCount", "aiBatchFailedCount", "imageTaskPending", "imageTaskFailed", "imageProcessedProducts")
 	}
 }

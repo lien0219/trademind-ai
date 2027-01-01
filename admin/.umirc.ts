@@ -28,6 +28,8 @@ export default defineConfig({
     contentWidth: 'Fluid',
   },
   routes,
+  // Emit the six bundled dictionaries directly in the app's UTF-8 encoding.
+  jsMinifierOptions: { charset: 'utf8' },
   devtool: process.env.NODE_ENV === 'production' ? false : 'source-map',
   proxy: {
     '/.well-known/oauth-': { target: 'http://127.0.0.1:8080', changeOrigin: true },

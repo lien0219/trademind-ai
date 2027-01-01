@@ -15,20 +15,29 @@ const abs = (n: bigint) => n < 0n ? -n : n;
 const strongest = (a: bigint, b: bigint) => a > abs(b) ? a : abs(b);
 
 function Trend({ s, interval, data, drill }: Props & { s: Summary; interval: string }) {
-  const peak = s.trend.reduce((p, point) => signals.reduce((v, k) => strongest(v, BigInt(point[k] ?? '0')), p), 1n);
+  const visible = signals.filter((k) => k === 'net' ? s.current.net != null : k === 'in' ? !!s.incoming : !!s.outgoing);
+  const peak = s.trend.reduce((p, point) => visible.reduce((v, k) => {
+    const value = point[k];
+    return value == null ? v : strongest(v, BigInt(value));
+  }, p), 1n);
   return <section>
-    <Space wrap><strong>{tr('收支趋势')}</strong>{signals.map((k) => <span key={k} className={`cash-${k}`}>{names()[k]}</span>)}</Space>
+    <Space wrap><strong>{tr('收支趋势')}</strong>{visible.map((k) => <span key={k} className={`cash-${k}`}>{names()[k]}</span>)}</Space>
     {!s.trend.length ? <Empty image={Empty.PRESENTED_IMAGE_SIMPLE} /> : <div className="cash-bars">
       {s.trend.map((point) => {
         const start = point.date < data.start ? data.start : point.date;
         const last = interval === 'month' ? shift(shift(point.date, 32).slice(0, 7) + '-01', -1) : shift(point.date, interval === 'week' ? 6 : 0);
         const end = last > data.end ? data.end : last;
-        const title = signals.map((k) => `${names()[k]} ${amount(point[k], s.currency)}`).join(' · ');
+        // The enterprise column is always net. A missing date must never
+        // promote either gross side into the net column.
+        const value = data.enterprise ? point.net : s.incoming ? point.in : point.out;
+        const title = visible.map((k) => `${names()[k]} ${amount(point[k], s.currency)}`).join(' · ');
         return <Tooltip key={point.date} title={title}><button type="button" aria-label={`${start} ${title}`} onClick={() => drill(s.currency, 'entries', undefined, undefined, { start, end })}>
-          <span>{start}</span><span className="cash-bars-track">{signals.map((k) => {
-            const v = BigInt(point[k] ?? '0');
+          <span>{start}</span><span className="cash-bars-track">{visible.map((k) => {
+            const raw = point[k];
+            if (raw == null) return null;
+            const v = BigInt(raw);
             return <i key={k} className={`cash-${v < 0n ? 'negative' : k}`} style={{ width: `${Number(abs(v) * 10000n / peak) / 100}%` }} />;
-          })}</span><strong>{amount(point.net ?? point.in ?? point.out, s.currency)}</strong>
+          })}</span><strong>{amount(value, s.currency)}</strong>
         </button></Tooltip>;
       })}
     </div>}

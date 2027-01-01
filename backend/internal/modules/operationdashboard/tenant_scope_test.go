@@ -296,3 +296,14 @@ func TestInventoryDeadlineKeepsVerifiedCountsAndScopedLinks(t *testing.T) {
 	require.Contains(t, link, "exceptionType=sku_unmatched")
 	require.Contains(t, link, ".123Z")
 }
+
+func TestDashboardStopsOptionalReadsBeforeResponseDeadline(t *testing.T) {
+	ctx, cancel := context.WithTimeout(t.Context(), 300*time.Millisecond)
+	defer cancel()
+	_, err := dashboardRead(ctx, "alerts", func(context.Context) (int, error) {
+		t.Fatal("optional read used the response reserve")
+		return 0, nil
+	})
+	require.ErrorIs(t, err, context.DeadlineExceeded)
+	require.NoError(t, ctx.Err())
+}

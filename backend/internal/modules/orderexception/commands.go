@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 
 	"github.com/gin-gonic/gin"
@@ -25,9 +26,16 @@ func (c *Commands) BindSKU(ctx context.Context, tenantID int64, sourceType, sour
 	if c == nil || c.Svc == nil || c.Orders == nil || c.Inv == nil || c.Orders.DB == nil {
 		return nil, fmt.Errorf("orderexception bind unavailable")
 	}
-	itemID, err := c.Svc.ResolveOrderItemForBind(ctx, &tenantID, sourceType, sourceID)
+	detail, err := c.Svc.GetOrderExceptionDetail(ctx, &tenantID, sourceType, sourceID)
 	if err != nil {
 		return nil, err
+	}
+	if kind := strings.TrimSpace(body.ExceptionType); kind != "" && kind != detail.ExceptionType {
+		return nil, fmt.Errorf("exception type changed")
+	}
+	itemID, err := uuid.Parse(detail.OrderItemID)
+	if err != nil || itemID == uuid.Nil {
+		return nil, fmt.Errorf("invalid exception item")
 	}
 	skuID, err := uuid.Parse(strings.TrimSpace(body.ProductSKUID))
 	if err != nil {
@@ -83,7 +91,7 @@ func (c *Commands) BindSKU(ctx context.Context, tenantID int64, sourceType, sour
 			return nil, derr
 		}
 		if autoMark && strings.TrimSpace(body.ExceptionType) != "" {
-			_ = c.Svc.UpsertMark(ctx, &tenantID, strings.TrimSpace(body.ExceptionType), sourceType, sourceID, MarkHandled, "bind-sku + deduct ok", admin)
+			c.markBound(ctx, tenantID, body.ExceptionType, sourceType, sourceID, "bind-sku + deduct ok", admin)
 		}
 		return out, nil
 	}
@@ -105,7 +113,7 @@ func (c *Commands) BindSKU(ctx context.Context, tenantID int64, sourceType, sour
 	}
 
 	if autoMark && strings.TrimSpace(body.ExceptionType) != "" {
-		_ = c.Svc.UpsertMark(ctx, &tenantID, strings.TrimSpace(body.ExceptionType), sourceType, sourceID, MarkHandled, "bind-sku ok", admin)
+		c.markBound(ctx, tenantID, body.ExceptionType, sourceType, sourceID, "bind-sku ok", admin)
 	}
 	return out, nil
 }
@@ -131,7 +139,7 @@ func (c *Commands) resolveOrderID(ctx context.Context, tenantID int64, sourceTyp
 	st := strings.TrimSpace(sourceType)
 	switch st {
 	case SourceOrderItemSKUMatch, SourceOrderItem, SourceOrderInventoryEffect:
-		oid, _, err := c.Svc.resolveOrderPointers(ctx, &tenantID, st, sourceID)
+		oid, _, err := c.Svc.resolveOrderPointers(ctx, &tenantID, st, sourceID, false)
 		if err != nil || oid == nil {
 			return uuid.Nil, err
 		}
@@ -149,4 +157,12 @@ func (c *Commands) RetryInventorySync(cctx *gin.Context, taskID uuid.UUID, admin
 		return nil, fmt.Errorf("inventory unavailable")
 	}
 	return c.Inv.RetryInventorySyncTask(cctx, taskID, admin)
+}
+
+// A successful bind can remove the source from the open set. Never tell
+// the operator to replay the inventory change if only its annotation failed.
+func (c *Commands) markBound(ctx context.Context, tenant int64, kind, source, id, note string, admin *uuid.UUID) {
+	if err := c.Svc.recordMark(ctx, &tenant, strings.TrimSpace(kind), source, id, MarkHandled, note, admin, true); err != nil {
+		slog.WarnContext(ctx, "order exception annotation failed", "operation", "bind_sku")
+	}
 }

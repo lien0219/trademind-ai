@@ -2,7 +2,6 @@ package taskcenter
 
 import (
 	"context"
-	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -42,22 +41,8 @@ func (s *Service) listOneType(ctx context.Context, taskType string, p ListFailur
 	}
 }
 
-func likePat(kw string) string {
-	kw = strings.TrimSpace(kw)
-	if kw == "" {
-		return ""
-	}
-	return "%" + kw + "%"
-}
-
 func (s *Service) listCollect(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
-	q := s.DB.WithContext(ctx).Model(&collect.CollectTask{})
-	q = s.applyTenantListFilter(q, p)
-	q = failureRowFilter(s.applyTimeRange(q, p), now, p.IncludeResolved, true)
-	q = s.applyMarkFilters(q, TaskTypeCollect, "collect_tasks.id::text", p)
-	if lk := likePat(p.Keyword); lk != "" {
-		q = q.Where("(source_url ILIKE ? OR COALESCE(error_message,'') ILIKE ? OR CAST(id AS TEXT) ILIKE ?)", lk, lk, lk)
-	}
+	q := s.sourceRows(ctx, TaskTypeCollect, p, now)
 	keyed, err := applySourceKeysetQuery(q, cur)
 	if err != nil {
 		return nil, err
@@ -77,7 +62,10 @@ func (s *Service) listCollect(ctx context.Context, p ListFailureParams, now time
 			prodIDs = append(prodIDs, *rows[i].ResultProductID)
 		}
 	}
-	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	titles, err := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -94,13 +82,7 @@ func (s *Service) listCollect(ctx context.Context, p ListFailureParams, now time
 }
 
 func (s *Service) listImage(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
-	q := s.DB.WithContext(ctx).Model(&imagetask.ImageTask{})
-	q = s.applyTenantListFilter(q, p)
-	q = failureRowFilter(s.applyTimeRange(q, p), now, p.IncludeResolved, true)
-	q = s.applyMarkFilters(q, TaskTypeImage, "image_tasks.id::text", p)
-	if lk := likePat(p.Keyword); lk != "" {
-		q = q.Where("(COALESCE(error_message,'') ILIKE ? OR task_type ILIKE ? OR provider ILIKE ? OR CAST(id AS TEXT) ILIKE ?)", lk, lk, lk, lk)
-	}
+	q := s.sourceRows(ctx, TaskTypeImage, p, now)
 	keyed, err := applySourceKeysetQuery(q, cur)
 	if err != nil {
 		return nil, err
@@ -120,7 +102,10 @@ func (s *Service) listImage(ctx context.Context, p ListFailureParams, now time.T
 			prodIDs = append(prodIDs, *rows[i].ProductID)
 		}
 	}
-	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	titles, err := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -137,21 +122,7 @@ func (s *Service) listImage(ctx context.Context, p ListFailureParams, now time.T
 }
 
 func (s *Service) listOrderSync(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
-	q := s.DB.WithContext(ctx).Model(&ordersync.OrderSyncTask{})
-	q = s.applyTenantListFilter(q, p)
-	q = failureRowFilter(s.applyTimeRange(q, p), now, p.IncludeResolved, false)
-	q = s.applyMarkFilters(q, TaskTypeOrderSync, "CAST(order_sync_tasks.id AS text)", p)
-	if sid := strings.TrimSpace(p.ShopID); sid != "" {
-		if u, err := uuid.Parse(sid); err == nil {
-			q = q.Where("shop_id = ?", u)
-		}
-	}
-	if pl := strings.TrimSpace(p.Platform); pl != "" {
-		q = q.Where("LOWER(platform) = LOWER(?)", pl)
-	}
-	if lk := likePat(p.Keyword); lk != "" {
-		q = q.Where("(COALESCE(error_message,'') ILIKE ? OR CAST(id AS TEXT) ILIKE ? OR platform ILIKE ?)", lk, lk, lk)
-	}
+	q := s.sourceRows(ctx, TaskTypeOrderSync, p, now)
 	keyed, err := applySourceKeysetQuery(q, cur)
 	if err != nil {
 		return nil, err
@@ -169,7 +140,10 @@ func (s *Service) listOrderSync(ctx context.Context, p ListFailureParams, now ti
 	for i := range rows {
 		shopIDs = append(shopIDs, rows[i].ShopID)
 	}
-	names := s.batchShopNames(ctx, p.TenantID, shopIDs)
+	names, err := s.batchShopNames(ctx, p.TenantID, shopIDs)
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -186,21 +160,7 @@ func (s *Service) listOrderSync(ctx context.Context, p ListFailureParams, now ti
 }
 
 func (s *Service) listCustomerSync(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
-	q := s.DB.WithContext(ctx).Model(&customersync.CustomerMessageSyncTask{})
-	q = s.applyTenantListFilter(q, p)
-	q = failureRowFilter(s.applyTimeRange(q, p), now, p.IncludeResolved, false)
-	q = s.applyMarkFilters(q, TaskTypeCustomerMessageSync, "customer_message_sync_tasks.id::text", p)
-	if sid := strings.TrimSpace(p.ShopID); sid != "" {
-		if u, err := uuid.Parse(sid); err == nil {
-			q = q.Where("shop_id = ?", u)
-		}
-	}
-	if pl := strings.TrimSpace(p.Platform); pl != "" {
-		q = q.Where("LOWER(platform) = LOWER(?)", pl)
-	}
-	if lk := likePat(p.Keyword); lk != "" {
-		q = q.Where("(COALESCE(error_message,'') ILIKE ? OR CAST(id AS TEXT) ILIKE ? OR platform ILIKE ?)", lk, lk, lk)
-	}
+	q := s.sourceRows(ctx, TaskTypeCustomerMessageSync, p, now)
 	keyed, err := applySourceKeysetQuery(q, cur)
 	if err != nil {
 		return nil, err
@@ -218,7 +178,10 @@ func (s *Service) listCustomerSync(ctx context.Context, p ListFailureParams, now
 	for i := range rows {
 		shopIDs = append(shopIDs, rows[i].ShopID)
 	}
-	names := s.batchShopNames(ctx, p.TenantID, shopIDs)
+	names, err := s.batchShopNames(ctx, p.TenantID, shopIDs)
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -235,21 +198,7 @@ func (s *Service) listCustomerSync(ctx context.Context, p ListFailureParams, now
 }
 
 func (s *Service) listProductPublish(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
-	q := s.DB.WithContext(ctx).Model(&productpublish.ProductPublishTask{})
-	q = s.applyTenantListFilter(q, p)
-	q = failureRowFilter(s.applyTimeRange(q, p), now, p.IncludeResolved, false)
-	q = s.applyMarkFilters(q, TaskTypeProductPublish, "product_publish_tasks.id::text", p)
-	if sid := strings.TrimSpace(p.ShopID); sid != "" {
-		if u, err := uuid.Parse(sid); err == nil {
-			q = q.Where("shop_id = ?", u)
-		}
-	}
-	if pl := strings.TrimSpace(p.Platform); pl != "" {
-		q = q.Where("LOWER(platform) = LOWER(?)", pl)
-	}
-	if lk := likePat(p.Keyword); lk != "" {
-		q = q.Where("(COALESCE(error_message,'') ILIKE ? OR CAST(id AS TEXT) ILIKE ? OR platform ILIKE ? OR CAST(product_id AS TEXT) ILIKE ?)", lk, lk, lk, lk)
-	}
+	q := s.sourceRows(ctx, TaskTypeProductPublish, p, now)
 	keyed, err := applySourceKeysetQuery(q, cur)
 	if err != nil {
 		return nil, err
@@ -269,8 +218,14 @@ func (s *Service) listProductPublish(ctx context.Context, p ListFailureParams, n
 		shopIDs = append(shopIDs, rows[i].ShopID)
 		prodIDs = append(prodIDs, rows[i].ProductID)
 	}
-	names := s.batchShopNames(ctx, p.TenantID, shopIDs)
-	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	names, err := s.batchShopNames(ctx, p.TenantID, shopIDs)
+	if err != nil {
+		return nil, err
+	}
+	titles, err := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -287,21 +242,7 @@ func (s *Service) listProductPublish(ctx context.Context, p ListFailureParams, n
 }
 
 func (s *Service) listInventorySync(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
-	q := s.DB.WithContext(ctx).Model(&inventory.InventorySyncTask{})
-	q = s.applyTenantListFilter(q, p)
-	q = failureRowFilter(s.applyTimeRange(q, p), now, p.IncludeResolved, false)
-	q = s.applyMarkFilters(q, TaskTypeInventorySync, "inventory_sync_tasks.id::text", p)
-	if sid := strings.TrimSpace(p.ShopID); sid != "" {
-		if u, err := uuid.Parse(sid); err == nil {
-			q = q.Where("shop_id = ?", u)
-		}
-	}
-	if pl := strings.TrimSpace(p.Platform); pl != "" {
-		q = q.Where("LOWER(platform) = LOWER(?)", pl)
-	}
-	if lk := likePat(p.Keyword); lk != "" {
-		q = q.Where("(COALESCE(error_message,'') ILIKE ? OR CAST(id AS TEXT) ILIKE ? OR platform ILIKE ? OR CAST(product_id AS TEXT) ILIKE ? OR CAST(publication_sku_id AS TEXT) ILIKE ?)", lk, lk, lk, lk, lk)
-	}
+	q := s.sourceRows(ctx, TaskTypeInventorySync, p, now)
 	keyed, err := applySourceKeysetQuery(q, cur)
 	if err != nil {
 		return nil, err
@@ -321,8 +262,14 @@ func (s *Service) listInventorySync(ctx context.Context, p ListFailureParams, no
 		shopIDs = append(shopIDs, rows[i].ShopID)
 		prodIDs = append(prodIDs, rows[i].ProductID)
 	}
-	names := s.batchShopNames(ctx, p.TenantID, shopIDs)
-	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	names, err := s.batchShopNames(ctx, p.TenantID, shopIDs)
+	if err != nil {
+		return nil, err
+	}
+	titles, err := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -339,30 +286,7 @@ func (s *Service) listInventorySync(ctx context.Context, p ListFailureParams, no
 }
 
 func (s *Service) listAIProductText(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
-	q := s.DB.WithContext(ctx).Model(&aiproducttext.AIProductTextItem{})
-	q = q.Where("product_id IN (SELECT id FROM products WHERE tenant_id = ? AND deleted_at IS NULL)", p.TenantID)
-	q = aiTextFailureRowFilter(s.applyTimeRange(q, p), p.IncludeResolved)
-	q = s.applyMarkFilters(q, TaskTypeAIText, "ai_product_text_items.id::text", p)
-	if lk := likePat(p.Keyword); lk != "" {
-		q = q.Where(`(
-			COALESCE(error_message,'') ILIKE ?
-			OR CAST(id AS TEXT) ILIKE ?
-			OR CAST(batch_id AS TEXT) ILIKE ?
-			OR CAST(product_id AS TEXT) ILIKE ?
-			OR operation_type ILIKE ?
-		)`, lk, lk, lk, lk, lk)
-	}
-	if fc := strings.TrimSpace(p.FailureCategory); fc != "" {
-		switch fc {
-		case CategoryAITextGenerationFailed:
-			q = q.Where("status = ?", aiproducttext.ItemFailed)
-		case CategoryAITextApplyConflict:
-			q = q.Where("status = ?", aiproducttext.ItemConflict)
-		case CategoryAITextQualityWarning:
-			q = q.Where("status IN ?", []string{aiproducttext.ItemPendingReview, aiproducttext.ItemSuccess}).
-				Where("quality_warnings IS NOT NULL AND TRIM(quality_warnings::text) NOT IN ('null', '[]', '')")
-		}
-	}
+	q := s.sourceRows(ctx, TaskTypeAIText, p, now)
 	keyed, err := applySourceKeysetQuery(q, cur)
 	if err != nil {
 		return nil, err
@@ -380,7 +304,10 @@ func (s *Service) listAIProductText(ctx context.Context, p ListFailureParams, no
 	for i := range rows {
 		prodIDs = append(prodIDs, rows[i].ProductID)
 	}
-	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	titles, err := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -393,39 +320,13 @@ func (s *Service) listAIProductText(ctx context.Context, p ListFailureParams, no
 	for i := range rows {
 		dto := mapAIProductTextItem(&rows[i], titles, ms, now)
 		dto.TenantID = p.TenantID
-		if fc := strings.TrimSpace(p.FailureCategory); fc != "" && !strings.EqualFold(fc, dto.FailureCategory) {
-			continue
-		}
 		out = append(out, dto)
 	}
 	return out, nil
 }
 
 func (s *Service) listAIProductImage(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
-	q := s.DB.WithContext(ctx).Model(&aiproductimage.AIProductImageItem{})
-	q = q.Where("product_id IN (SELECT id FROM products WHERE tenant_id = ? AND deleted_at IS NULL)", p.TenantID)
-	q = aiImageFailureRowFilter(s.applyTimeRange(q, p), p.IncludeResolved)
-	q = s.applyMarkFilters(q, TaskTypeAIImage, "ai_product_image_items.id::text", p)
-	if lk := likePat(p.Keyword); lk != "" {
-		q = q.Where(`(
-			COALESCE(error_message,'') ILIKE ?
-			OR CAST(id AS TEXT) ILIKE ?
-			OR CAST(batch_id AS TEXT) ILIKE ?
-			OR CAST(product_id AS TEXT) ILIKE ?
-			OR operation_type ILIKE ?
-		)`, lk, lk, lk, lk, lk)
-	}
-	if fc := strings.TrimSpace(p.FailureCategory); fc != "" {
-		switch fc {
-		case CategoryAIImageProcessFailed:
-			q = q.Where("status = ?", aiproductimage.ItemFailed)
-		case CategoryAIImageApplyConflict:
-			q = q.Where("status = ?", aiproductimage.ItemConflict)
-		case CategoryAIImageQualityWarn:
-			q = q.Where("status IN ?", []string{aiproductimage.ItemPendingReview, aiproductimage.ItemSuccess}).
-				Where("quality_warnings IS NOT NULL AND TRIM(quality_warnings::text) NOT IN ('null', '[]', '')")
-		}
-	}
+	q := s.sourceRows(ctx, TaskTypeAIImage, p, now)
 	keyed, err := applySourceKeysetQuery(q, cur)
 	if err != nil {
 		return nil, err
@@ -443,7 +344,10 @@ func (s *Service) listAIProductImage(ctx context.Context, p ListFailureParams, n
 	for i := range rows {
 		prodIDs = append(prodIDs, rows[i].ProductID)
 	}
-	titles := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	titles, err := s.batchProductTitles(ctx, p.TenantID, prodIDs)
+	if err != nil {
+		return nil, err
+	}
 	ids := make([]string, len(rows))
 	for i := range rows {
 		ids[i] = rows[i].ID.String()
@@ -456,9 +360,6 @@ func (s *Service) listAIProductImage(ctx context.Context, p ListFailureParams, n
 	for i := range rows {
 		dto := mapAIProductImageItem(&rows[i], titles, ms, now)
 		dto.TenantID = p.TenantID
-		if fc := strings.TrimSpace(p.FailureCategory); fc != "" && !strings.EqualFold(fc, dto.FailureCategory) {
-			continue
-		}
 		out = append(out, dto)
 	}
 	return out, nil

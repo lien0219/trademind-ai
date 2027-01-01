@@ -16,6 +16,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/taskcenter/notify"
 	"github.com/trademind-ai/trademind/backend/internal/modules/tenantconfig"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
@@ -675,6 +676,15 @@ func (s *Service) ListAlertNotifications(ctx context.Context, p ListAlertNotific
 	if s == nil || s.DB == nil {
 		return out, fmt.Errorf("taskcenter: no db")
 	}
+	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (ListAlertNotificationsResult, error) {
+		svc := *s
+		svc.DB = tx
+		return svc.notificationPage(ctx, p)
+	})
+}
+
+func (s *Service) notificationPage(ctx context.Context, p ListAlertNotificationsParams) (ListAlertNotificationsResult, error) {
+	var out ListAlertNotificationsResult
 	page, ps := clampPageNotif(p.Page, p.PageSz)
 	q := s.DB.WithContext(ctx).Model(&TaskAlertNotification{})
 	alerts := s.DB.WithContext(ctx).Model(&TaskAlert{}).Where("tenant_id = ?", p.TenantID)
@@ -700,8 +710,11 @@ func (s *Service) ListAlertNotifications(ctx context.Context, p ListAlertNotific
 		return out, err
 	}
 	var rows []TaskAlertNotification
+	if total == 0 || int64(page-1) > (total-1)/int64(ps) {
+		return ListAlertNotificationsResult{Total: total, List: []TaskAlertNotificationDTO{}}, nil
+	}
 	off := (page - 1) * ps
-	if err := q.Order("created_at DESC").Offset(off).Limit(ps).Find(&rows).Error; err != nil {
+	if err := q.Order("created_at DESC,id DESC").Offset(off).Limit(ps).Find(&rows).Error; err != nil {
 		return out, err
 	}
 	list := make([]TaskAlertNotificationDTO, 0, len(rows))
@@ -760,10 +773,10 @@ func (s *Service) NotifyTaskAlertManual(ctx context.Context, c *gin.Context, ale
 	return s.NotifyGeneratedAlerts(ctx, []alertNotifyCandidate{{Alert: a, IsNew: false}}, true, c, filter)
 }
 
-func (s *Service) notificationBadgeMap(ctx context.Context, ids []uuid.UUID) map[uuid.UUID]string {
+func (s *Service) notificationBadgeMap(ctx context.Context, ids []uuid.UUID) (map[uuid.UUID]string, error) {
 	out := map[uuid.UUID]string{}
 	if s == nil || s.DB == nil || len(ids) == 0 {
-		return out
+		return out, nil
 	}
 	for _, id := range ids {
 		out[id] = "none"
@@ -775,17 +788,13 @@ func (s *Service) notificationBadgeMap(ctx context.Context, ids []uuid.UUID) map
 	}
 	var rows []row
 	err := s.DB.WithContext(ctx).Raw(`
-		SELECT n.alert_id, n.status
-		FROM task_alert_notifications n
-		INNER JOIN (
-			SELECT alert_id, MAX(created_at) AS mc
-			FROM task_alert_notifications
-			WHERE alert_id IN ?
-			GROUP BY alert_id
-		) t ON t.alert_id = n.alert_id AND t.mc = n.created_at
-	`, ids).Scan(&rows).Error
+		SELECT alert_id,status FROM (
+        SELECT alert_id,status,ROW_NUMBER() OVER(PARTITION BY alert_id ORDER BY created_at DESC,id DESC) AS rn
+        FROM task_alert_notifications WHERE alert_id IN ?
+    ) ranked WHERE rn=1
+    `, ids).Scan(&rows).Error
 	if err != nil {
-		return out
+		return nil, err
 	}
 	for _, r := range rows {
 		switch strings.ToLower(strings.TrimSpace(r.Status)) {
@@ -797,5 +806,5 @@ func (s *Service) notificationBadgeMap(ctx context.Context, ids []uuid.UUID) map
 			out[r.AlertID] = "none"
 		}
 	}
-	return out
+	return out, nil
 }

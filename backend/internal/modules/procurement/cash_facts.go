@@ -17,7 +17,8 @@ func PaymentFacts(ctx context.Context, tx *gorm.DB, f cashplan.Filter) ([]cashpl
 	}
 	q := PayableRegisterQuery{SupplierID: f.Supplier, WarehouseID: f.Warehouse, WarehouseNames: f.Warehouses}
 	var docs []cashplan.Document
-	err := walkRegister(tx.WithContext(ctx), f.Tenant, q, nil, f.AsOf, f.Currency, func(r Payable, po PurchaseOrder, vendor, warehouse string, _ map[uuid.UUID]registerProduct) {
+	events := 0
+	err := walkRegister(tx.WithContext(ctx), f.Tenant, q, nil, f.AsOf, f.Currency, func(r Payable, po PurchaseOrder, vendor, warehouse string, _ map[uuid.UUID]registerProduct) error {
 		d := paymentDocument(r)
 		if f.Suppliers {
 			d.PartyID, d.Party = r.SupplierID.String(), vendor
@@ -25,7 +26,12 @@ func PaymentFacts(ctx context.Context, tx *gorm.DB, f cashplan.Filter) ([]cashpl
 		if f.Warehouses {
 			d.WarehouseID, d.Warehouse = po.WarehouseID.String(), warehouse
 		}
+		events += len(d.Movements)
+		if events > cashplan.MaxMovements {
+			return cashplan.ErrLimit
+		}
 		docs = append(docs, d)
+		return nil
 	})
 	if errors.Is(err, errRegisterLimit) {
 		return nil, cashplan.ErrLimit

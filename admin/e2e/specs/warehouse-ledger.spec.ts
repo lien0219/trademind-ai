@@ -51,6 +51,52 @@ test.describe('@smoke warehouse inventory ledger', () => {
     expect(admin.writeGuard.calls('migrate-legacy-stock')[0]?.postDataJSON).toEqual({ limit: 100 });
   });
 
+  test('syncs only the selected shop bindings after cancelling and confirming a shared SKU', async ({ admin, page }) => {
+    const shops = ['e2e-shop-a', 'e2e-shop-b'];
+    await page.route('**/api/v1/auth/profile', (route) => route.fulfill({ json: ok({
+      ...e2eUser, role: 'operator', tenantId: 101,
+      storePermissions: shops.map((storeId) => ({ storeId, platform: 'shopee', permissionScope: 'operate' })),
+    }) }));
+    const list = shops.map((shopId, index) => ({
+      productId: 'e2e-product-1', productTitle: 'E2E 共享规格', productSkuId: 'shared-sku', skuCode: 'BLUE-01',
+      stock: 10, warningStock: 5, safetyStock: 2, stockStatus: 'normal',
+      alertTypes: ['platform_stock_mismatch'], publicationCount: 2,
+      platformStocks: [1, 2].map((n) => ({
+        shopId, platform: 'shopee', publicationSkuId: shopId + '-' + n,
+        platformStock: 20 + index * 10 + n, platformStockStatus: 'platform_stock_mismatch',
+      })),
+    }));
+    await page.route('**/api/v1/inventory/alerts**', (route) => route.fulfill({ json: ok({
+      list, pagination: { page: 1, pageSize: 20, total: 2, totalPages: 1 },
+    }) }));
+    await page.route('**/api/v1/inventory-sync/tasks**', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: ok({ list: [], pagination: { page: 1, pageSize: 20, total: 0, totalPages: 0 } }) })
+      : route.fallback());
+    admin.writeGuard.allow({
+      operation: 'sync-selected-shop', method: 'POST', path: /^\/api\/v1\/inventory-sync\/batches$/,
+      response: ok({ id: 'e2e-batch', batchNo: 'E2E-01', skippedCount: 0 }),
+    });
+    await admin.goto('/inventory/alerts');
+    const first = page.getByRole('row').filter({ hasText: 'shopee:21' });
+    await first.getByRole('checkbox').check();
+    await expect(page.getByRole('row').filter({ hasText: 'shopee:31' }).getByRole('checkbox')).not.toBeChecked();
+    await page.getByRole('button', { name: '批量同步库存' }).click();
+    const create = page.getByRole('dialog', { name: '批量同步库存' }).getByRole('button', { name: '创建批次' });
+    const confirm = page.getByRole('dialog', { name: '库存同步', exact: true });
+    await create.click();
+    await confirm.getByRole('button', { name: /取\s*消/ }).click();
+    await expect(confirm).toBeHidden();
+    await admin.writeGuard.expectRequestCount('sync-selected-shop', 0);
+    await create.click();
+    await confirm.getByRole('button', { name: '确认执行' }).click();
+    await expect(page).toHaveURL(/\/inventory\/sync-tasks\?.*batchId=e2e-batch/);
+    await admin.writeGuard.expectRequestCount('sync-selected-shop', 1);
+    expect(admin.writeGuard.calls('sync-selected-shop')[0]?.postDataJSON).toMatchObject({
+      source: 'inventory_alert', productSkuIds: ['shared-sku'], publicationSkuIds: ['e2e-shop-a-1', 'e2e-shop-a-2'],
+      onlyAlerts: true, onlyPublished: true, alertTypes: ['platform_stock_mismatch', 'inventory_sync_failed'],
+    });
+  });
+
   test('requires a warehouse and stable idempotency key for manual adjustment', async ({ admin, page }) => {
     await page.route('**/api/v1/inventory/alerts**', async (route) => {
       await route.fulfill({

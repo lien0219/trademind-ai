@@ -1,3 +1,4 @@
+import { permissionScopeKey } from '@/utils/shopActionAccess';
 import { ReloadOutlined } from '@ant-design/icons';
 import { Alert, Button, Card, Checkbox, Empty, Input, Result, Select, Skeleton, Space, Tabs, Typography } from 'antd';
 import { useCallback, useMemo } from 'react';
@@ -109,5 +110,5 @@ export default function CashFlow() {
   const ar = can(P.RECEIVABLE_VIEW) && can(P.SETTLEMENT_VIEW);
   const ap = role === 'admin' && can(P.PAYABLE_VIEW) && can(P.PROCUREMENT_VIEW);
   if (!user?.tenantId || (!ar && !ap)) return <Result status="403" title={tr('无权限')} />;
-  return <Workspace key={`${user.tenantId}:${user.id}:${ar}:${ap}`} ar={ar} ap={ap} />;
+  return <Workspace key={permissionScopeKey(user)} ar={ar} ap={ap} />;
 }
