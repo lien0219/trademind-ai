@@ -255,7 +255,7 @@ test.describe('@smoke procurement workspace', () => {
     await expect(page).toHaveURL(/payables\?status=overdue/);
     await page.getByRole('link', { name: 'PO-E2E-0001' }).click();
     await expect(page.getByRole('dialog', { name: '采购应付', exact: true })).toContainText('BOOK-001');
-    expect(modes).toEqual(['forecast', null]);
+    expect(modes).toEqual(['summary', null]);
     await admin.writeGuard.expectNoUnexpectedWrites();
   });
 

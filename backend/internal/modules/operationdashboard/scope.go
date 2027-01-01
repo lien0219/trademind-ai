@@ -1,6 +1,9 @@
 package operationdashboard
 
 import (
+	"errors"
+	"slices"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
@@ -9,27 +12,31 @@ import (
 
 // Scope carries RBAC store filters for dashboard aggregation.
 type Scope struct {
-	AllowedShopIDs []uuid.UUID // nil = admin (all stores)
-	IsAdmin        bool
-	TenantID       *int64
+	CanViewCustomer bool
+	AllowedShopIDs  []uuid.UUID // nil = admin (all stores)
+	IsAdmin         bool
+	TenantID        *int64
 }
 
-func scopeFromContext(c *gin.Context, db *gorm.DB) Scope {
-	if c == nil {
-		return Scope{IsAdmin: true}
+var errDashboardScope = errors.New("dashboard scope unavailable")
+
+func scopeFromContext(c *gin.Context, db *gorm.DB) (Scope, error) {
+	tenantID, err := adminperm.TenantIDFromGin(c)
+	if err != nil {
+		return Scope{}, errDashboardScope
 	}
-	tenantID, tenantErr := adminperm.TenantIDFromGin(c)
-	p, _ := adminperm.LoadPrincipal(c, db)
-	if p == nil || p.IsAdmin() {
-		if tenantErr == nil {
-			return Scope{IsAdmin: true, TenantID: &tenantID}
-		}
-		return Scope{IsAdmin: true}
+	p, err := adminperm.LoadPrincipal(c, db)
+	if err != nil || p == nil || p.Disabled || p.TenantID != tenantID {
+		return Scope{}, errDashboardScope
 	}
-	if tenantErr == nil {
-		return Scope{AllowedShopIDs: p.AllowedStoreIDs(), TenantID: &tenantID}
-	}
-	return Scope{AllowedShopIDs: p.AllowedStoreIDs()}
+	return Scope{
+		IsAdmin: p.IsAdmin(), CanViewCustomer: p.Can(adminperm.PermCustomerView),
+		AllowedShopIDs: p.AllowedStoreIDs(), TenantID: &tenantID,
+	}, nil
+}
+
+func (sc Scope) permitsShop(id uuid.UUID) bool {
+	return id != uuid.Nil && (sc.IsAdmin || slices.Contains(sc.AllowedShopIDs, id))
 }
 
 func (sc Scope) applyShopColumn(tx *gorm.DB, column string) *gorm.DB {

@@ -4,6 +4,9 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- The dashboard distinguishes incomplete store counts, unavailable metrics and missing store access. The operations queue supports filters by business area and priority and can reload one source at a time.
+- Receivables forecasts and queue alerts now read both ledgers in one cash-flow transaction per request. Currencies with unresolved evidence retain a visible gap.
+
 ## v0.3.8
 
 ### Container publishing

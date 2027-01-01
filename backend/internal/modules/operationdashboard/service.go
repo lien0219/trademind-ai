@@ -53,23 +53,30 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 		return nil, fmt.Errorf("operationdashboard: no db")
 	}
 	// Keep the service-level scope authoritative for callers that construct Query directly.
-	q.Scope = sc
-	tenantID := int64(0)
-	if sc.TenantID != nil {
-		tenantID = *sc.TenantID
+	if sc.TenantID == nil || *sc.TenantID < 0 {
+		return nil, errDashboardScope
 	}
+	if !sc.IsAdmin && sc.AllowedShopIDs == nil {
+		sc.AllowedShopIDs = []uuid.UUID{}
+	}
+	q.Scope = sc
+	tenantID := *sc.TenantID
 	var shopPtr *uuid.UUID
 	if raw := strings.TrimSpace(q.ShopID); raw != "" {
 		u, err := uuid.Parse(raw)
 		if err != nil {
 			return nil, fmt.Errorf("invalid shopId")
 		}
+		if !sc.permitsShop(u) {
+			return nil, errDashboardScope
+		}
 		shopPtr = &u
 	}
 
 	out := &ProductOperationsDTO{
-		Charts:     map[string]any{},
-		QuickLinks: defaultQuickLinks(),
+		MetricIssues: MetricIssues{},
+		Charts:       map[string]any{},
+		QuickLinks:   defaultQuickLinks(),
 		FiltersEcho: map[string]any{
 			"platform": strings.TrimSpace(q.Platform),
 			"shopId":   strings.TrimSpace(q.ShopID),
@@ -85,6 +92,7 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 
 	prodTx := s.productTimeScope(ctx, q)
 	sum := &out.Summary
+	issues := out.MetricIssues
 
 	for _, metric := range []struct {
 		query *gorm.DB
@@ -120,12 +128,12 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 	}
 
 	pubTask := s.publishTaskScope(ctx, q)
-	_ = pubTask.Session(&gorm.Session{}).Where("status = ?", productpublish.TaskPending).Count(&sum.PublishPendingTasks).Error
-	_ = pubTask.Session(&gorm.Session{}).Where("status = ?", productpublish.TaskRunning).Count(&sum.PublishRunningTasks).Error
-	_ = pubTask.Session(&gorm.Session{}).Where("status = ?", productpublish.TaskFailed).Count(&sum.PublishFailedTasks).Error
+	issues.count("publishPendingTasks", pubTask.Session(&gorm.Session{}).Where("status = ?", productpublish.TaskPending), &sum.PublishPendingTasks)
+	issues.count("publishRunningTasks", pubTask.Session(&gorm.Session{}).Where("status = ?", productpublish.TaskRunning), &sum.PublishRunningTasks)
+	issues.count("publishFailedTasks", pubTask.Session(&gorm.Session{}).Where("status = ?", productpublish.TaskFailed), &sum.PublishFailedTasks)
 
 	pubRec := s.publicationScope(ctx, q).Where("status = ? AND deleted_at IS NULL", productpublish.StatusPublishedRecord)
-	_ = pubRec.Session(&gorm.Session{}).Count(&sum.PublishedPublicationCount).Error
+	issues.count("publishedPublicationCount", pubRec.Session(&gorm.Session{}), &sum.PublishedPublicationCount)
 
 	// AI tasks (product text; exclude customer_reply_generate noise for this MVP board)
 	aiFailTx := s.DB.WithContext(ctx).Model(&aitask.AITask{}).
@@ -139,97 +147,72 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 	if q.End != nil {
 		aiFailTx = aiFailTx.Where("ai_tasks.updated_at <= ?", *q.End)
 	}
-	_ = aiFailTx.Count(&sum.AiTaskFailedCount).Error
+	issues.count("aiTaskFailedCount", aiFailTx, &sum.AiTaskFailedCount)
 
 	batchScope := s.DB.WithContext(ctx).Model(&aioperationbatch.AIOperationBatch{}).
 		Where("tenant_id = ?", tenantID)
 	batchScope = q.Scope.applyBatchScope(batchScope, tenantID)
-	_ = batchScope.Session(&gorm.Session{}).Where("status = ?", aioperationbatch.StatusRunning).Count(&sum.AiBatchRunningCount).Error
-	_ = batchScope.Session(&gorm.Session{}).Where("status = ?", aioperationbatch.StatusFailed).Count(&sum.AiBatchFailedCount).Error
+	issues.count("aiBatchRunningCount", batchScope.Session(&gorm.Session{}).Where("status = ?", aioperationbatch.StatusRunning), &sum.AiBatchRunningCount)
+	issues.count("aiBatchFailedCount", batchScope.Session(&gorm.Session{}).Where("status = ?", aioperationbatch.StatusFailed), &sum.AiBatchFailedCount)
 
-	// Customer
+	// Count conversations with unresolved events using the same predicate as
+	// the customer list. Never load message bodies or attempt a resend.
+	if !sc.CanViewCustomer || (!sc.IsAdmin && len(sc.AllowedShopIDs) == 0) {
+		issues["customerSendFailedCount"] = restricted
+	} else {
+		issues.count("customerSendFailedCount", customerchat.WithOpenSendFailure(s.customerConvScope(ctx, q)), &sum.CustomerSendFailedCount)
+	}
 	custOpen := s.customerConvScope(ctx, q).Where("status = ?", customerchat.StatusOpen)
-	_ = custOpen.Session(&gorm.Session{}).Count(&sum.CustomerOpenConversations).Error
+	issues.count("customerOpenConversations", custOpen.Session(&gorm.Session{}), &sum.CustomerOpenConversations)
 	custPending := s.customerConvScope(ctx, q).Where("status = ?", customerchat.StatusPendingReply)
-	_ = custPending.Session(&gorm.Session{}).Count(&sum.CustomerPendingReplyCount).Error
+	issues.count("customerPendingReplyCount", custPending.Session(&gorm.Session{}), &sum.CustomerPendingReplyCount)
 	sum.CustomerPendingConversations = sum.CustomerOpenConversations + sum.CustomerPendingReplyCount
 
-	_ = s.suggestionPendingScope(ctx, q).Count(&sum.AiReplySuggestionPendingCount).Error
+	issues.count("aiReplySuggestionPendingCount", s.suggestionPendingScope(ctx, q), &sum.AiReplySuggestionPendingCount)
 
-	// Inventory alert totals via existing policy-aware listing (count-only)
-	if shopPtr == nil && !q.Scope.IsAdmin && len(q.Scope.AllowedShopIDs) > 0 {
-		for _, sid := range q.Scope.AllowedShopIDs {
-			id := sid
-			invQ := inventory.AlertsListQuery{
-				TenantID: tenantID,
-				Platform: strings.TrimSpace(q.Platform), ShopID: &id,
-				Page: 1, PageSize: 1, IncludeNormal: false, OnlyPublished: false,
-			}
-			if r, err := s.invCount(ctx, invQ, inventory.AlertTypeLowStock); err == nil {
-				sum.LowStockSKUs += r
-			}
-			if r, err := s.invCount(ctx, invQ, inventory.AlertTypeOutOfStock); err == nil {
-				sum.OutOfStockSKUs += r
-			}
-			if r, err := s.invCount(ctx, invQ, inventory.AlertTypePlatformStockMismatch); err == nil {
-				sum.PlatformStockMismatchCount += r
-			}
-			if r, err := s.invCount(ctx, invQ, inventory.AlertTypeInventorySyncFailed); err == nil {
-				sum.InventorySyncFailedCount += r
-			}
-		}
-	} else {
-		invQBase := inventory.AlertsListQuery{
-			TenantID:      tenantID,
-			Platform:      strings.TrimSpace(q.Platform),
-			ShopID:        shopPtr,
-			Page:          1,
-			PageSize:      1,
-			IncludeNormal: false,
-			OnlyPublished: false,
-		}
-		if r, err := s.invCount(ctx, invQBase, inventory.AlertTypeLowStock); err == nil {
-			sum.LowStockSKUs = r
-		}
-		if r, err := s.invCount(ctx, invQBase, inventory.AlertTypeOutOfStock); err == nil {
-			sum.OutOfStockSKUs = r
-		}
-		if r, err := s.invCount(ctx, invQBase, inventory.AlertTypePlatformStockMismatch); err == nil {
-			sum.PlatformStockMismatchCount = r
-		}
-		if r, err := s.invCount(ctx, invQBase, inventory.AlertTypeInventorySyncFailed); err == nil {
-			sum.InventorySyncFailedCount = r
+	if !sc.IsAdmin && len(sc.AllowedShopIDs) == 0 {
+		for _, key := range []string{"publishPendingTasks", "publishRunningTasks", "publishFailedTasks", "publishedPublicationCount", "customerOpenConversations", "customerPendingReplyCount", "aiReplySuggestionPendingCount"} {
+			issues[key] = restricted
 		}
 	}
+	issues.derive("customerPendingConversations", "customerOpenConversations", "customerPendingReplyCount")
+	inventorySample := s.inventorySummary(ctx, q, shopPtr, out)
 
 	// Task center failure + alerts
-	if s.TaskCenter != nil {
+	if s.TaskCenter == nil {
+		issues["failedTaskTotal"] = unavailable
+	} else {
 		p := taskcenter.ListFailureParams{
-			TenantID:        tenantID,
-			Platform:        strings.TrimSpace(q.Platform),
-			ShopID:          strings.TrimSpace(q.ShopID),
-			IncludeResolved: false,
-			IncludeMarked:   false,
-			Start:           q.Start,
-			End:             q.End,
-			AllowedShopIDs:  q.Scope.AllowedShopIDs,
+			TenantID:          tenantID,
+			Platform:          strings.TrimSpace(q.Platform),
+			ShopID:            strings.TrimSpace(q.ShopID),
+			IncludeResolved:   false,
+			IncludeMarked:     false,
+			Start:             q.Start,
+			End:               q.End,
+			AllowedShopIDs:    q.Scope.AllowedShopIDs,
+			RestrictShopScope: !sc.IsAdmin,
 		}
 		if su, err := s.TaskCenter.Summary(ctx, p); err == nil {
 			sum.FailedTaskTotal = su.TotalFailed
 			sum.FailedTasks = su.TotalFailed
+		} else {
+			issues["failedTaskTotal"] = unavailable
 		}
 	}
+	issues.derive("failedTasks", "failedTaskTotal")
 	alertTx := s.DB.WithContext(ctx).Model(&taskcenter.TaskAlert{})
 	alertTx = alertTx.Where("tenant_id = ?", tenantID)
-	_ = alertTx.Session(&gorm.Session{}).
-		Where("status = ?", taskcenter.TaskAlertStatusOpen).
-		Where("severity = ?", failureclassifier.SeverityCritical).
-		Count(&sum.CriticalAlertCount).Error
-	_ = alertTx.Session(&gorm.Session{}).
-		Where("status = ?", taskcenter.TaskAlertStatusOpen).
-		Count(&sum.OpenAlertCount).Error
+	openAlerts := alertTx.Where("status = ?", taskcenter.TaskAlertStatusOpen)
+	issues.count("criticalAlertCount", openAlerts.Session(&gorm.Session{}).Where("severity = ?", failureclassifier.SeverityCritical), &sum.CriticalAlertCount)
+	issues.count("openAlertCount", openAlerts.Session(&gorm.Session{}), &sum.OpenAlertCount)
 
-	if s.OrderExceptions != nil {
+	var lastOrderException *time.Time
+	if !sc.IsAdmin && len(sc.AllowedShopIDs) == 0 {
+		issues["orderExceptionTotal"] = restricted
+	} else if s.OrderExceptions == nil {
+		issues["orderExceptionTotal"] = unavailable
+	} else {
 		exReq := orderexception.ListOrderExceptionsRequest{
 			TenantID:       q.Scope.TenantID,
 			Platform:       strings.TrimSpace(q.Platform),
@@ -240,19 +223,21 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 			PageSize:       1,
 			AllowedShopIDs: q.Scope.AllowedShopIDs,
 		}
-		var ex orderexception.ExceptionSummaryDTO
-		var err error
-		if res, listErr := s.OrderExceptions.ListOrderExceptions(ctx, exReq); listErr != nil {
-			err = listErr
-		} else if res != nil {
-			ex = res.Summary
-		}
-		if err == nil {
+		if res, err := s.OrderExceptions.ListOrderExceptions(ctx, exReq); err == nil && res != nil {
+			ex := res.Summary
 			sum.OrderExceptionTotal = ex.TotalOpen
 			sum.SKUUnmatchedOrderItems = ex.SKUUnmatched
 			sum.InventoryDeductFailedOrders = ex.InsufficientStock + ex.InventoryDeductFailed
+			if len(res.List) > 0 {
+				lastOrderException = &res.List[0].UpdatedAt
+			}
+		} else {
+			issues["orderExceptionTotal"] = unavailable
 		}
 	}
+	issues.derive("orderExceptions", "orderExceptionTotal")
+	issues.derive("skuUnmatchedOrderItems", "orderExceptionTotal")
+	issues.derive("inventoryDeductFailedOrders", "orderExceptionTotal")
 
 	// Image tasks (local DB only)
 	imgPendingTx := s.DB.WithContext(ctx).Model(&imagetask.ImageTask{}).
@@ -265,7 +250,7 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 	if q.End != nil {
 		imgPendingTx = imgPendingTx.Where("created_at <= ?", *q.End)
 	}
-	_ = imgPendingTx.Count(&sum.ImageTaskPending).Error
+	issues.count("imageTaskPending", imgPendingTx, &sum.ImageTaskPending)
 
 	imgFailedTx := s.DB.WithContext(ctx).Model(&imagetask.ImageTask{}).
 		Where("tenant_id = ?", tenantID).
@@ -277,7 +262,7 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 	if q.End != nil {
 		imgFailedTx = imgFailedTx.Where("updated_at <= ?", *q.End)
 	}
-	_ = imgFailedTx.Count(&sum.ImageTaskFailed).Error
+	issues.count("imageTaskFailed", imgFailedTx, &sum.ImageTaskFailed)
 
 	// Products with AI-processed images
 	imgProdTx := s.DB.WithContext(ctx).Table("product_images AS pi").
@@ -289,41 +274,46 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 		imgProdTx = imgProdTx.Where("p.deleted_at IS NULL")
 	}
 	imgProdTx = s.applyProductJoinScope(imgProdTx, q, "p")
-	_ = imgProdTx.Distinct("pi.product_id").Count(&sum.ImageProcessedCount).Error
+	issues.count("imageProcessedProducts", imgProdTx.Distinct("pi.product_id"), &sum.ImageProcessedCount)
 
 	// Collected products (have source URL or known collector source)
 	collectedTx := s.productTimeScope(ctx, q).
 		Where("products.status <> ?", product.StatusArchived).
 		Where(`(TRIM(COALESCE(products.source_url,'')) <> '' OR products.source IN ?)`,
 			[]string{"1688", "pinduoduo", "pdd", "taobao", "custom", "aliexpress"})
-	_ = collectedTx.Count(&sum.CollectedProducts).Error
+	issues.count("collectedProductsCount", collectedTx, &sum.CollectedProducts)
 
 	// AI title / description completed
 	aiTitleDoneTx := s.productTimeScope(ctx, q).
 		Where("products.status <> ?", product.StatusArchived).
 		Where("TRIM(COALESCE(products.ai_title,'')) <> ''")
-	_ = aiTitleDoneTx.Count(&sum.AiTitleCompleted).Error
+	issues.count("aiTitleCompletedCount", aiTitleDoneTx, &sum.AiTitleCompleted)
 
 	aiDescDoneTx := s.productTimeScope(ctx, q).
 		Where("products.status <> ?", product.StatusArchived).
 		Where(s.aiDescDoneExpr(ctx))
-	_ = aiDescDoneTx.Count(&sum.AiDescCompleted).Error
+	issues.count("aiDescriptionCompletedCount", aiDescDoneTx, &sum.AiDescCompleted)
 
 	aiTextDoneTx := s.productTimeScope(ctx, q).
 		Where("products.status <> ?", product.StatusArchived).
 		Where("TRIM(COALESCE(products.ai_title,'')) <> ''").
 		Where(s.aiDescDoneExpr(ctx))
-	_ = aiTextDoneTx.Count(&sum.AiTextCompleted).Error
+	issues.count("aiTextCompletedCount", aiTextDoneTx, &sum.AiTextCompleted)
 
 	sum.ReadinessPassed = sum.Publishable // Legacy response key: local draft completeness only.
 
 	// Collect failures
 	collectFailTx := s.collectTaskScope(ctx, q).Where("status = ?", collect.StatusFailed)
-	_ = collectFailTx.Count(&sum.CollectFailedCount).Error
+	issues.count("collectFailedCount", collectFailTx, &sum.CollectFailedCount)
 
-	if s.ConfigStatus != nil {
+	if s.ConfigStatus == nil {
+		issues["configRiskCount"] = unavailable
+	} else {
 		if cs, err := s.ConfigStatus.DashboardSummary(ctx); err == nil && cs != nil {
 			sum.ConfigRiskCount = int64(cs.RiskCount)
+			out.config = cs
+		} else {
+			issues["configRiskCount"] = unavailable
 		}
 	}
 
@@ -340,7 +330,7 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 	} else {
 		todayNewTx = todayNewTx.Where("products.created_at >= ?", todayStart)
 	}
-	_ = todayNewTx.Count(&sum.TodayNewProducts).Error
+	issues.count("todayNewProducts", todayNewTx, &sum.TodayNewProducts)
 
 	// Compact KPI aliases
 	sum.DraftTotal = sum.DraftProducts + sum.ReadyProducts
@@ -351,10 +341,24 @@ func (s *Service) GetProductOperationDashboard(ctx context.Context, q Query, sc 
 	sum.InventoryAlerts = sum.LowStockSKUs + sum.OutOfStockSKUs
 	sum.OrderExceptions = sum.OrderExceptionTotal
 
+	// Summary consumers do not need recent records or per-card timestamps.
+	if q.summaryOnly {
+		return out, nil
+	}
 	out.Todos = buildTodoCards(sum, sum.Publishable)
+	for i, item := range out.Todos {
+		out.Todos[i].Issue = issues.item(item.Key)
+	}
 	out.Funnel = buildFunnel(sum)
-	out.Exceptions = s.buildExceptions(ctx, q, sum, shopPtr)
+	out.Exceptions = s.buildExceptions(ctx, q, sum, shopPtr, lastOrderException)
+	for i, item := range out.Exceptions {
+		out.Exceptions[i].Issue = issues.item(item.Key)
+	}
+	for i, item := range out.Funnel {
+		out.Funnel[i].Issue = issues.item(item.Key)
+	}
 	out.Recent = s.buildRecent(ctx, q, shopPtr)
+	out.Recent.InventoryAlerts = inventorySample
 
 	return out, nil
 }
@@ -390,19 +394,6 @@ func (s *Service) collectTaskScope(ctx context.Context, q Query) *gorm.DB {
 		tx = tx.Where("updated_at <= ?", *q.End)
 	}
 	return tx
-}
-
-func (s *Service) invCount(ctx context.Context, base inventory.AlertsListQuery, alertType string) (int64, error) {
-	if s == nil || s.Inventory == nil {
-		return 0, fmt.Errorf("no inventory service")
-	}
-	q := base
-	q.AlertType = alertType
-	res, err := s.Inventory.ListInventoryAlerts(ctx, q)
-	if err != nil || res == nil {
-		return 0, err
-	}
-	return res.Total, nil
 }
 
 func (s *Service) applyProductScope(tx *gorm.DB, q Query) *gorm.DB {
@@ -592,7 +583,7 @@ func buildFunnel(sum *Summary) []FunnelStep {
 	}
 }
 
-func (s *Service) buildExceptions(ctx context.Context, q Query, sum *Summary, shopPtr *uuid.UUID) []ExceptionItem {
+func (s *Service) buildExceptions(ctx context.Context, q Query, sum *Summary, shopPtr *uuid.UUID, lastOrderException *time.Time) []ExceptionItem {
 	tenantID := dashboardTenantID(q)
 	var out []ExceptionItem
 
@@ -685,25 +676,9 @@ func (s *Service) buildExceptions(ctx context.Context, q Query, sum *Summary, sh
 
 	// Order exceptions
 	{
-		var last *time.Time
-		if s.OrderExceptions != nil {
-			res, err := s.OrderExceptions.ListOrderExceptions(ctx, orderexception.ListOrderExceptionsRequest{
-				TenantID: q.Scope.TenantID,
-				Platform: strings.TrimSpace(q.Platform),
-				ShopID:   strings.TrimSpace(q.ShopID),
-				Start:    q.Start,
-				End:      q.End,
-				Page:     1,
-				PageSize: 1,
-			})
-			if err == nil && res != nil && len(res.List) > 0 {
-				t := res.List[0].UpdatedAt
-				last = &t
-			}
-		}
 		desc := fmt.Sprintf("含未匹配 SKU（%d 行）等需人工处理的订单问题", sum.SKUUnmatchedOrderItems)
 		out = append(out, ExceptionItem{
-			Key: "order_exceptions", Title: "订单异常 / SKU 未匹配", Count: sum.OrderExceptionTotal, LastOccurred: last,
+			Key: "order_exceptions", Title: "订单异常 / SKU 未匹配", Count: sum.OrderExceptionTotal, LastOccurred: lastOrderException,
 			Link:        "/orders/exceptions",
 			Description: desc,
 		})
@@ -882,37 +857,6 @@ func (s *Service) buildRecent(ctx context.Context, q Query, shopPtr *uuid.UUID) 
 				OccurredAt: r.UpdatedAt,
 				Link:       fmt.Sprintf("/product/publish-tasks?keyword=%s", r.ID.String()),
 			})
-		}
-	}
-
-	// Inventory alert samples (low stock)
-	if s.Inventory != nil {
-		res, err := s.Inventory.ListInventoryAlerts(ctx, inventory.AlertsListQuery{
-			TenantID:  tenantID,
-			Platform:  strings.TrimSpace(q.Platform),
-			ShopID:    shopPtr,
-			AlertType: inventory.AlertTypeLowStock,
-			Page:      1,
-			PageSize:  recentLimit,
-		})
-		if err == nil && res != nil {
-			for _, e := range res.Items {
-				ts := time.Now().UTC()
-				if e.LastInventoryChangeAt != nil {
-					ts = *e.LastInventoryChangeAt
-				}
-				if e.LastSyncAt != nil && e.LastSyncAt.After(ts) {
-					ts = *e.LastSyncAt
-				}
-				b.InventoryAlerts = append(b.InventoryAlerts, RecentItem{
-					Type:       "inventory_alert",
-					Title:      clip(e.ProductTitle, 80) + " · " + e.SKUCode,
-					Subtitle:   "低库存",
-					Status:     "预警",
-					OccurredAt: ts,
-					Link:       "/inventory/alerts",
-				})
-			}
 		}
 	}
 

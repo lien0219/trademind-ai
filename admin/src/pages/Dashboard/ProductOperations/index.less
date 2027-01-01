@@ -59,9 +59,20 @@
 @media (min-width: 700px) and (max-width: 1199px) {
   .tm-queue-groups > :last-child:nth-child(3) { grid-column: 1 / -1; }
 }
+.tm-operations-queue .tm-queue-filters {
+  align-items: center;
+  .ant-btn { white-space: normal; height: auto; }
+  @media (max-width: 575px) {
+    width: 100%;
+    .ant-select { min-width: 0; width: 100%; }
+    > .ant-btn { grid-column: auto; justify-self: end; }
+    + .ant-space { margin-inline-start: auto; }
+  }
+}
 .tm-queue-item {
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto auto;
+  grid-template-columns: minmax(0, 1fr) minmax(0, max-content) auto;
+  .ant-typography { max-width: 10em; text-align: end; }
   align-items: center;
   gap: 12px;
   min-height: 48px;

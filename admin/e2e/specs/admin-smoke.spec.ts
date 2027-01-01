@@ -376,6 +376,42 @@ test.describe("@smoke Admin route smoke", () => {
     await admin.writeGuard.expectNoUnexpectedWrites();
   });
 
+  test('keeps partial inventory visible, filters locally and retries only the dashboard source', async ({ admin, page }) => {
+    let reads = 0;
+    let purchases = 0;
+    await page.route('**/api/v1/dashboard/product-operations*', (route) => {
+      reads++;
+      expect(new URL(route.request().url()).searchParams.get('view')).toBe('summary');
+      return route.fulfill({ json: ok({
+        summary: { ...EMPTY_SUMMARY, lowStockSkus: reads === 1 ? 37 : 42, orderExceptionTotal: 8, customerSendFailedCount: 2 },
+        metricIssues: reads === 1 ? { lowStockSkus: 'partial', inventorySyncFailedCount: 'unavailable' } : {},
+      }) });
+    });
+    page.on('request', (request) => { if (new URL(request.url()).pathname === '/api/v1/purchase-orders') purchases++; });
+    await admin.goto('/dashboard/product-operations?view=todos&queueDomain=inventory&queuePriority=follow');
+    const low = page.getByRole('link', { name: /低库存/ });
+    await expect(low).toContainText('部分店铺数据缺失');
+    await expect(low).not.toContainText('37');
+    await expect(page.getByRole('link', { name: /库存同步失败/ })).toContainText('数据暂不可用');
+    await expect(page.getByRole('link', { name: /订单异常/ })).toHaveCount(0);
+    for (const width of [1920, 1440, 1280, 1024, 768, 375]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expectNoRootOverflow(page);
+    }
+    await page.getByRole('button', { name: '重置筛选' }).click();
+    await expect(page.getByRole('link', { name: /订单异常/ })).toContainText('8');
+    await expect(page.getByRole('link', { name: /客服发送失败/ })).toHaveAttribute('href', /sendFailed=1/);
+    await expect(page.getByRole('link', { name: /待收满 7 天/ })).toBeVisible();
+    expect(reads).toBe(1);
+    await page.getByRole('button', { name: /重\s*试/ }).click();
+    await expect(low).toContainText('42');
+    await expect(page.getByText('部分指标未能完整加载')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: /库存同步失败/ })).toHaveCount(0);
+    expect(reads).toBe(2);
+    expect(purchases).toBe(1);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
   test('retries only a missing procurement summary and keeps the other queue links', async ({ admin, page }) => {
     let failed = true;
     let profitReads = 0;

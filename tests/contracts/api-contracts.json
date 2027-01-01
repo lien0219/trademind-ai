@@ -670,6 +670,113 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/dashboard/product-operations",
+      "metricPermissions": { "customerSendFailedCount": "customer.view" },
+      "auth": true,
+      "requiredPermission": "product.view",
+      "query": [
+        "start",
+        "end",
+        "platform",
+        "shopId",
+        "source",
+        "view"
+      ],
+      "requiredResponseFields": [
+        "summary",
+        "metricIssues",
+        "todos",
+        "funnel",
+        "exceptions",
+        "charts",
+        "quickLinks",
+        "recent"
+      ],
+      "metricIssueValues": [
+        "unavailable",
+        "partial",
+        "restricted"
+      ],
+      "externalWrites": false,
+      "summaryResponseFields": [
+        "summary",
+        "metricIssues"
+      ]
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/dashboard/overview",
+      "auth": true,
+      "requiredPermission": "product.view",
+      "query": [
+        "start",
+        "end",
+        "platform",
+        "shopId",
+        "source"
+      ],
+      "requiredResponseFields": [
+        "metricIssues",
+        "generatedAt",
+        "sections",
+        "cards"
+      ],
+      "metricIssueValues": [
+        "unavailable",
+        "partial",
+        "restricted"
+      ],
+      "externalWrites": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/dashboard/todos",
+      "auth": true,
+      "requiredPermission": "product.view",
+      "query": [
+        "start",
+        "end",
+        "platform",
+        "shopId",
+        "source"
+      ],
+      "requiredResponseFields": [
+        "metricIssues",
+        "generatedAt",
+        "items"
+      ],
+      "metricIssueValues": [
+        "unavailable",
+        "partial",
+        "restricted"
+      ],
+      "externalWrites": false
+    },
+    {
+      "method": "GET",
+      "path": "/api/v1/dashboard/health",
+      "auth": true,
+      "requiredPermission": "product.view",
+      "query": [
+        "start",
+        "end",
+        "platform",
+        "shopId",
+        "source"
+      ],
+      "requiredResponseFields": [
+        "generatedAt",
+        "modules"
+      ],
+      "metricIssueValues": [
+        "unavailable",
+        "partial",
+        "restricted"
+      ],
+      "externalWrites": false
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/finance/cash-flow",
       "auth": true,
       "sourcePermissions": {

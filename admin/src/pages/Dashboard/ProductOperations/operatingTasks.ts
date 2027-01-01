@@ -1,12 +1,12 @@
 import { tr, trFormat } from '@/i18n';
-import type { DashboardSummary } from '@/services/dashboard';
+import type { DashboardSummary, MetricIssue, MetricIssues } from '@/services/dashboard';
 import type { ReceivableReport } from '@/services/receivables';
 import type { PayableRegister } from '@/services/payables';
 import type { PurchaseFollowUp } from '@/services/procurement';
 import type { CurrencyOverview } from '@/types/profitAnalysis';
 
 export type Priority = 'urgent' | 'follow' | 'improve';
-export type OperatingTask = { priority: Priority; title: () => string; count: number; link: string };
+export type OperatingTask = { issue?: MetricIssue; priority: Priority; title: () => string; count: number; link: string };
 export const priorityLabels = {
   urgent: () => tr('优先处理'), follow: () => tr('及时跟进'), improve: () => tr('商品完善'),
 };
@@ -17,8 +17,8 @@ function task(priority: Priority, count: number, title: () => string, link: stri
 }
 
 // Use only the live summary. Default cards are navigation samples, not counts.
-export function dashboardTasks(summary: DashboardSummary, allowed: (path: string) => boolean) {
-  const defs: [Priority, Exclude<keyof DashboardSummary, 'configRiskCount'>, () => string, string][] = [
+export function dashboardTasks(summary: DashboardSummary, allowed: (path: string) => boolean, issues: MetricIssues = {}) {
+  const defs: [Priority, Exclude<keyof DashboardSummary, 'configRiskCount' | 'customerSendFailedCount'>, () => string, string][] = [
     ['urgent', 'orderExceptionTotal', () => tr('订单异常'), '/orders/exceptions?status=open'],
     ['urgent', 'outOfStockSkus', () => tr('可用库存为零'), '/inventory/alerts?alertType=out_of_stock'],
     ['urgent', 'publishFailedTasks', () => tr('刊登失败'), '/product/publish-tasks?status=failed'],
@@ -32,8 +32,14 @@ export function dashboardTasks(summary: DashboardSummary, allowed: (path: string
     ['improve', 'missingAiTitleCount', () => tr('待补 AI 标题'), '/product/drafts?missingAiTitle=1'],
     ['improve', 'missingAiDescriptionCount', () => tr('待补 AI 描述'), '/product/drafts?missingAiDescription=1'],
   ];
-  return defs.filter(([, , , link]) => allowed(link.split('?')[0])).map(([priority, key, title, link]) =>
-    task(priority, summary[key], title, link));
+  const tasks: OperatingTask[] = defs.filter(([, , , link]) => allowed(link.split('?')[0])).map(([priority, key, title, link]) =>
+    ({ ...task(priority, summary[key], title, link), issue: issues[key] }));
+  // Older servers do not have the conversation-level failure count.
+  if (allowed('/customer/conversations') && summary.customerSendFailedCount !== undefined) {
+    tasks.push({ ...task('urgent', summary.customerSendFailedCount, () => tr('客服发送失败'), '/customer/conversations?sendFailed=1'),
+      issue: issues.customerSendFailedCount });
+  }
+  return tasks;
 }
 
 export function purchaseTasks(data: PurchaseFollowUp) {
@@ -84,10 +90,23 @@ export function receivableTasks(data: ReceivableReport) {
   return tasks;
 }
 
-export function groupTasks(tasks: OperatingTask[], showEmpty: boolean) {
+export const domainLabels = {
+  product: () => tr('商品运营'), orders: () => tr('订单'), inventory: () => tr('库存'),
+  procurement: () => tr('采购'), finance: () => tr('财务'), customer: () => tr('客服'), ops: () => tr('失败任务中心'),
+};
+export type Domain = keyof typeof domainLabels;
+
+export function taskDomain(link: string): Domain {
+  const segment = link.split('/')[1];
+  if (segment === 'collect' || segment === 'ai') return 'product';
+  return Object.hasOwn(domainLabels, segment) ? segment as Domain : 'ops';
+}
+
+export function groupTasks(tasks: OperatingTask[], showEmpty: boolean, domain?: Domain, selected?: Priority) {
   return (Object.keys(priorityLabels) as Priority[]).map((priority) => ({
     priority,
-    entries: tasks.filter((item) => item.priority === priority && (showEmpty || item.count > 0))
-      .sort((left, right) => right.count - left.count),
+    entries: tasks.filter((item) => item.priority === priority && (!selected || selected === priority) &&
+      (!domain || taskDomain(item.link) === domain) && (item.issue || showEmpty || item.count > 0))
+      .sort((left, right) => Number(!!right.issue) - Number(!!left.issue) || right.count - left.count),
   })).filter((group) => group.entries.length > 0);
 }

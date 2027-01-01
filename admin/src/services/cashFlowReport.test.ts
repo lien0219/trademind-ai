@@ -1,6 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import { amount, delta, divided, ratio, range, shift, validCash } from './cashFlowReport';
-import type { CashReport } from './cashFlow';
+import type { CashReport, Stats } from './cashFlow';
 
 describe('operating cash reporting', () => {
   it('uses UTC Mondays across the year and real month ends', () => {
@@ -23,5 +23,28 @@ describe('operating cash reporting', () => {
     expect(validCash(report, q)).toBe(true);
     expect(validCash(report, { ...q, shopId: 'one' })).toBe(false);
     expect(validCash(report, { ...q, basis: 'registered' })).toBe(false);
+  });
+  it('checks the three cumulative windows against ledger facts and withholds unverified net amounts', () => {
+    const q = { start: '2026-01-07', end: '2026-01-07', view: 'summary' };
+    const stats: Stats = {
+      count: 1, unconfirmed: 0, blocked: 0, review: 0, missing: 0, settled: 0, partial: 0, unpaid: 1,
+      dueCount: 0, lateCount: 0, lateDays: 0, confirmed: '700', paid: '0', open: '700', excess: '0', dueAmount: '0',
+      overdue: '0', today: '0', seven: '700', thirty: '700', period: '0', prior: '0', aging: ['700', '0', '0', '0', '0', '0', '0'],
+      early: 0, onTime: 0, late: 0, samples: 0, days: 0, maxDays: null, weight: '0', weightedDays: '0', closedSamples: 0, closedDays: 0, excluded: 0,
+    };
+    const zero = { in: '0', out: '0', net: '0' };
+    const both = { in: '700', out: '700', net: '0' };
+    const row = { currency: 'JPY', scale: 2, incoming: stats, outgoing: stats, trend: [], current: zero, previous: zero,
+      today: zero, seven: both, thirty: both };
+    const report: CashReport = { ...q, enterprise: true, basis: 'actual', asOf: '2026-01-07T01:00:00Z', currencies: [row], groups: [], total: 0, rows: [] };
+    expect(validCash(report, q)).toBe(true);
+    expect(validCash({ ...report, currencies: [{ ...row, seven: { in: '700', out: '800', net: '-100' } }] }, q)).toBe(false);
+    expect(validCash({ ...report, currencies: [{ ...row, today: { in: '0', out: '0' } }] }, q)).toBe(false);
+    const pending = { ...row, incoming: { ...stats, review: 1 } };
+    expect(validCash({ ...report, currencies: [pending] }, q)).toBe(false);
+    const verified = { in: '700', out: '700' };
+    expect(validCash({ ...report, currencies: [{ ...pending, current: { out: '0' }, previous: { out: '0' },
+      today: { out: '0' }, seven: verified, thirty: verified }] }, q)).toBe(true);
+    expect(validCash({ ...report, currencies: [row, row] }, q)).toBe(false);
   });
 });

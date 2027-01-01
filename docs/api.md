@@ -385,7 +385,9 @@ external_transaction_id,order_no,currency,order_gross_minor,platform_fee_minor,s
 - `confirm`、`review` 明确填期初已收（含 `"0"`）和 `dueDate`（UTC `YYYY-MM-DD`），复核只替换期初与约定，不覆盖分次回款。无退款用 `refundTreatment=none`；有退款时 CSV 无法证明是否已扣，须选 `included`（已扣，不再减）或 `deduct`（未扣，从结算金额扣一次）。不得形成负应收。
 - `receipt` 登记实际到账，必须大于零且不超过未收；`reverse` 须带 `reverses`，只能全额冲正最后一笔仍有效的分次回款。两者不接受到期日或退款口径。
 
-**资金预测。** 管理员同时具备应收和采购应付读取权限时，合并 `mode=summary` 应收与 `mode=forecast` 应付。两次 GET 独立快照，必须同一 UTC 日、全企业范围且均成功，不保证同一时刻。各币 `forecast` 包含 `overdue`、`today`、`nextSeven`、`nextThirty` 整数字符串，后两者分别为明日起第 1–7、1–30 天，不能相加。应收按币种精度、采购按百分之一，对齐精度后逐币计算今日和含今日截至第 7/30 天的差额。经营现金流及运营待办的跨来源差额改用下述单事务接口。逾期、未核实、异常、多收多付不抵入预测，不含期初现金或其他收支，不代表银行余额。
+**资金预测。** 销售应收的资金预测、运营待办的收支差额和经营现金流共用下述 `GET /api/v1/finance/cash-flow`。前两者使用 `view=summary` 和当日 UTC 起止日期。每次响应的回款、付款与差额来自同一个只读事务，跨页面重新加载可能得到不同的 `asOf`。仅同时具备两侧读取权限的管理员可查看全企业差额。按原币展示 `today`、`seven`、`thirty`，分别累计今日、今日至第 7 天、今日至第 30 天。某币种存在待确认、待复核或异常单据时，该币种不提供净额，保留可核实的单侧金额并展示缺口。逾期、多收多付、期初现金及其他收支不参与预计收支，预测不代表银行余额。
+
+原应收 `mode=summary` 与应付 `mode=forecast` 的单侧 `forecast` 保持兼容。其中 `overdue`、`today`、`nextSeven`、`nextThirty` 是整数字符串。后两项从明日起算，窗口重叠，不可相加。应收按币种精度，采购按百分之一。运营待办的单侧笔数均用 `mode=summary` 查询，不能拼接独立请求推导跨来源差额。
 
 ## 经营现金流
 
@@ -1025,13 +1027,20 @@ List endpoints return `{items, nextCursor, hasMore, limit}` and never expose off
 
 看板漏斗保留兼容键 `readiness_pass`、`readinessPassedCount` 和 `publishable`，含义为上述基础资料完整数，不是平台发布检查通过数。`readinessBlocked` 为基础资料问题数。草稿质量计数查询出错时，总览与待办返回 500，不能将不可用解释为零异常。健康摘要仍按子模块降级。
 
+**看板指标完整性。** `GET /api/v1/dashboard/product-operations?view=summary` 仅返回 `summary` 和 `metricIssues`，省去近期记录和异常时间查询。省略 `view` 时保留完整响应。四个看板入口继续要求 `product.view`，仅限当前租户和授权店铺。显式指定未授权店铺或全零 UUID 返回 403。空授权范围不会回退到企业库存。
+
+- 商品运营、模块总览、统一待办的 `metricIssues` 按 `summary` 的 JSON 字段名标记异常。空对象表示本次汇总没有报告异常。旧版后端缺少该对象时不能推断读取健康度。
+- `unavailable` 表示查询或依赖不可用，`partial` 表示多店铺统计仅部分成功，`restricted` 表示没有可见店铺或没有该指标的读取权限。有标记时数值仅为兼容字段，禁止把它当作完整数量、健康状态或下游计算依据。仅在无标记且值为有效非负整数时显示零项。该状态不覆盖最近动态等抽样记录。
+- 商品运营的 `todos`、`exceptions`、`funnel` 与统一待办的 `items` 在受影响时附加 `issue`。模块总览卡片及健康摘要的 `status` 使用相同异常值。缺失指标不会覆盖其它已返回的结果。草稿质量查询失败仍按原有错误契约处理。
+- `customerSendFailedCount` 要求 `customer.view`，按当前租户及店铺范围统计存在未解决发送失败或发送权限异常的会话。同一会话只计一次，与 `/customer/conversations?sendFailed=1` 共用过滤条件。待办只跳转到会话列表，不会自动重发。
+
 ### 首页经营日报、周报与运营待办
 
 以下是 `/dashboard/product-operations` 的 Admin 页面参数，不增加后端 API。默认商品运营保留原筛选与刷新。`view=day|week|todos` 切换至其它视图，均只读，不定期重查或发送消息。
 
 - **日报和周报**：`reportDate=YYYY-MM-DD` 指定自然日或所在的周一至周日；默认今天。时区取企业设置，无设置时使用浏览器时区。仅发送 `platform`、`shopId` 及该周期的 `start`、`end` 到 `GET /api/v1/finance/profit-analysis?mode=overview`，按下单时间（缺失时用创建时间）统计，商品来源和商品更新时间不参与。完整周期的结束时间为下一自然日或周起点前一微秒；未结束的周期截至加载或刷新时刻，上一期取相同当地星期与时刻。仅手动对比时再查上一期。单期最多 30000 单候选，超过上限缩小范围；跳至明细仍受 5000 单限制。
 - **核算**：`overviewCurrency` 仅选择已返回的原币，切换不重查，不跨币种计算。校验 V6 版本、完整率、待核算收入、已核实利润率和六项费用守恒。差额仅比较同币种已核实金额；没有同币种凭据、缺失金额或不安全的差额显示空缺，不以 0 替代。经营数值不是会计利润，缺口类别不能相加。按缺口、亏损商品、潜力款、规格利润跳转时保留精确区间及店铺、平台、币种。
-- **运营待办**：显示当前权限内的积压情况，不沿用报表或商品筛选。由 `GET /api/v1/dashboard/product-operations` 的 `summary` 读取订单异常、库存预警、商品资料、客服和任务；`GET /api/v1/purchase-orders?page=1&pageSize=1` 的 `followUp` 提供全范围待审批与待收满 7 天的采购单数（非逾期判断）；当日 `mode=overview` 提供各原币待核算订单数。各来源分别加载，失败不补零，可单独重试。同一问题可能出现在多个分类，不计算总数。当前商品运营接口未提供每个汇总字段的读取健康度，零值不是全部业务健康的证明。
+- **运营待办**：显示当前权限内的积压情况，不沿用报表或商品筛选。由 `GET /api/v1/dashboard/product-operations?view=summary` 读取订单异常、库存预警、商品资料、客服和任务；`GET /api/v1/purchase-orders?page=1&pageSize=1` 的 `followUp` 提供全范围待审批与待收满 7 天的采购单数（非逾期判断）；当日 `mode=overview` 提供各原币待核算订单数。各来源分别加载，失败不补零，可单独重试。同一问题可能出现在多个分类，不计算总数。`queueDomain` 按业务类型筛选，`queuePriority=urgent|follow|improve` 按待办优先级筛选，`queueZero=1` 显示已核实零项。这三个参数只在当前页面使用。异常项默认保留，点击重试仅重新加载该数据源。
 
 ### AI 商品运营工作台（Phase A3.3）
 

@@ -45,7 +45,10 @@ func (h *Handler) bindQuery(c *gin.Context) (Query, error) {
 	if err != nil {
 		return Query{}, errEndTime
 	}
-	sc := scopeFromContext(c, h.Svc.DB)
+	sc, err := scopeFromContext(c, h.Svc.DB)
+	if err != nil {
+		return Query{}, err
+	}
 	return Query{
 		Start:    startPtr,
 		End:      endPtr,
@@ -68,6 +71,10 @@ func (e *parseTimeErr) Error() string {
 }
 
 func dashboardError(c *gin.Context, err error) {
+	if errors.Is(err, errDashboardScope) {
+		response.Fail(c, http.StatusForbidden, response.CodePermissionDenied, "dashboard access denied")
+		return
+	}
 	if errors.Is(err, errDraftQualityUnavailable) {
 		response.Fail(c, http.StatusInternalServerError, response.CodeInternalError, "draft quality unavailable")
 		return
@@ -85,9 +92,14 @@ func (h *Handler) ProductOperations(c *gin.Context) {
 		dashboardError(c, err)
 		return
 	}
+	q.summaryOnly = c.Query("view") == "summary"
 	out, err := h.Svc.GetProductOperationDashboard(c.Request.Context(), q, q.Scope)
 	if err != nil {
 		dashboardError(c, err)
+		return
+	}
+	if q.summaryOnly {
+		response.OK(c, gin.H{"summary": out.Summary, "metricIssues": out.MetricIssues})
 		return
 	}
 	response.OK(c, out)

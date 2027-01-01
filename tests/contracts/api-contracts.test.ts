@@ -102,6 +102,10 @@ describe("TradeMind API contract registry", () => {
         "POST /api/v1/advertising-fees/:id/adjustments/:adjustmentId/reverse",
         "POST /api/v1/settlement-imports/preview",
         "POST /api/v1/settlement-imports",
+        "GET /api/v1/dashboard/product-operations",
+        "GET /api/v1/dashboard/overview",
+        "GET /api/v1/dashboard/todos",
+        "GET /api/v1/dashboard/health",
         "GET /api/v1/finance/cash-flow",
         "GET /api/v1/finance/cash-flow/snapshots",
         "GET /api/v1/finance/cash-flow/snapshots/:id",
@@ -214,6 +218,20 @@ describe("TradeMind API contract registry", () => {
     expect(new Set(routes)).toEqual(expectedRoutes);
     // Set equality alone would hide duplicate method/path registrations.
     expect(routes).toHaveLength(expectedRoutes.size);
+  });
+
+  it("keeps partial dashboard metrics explicit for authorized read-only consumers", () => {
+    const dashboard = contracts.endpoints.filter((e) => e.path.startsWith("/api/v1/dashboard/"));
+    expect(dashboard).toHaveLength(4);
+    for (const endpoint of dashboard) {
+      expect(endpoint).toMatchObject({ method: "GET", auth: true, requiredPermission: "product.view", externalWrites: false,
+        metricIssueValues: ["unavailable", "partial", "restricted"] });
+    }
+    expect(dashboard.find((e) => e.path.endsWith("/product-operations"))).toMatchObject({
+      metricPermissions: { customerSendFailedCount: "customer.view" },
+      query: ["start", "end", "platform", "shopId", "source", "view"], summaryResponseFields: ["summary", "metricIssues"],
+      requiredResponseFields: expect.arrayContaining(["summary", "metricIssues", "todos", "exceptions", "funnel"]),
+    });
   });
 
   it("requires both original ledgers for enterprise cash forecasts and rejects client amounts by contract", () => {

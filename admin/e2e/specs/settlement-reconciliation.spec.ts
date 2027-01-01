@@ -1,7 +1,7 @@
 import { test, expect } from '../fixtures/admin.fixture';
 import { e2eUser } from '../mocks/auth';
 import { ok } from '../mocks/envelope';
-import { E2E_SETTLEMENT_ID, e2eReceivable, e2eReceivableReport } from '../mocks/settlement';
+import { cashResponse, E2E_SETTLEMENT_ID, e2eReceivable, e2eReceivableReport } from '../mocks/settlement';
 import {
   expectDrawerWithinViewport,
   expectHeaderContentAligned,
@@ -234,13 +234,40 @@ test.describe('@smoke sales receivables', () => {
   });
 
   test('opens the per-currency shortfall without treating overdue amounts as expected payments', async ({ admin, page }) => {
+    const reads: string[] = [];
+    page.on('request', (req) => {
+      const url = new URL(req.url());
+      if (url.pathname === '/api/v1/finance/cash-flow' || url.pathname === '/api/v1/procurement/payables' ||
+          url.pathname === '/api/v1/settlement-receivables') reads.push(url.pathname + '?' + url.searchParams.get('view'));
+    });
+    await page.route('**/api/v1/finance/cash-flow?*', (route) => {
+      const report = cashResponse(new URL(route.request().url()).searchParams);
+      const cny = report.currencies[0];
+      const empty = { ...cny.incoming, count: 0, partial: 0, confirmed: '0', paid: '0', open: '0', seven: '0', thirty: '0',
+        period: '0', early: 0, samples: 0, days: 0, weight: '0', weightedDays: '0', maxDays: null, aging: Array(7).fill('0') };
+      const zero = { in: '0', out: '0', net: '0' };
+      const due = { in: '0', out: '9396', net: '-9396' };
+      const usd = { ...cny, currency: 'USD', incoming: empty, outgoing: { ...empty, count: 1, unpaid: 1, confirmed: '9396',
+        open: '9396', today: '9396', seven: '9396', thirty: '9396', aging: ['9396', ...Array(6).fill('0')] },
+        current: zero, previous: zero, today: due, seven: due, thirty: due, trend: [] };
+      const unknown = { out: '0' };
+      const eur = { ...cny, currency: 'EUR', incoming: { ...empty, review: 1 }, outgoing: empty,
+        current: unknown, previous: unknown, today: unknown, seven: unknown, thirty: unknown, trend: [] };
+      return route.fulfill({ json: ok({ ...report, currencies: [cny, usd, eur] }) });
+    });
     await admin.goto('/dashboard/product-operations?view=todos');
     await expect(page.getByRole('link', { name: '今日及未来 30 天 · CNY 13.96' })).toHaveAttribute('href', /view=due30/);
+    await expect(page.getByRole('link', { name: /来源数据不完整.*EUR/ })).toHaveAttribute('href', /view=excluded/);
+    reads.length = 0;
     await page.getByRole('link', { name: 'CNY 13.96', exact: true }).click();
     await expect(page).toHaveURL(/receivables\?view=forecast/);
     await expect(page.getByText('CNY -13.96', { exact: true })).toHaveCount(2);
     await expect(page.getByText('USD -93.96', { exact: true })).toHaveCount(3);
     await expect(page.getByText(/未计入 1 笔/)).toBeVisible();
+    expect(reads).toEqual(['/api/v1/finance/cash-flow?summary']);
+    await expect(page.getByText('来源数据不完整', { exact: true })).toBeVisible();
+    await expect(page.locator('.tm-ar-plan').last().getByText('—', { exact: true })).toHaveCount(6);
+    await admin.writeGuard.expectNoUnexpectedWrites();
     await expectNoRootOverflow(page);
   });
 

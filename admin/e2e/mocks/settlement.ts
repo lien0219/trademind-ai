@@ -75,7 +75,7 @@ export function cashResponse(query: URLSearchParams) {
     amount: '150000', number: 'SO-' + '9'.repeat(80), occurredOn: start, createdAt: '2026-12-01T00:00:00Z', state: 'partial' }];
   return { asOf: '2026-12-27T00:00:00Z', start, end, basis: query.get('basis') ?? 'actual', enterprise: !oneSide,
     currencies: [{ currency: 'CNY', scale: 2, current, previous: zero, today: zero, seven, thirty: seven, incoming, outgoing, trend: [{ date: start, ...current }] }],
-    groups: [{ ...group, ...stats }], rows, total: rows.length };
+    groups: query.get('view') === 'summary' ? [] : [{ ...group, ...stats }], rows, total: rows.length };
 }
 
 export function settlementResponse(path: string, query?: URLSearchParams) {

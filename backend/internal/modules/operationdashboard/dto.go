@@ -1,15 +1,20 @@
 package operationdashboard
 
-import "time"
+import (
+	"time"
+
+	"github.com/trademind-ai/trademind/backend/internal/modules/configstatus"
+)
 
 // Query binds GET /dashboard/product-operations.
 type Query struct {
-	Start    *time.Time
-	End      *time.Time
-	Platform string
-	ShopID   string // raw UUID string
-	Source   string
-	Scope    Scope
+	summaryOnly bool
+	Start       *time.Time
+	End         *time.Time
+	Platform    string
+	ShopID      string // raw UUID string
+	Source      string
+	Scope       Scope
 }
 
 // Summary aggregates MVP operational KPIs (read-only; local DB only).
@@ -40,6 +45,7 @@ type Summary struct {
 	PlatformStockMismatchCount    int64 `json:"platformStockMismatchCount"`
 	InventorySyncFailedCount      int64 `json:"inventorySyncFailedCount"`
 	CustomerOpenConversations     int64 `json:"customerOpenConversations"`
+	CustomerSendFailedCount       int64 `json:"customerSendFailedCount"`
 	CustomerPendingReplyCount     int64 `json:"customerPendingReplyCount"`
 	AiReplySuggestionPendingCount int64 `json:"aiReplySuggestionPendingCount"`
 	FailedTaskTotal               int64 `json:"failedTaskTotal"`
@@ -73,6 +79,7 @@ type Summary struct {
 
 // TodoCard is a single actionable backlog bucket.
 type TodoCard struct {
+	Issue       string `json:"issue,omitempty"`
 	ID          string `json:"id"`
 	Key         string `json:"key"`
 	Title       string `json:"title"`
@@ -93,6 +100,7 @@ type QuickLink struct {
 
 // FunnelStep is one stage in the product operations funnel.
 type FunnelStep struct {
+	Issue       string `json:"issue,omitempty"`
 	Key         string `json:"key"`
 	Title       string `json:"title"`
 	Count       int64  `json:"count"`
@@ -102,6 +110,7 @@ type FunnelStep struct {
 
 // ExceptionItem summarizes one failure category for the workbench.
 type ExceptionItem struct {
+	Issue        string     `json:"issue,omitempty"`
 	Key          string     `json:"key"`
 	Title        string     `json:"title"`
 	Count        int64      `json:"count"`
@@ -136,12 +145,14 @@ type RecentBuckets struct {
 
 // ProductOperationsDTO is the HTTP envelope for the admin board.
 type ProductOperationsDTO struct {
-	Summary     Summary         `json:"summary"`
-	Todos       []TodoCard      `json:"todos"`
-	Funnel      []FunnelStep    `json:"funnel"`
-	Exceptions  []ExceptionItem `json:"exceptions"`
-	Charts      map[string]any  `json:"charts"`
-	QuickLinks  []QuickLink     `json:"quickLinks"`
-	Recent      RecentBuckets   `json:"recent"`
-	FiltersEcho map[string]any  `json:"filters,omitempty"`
+	config       *configstatus.DashboardSummary
+	MetricIssues MetricIssues    `json:"metricIssues"`
+	Summary      Summary         `json:"summary"`
+	Todos        []TodoCard      `json:"todos"`
+	Funnel       []FunnelStep    `json:"funnel"`
+	Exceptions   []ExceptionItem `json:"exceptions"`
+	Charts       map[string]any  `json:"charts"`
+	QuickLinks   []QuickLink     `json:"quickLinks"`
+	Recent       RecentBuckets   `json:"recent"`
+	FiltersEcho  map[string]any  `json:"filters,omitempty"`
 }

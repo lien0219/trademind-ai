@@ -2,6 +2,7 @@ package operationdashboard
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -25,13 +26,15 @@ type OverviewSection struct {
 
 // OverviewDTO is GET /api/v1/dashboard/overview.
 type OverviewDTO struct {
-	GeneratedAt string            `json:"generatedAt"`
-	Sections    map[string]any    `json:"sections"`
-	Cards       []OverviewSection `json:"cards"`
+	MetricIssues MetricIssues      `json:"metricIssues"`
+	GeneratedAt  string            `json:"generatedAt"`
+	Sections     map[string]any    `json:"sections"`
+	Cards        []OverviewSection `json:"cards"`
 }
 
 // UnifiedTodo is one actionable item for GET /dashboard/todos.
 type UnifiedTodo struct {
+	Issue       string     `json:"issue,omitempty"`
 	Type        string     `json:"type"`
 	Priority    string     `json:"priority"`
 	Title       string     `json:"title"`
@@ -46,8 +49,9 @@ type UnifiedTodo struct {
 
 // TodosDTO is GET /api/v1/dashboard/todos.
 type TodosDTO struct {
-	GeneratedAt string        `json:"generatedAt"`
-	Items       []UnifiedTodo `json:"items"`
+	MetricIssues MetricIssues  `json:"metricIssues"`
+	GeneratedAt  string        `json:"generatedAt"`
+	Items        []UnifiedTodo `json:"items"`
 }
 
 // HealthDTO is GET /api/v1/dashboard/health.
@@ -68,13 +72,14 @@ type HealthModule struct {
 
 // GetOverview returns modular overview cards with RBAC-scoped counts.
 func (s *Service) GetOverview(ctx context.Context, q Query, sc Scope) (*OverviewDTO, error) {
+	q.summaryOnly = true
 	dash, err := s.GetProductOperationDashboard(ctx, q, sc)
 	if err != nil {
 		return nil, err
 	}
 	sum := dash.Summary
 	cards := []OverviewSection{
-		overviewCard("collect_today", "今日采集任务", sum.CollectFailedCount, sumStatus(sum.CollectFailedCount), priorityFromCount(sum.CollectFailedCount, "P1"), "/collect/tasks", "暂无采集任务，可前往采集中心添加链接"),
+		overviewCard("collect_today", "采集失败", sum.CollectFailedCount, sumStatus(sum.CollectFailedCount), priorityFromCount(sum.CollectFailedCount, "P1"), "/collect/tasks", "暂无采集失败"),
 		overviewCard("product_drafts", "商品草稿", sum.DraftTotal, "normal", "P2", "/product/drafts", "还没有商品草稿，可先采集或手动创建"),
 		overviewCard("ai_pending_review", "AI 待复核", sum.AiPendingProducts+sum.AiReplySuggestionPendingCount, sumStatus(sum.AiPendingProducts+sum.AiReplySuggestionPendingCount), priorityFromCount(sum.AiPendingProducts, "P1"), "/ai/operation-workbench", "暂无待复核 AI 文案或图片"),
 		overviewCard("readiness_blocked", "基础资料异常", sum.ReadinessBlocked, sumStatus(sum.ReadinessBlocked), priorityFromCount(sum.ReadinessBlocked, "P1"), "/product/drafts?readiness=blocked", "暂无基础资料缺失"),
@@ -84,15 +89,19 @@ func (s *Service) GetOverview(ctx context.Context, q Query, sc Scope) (*Overview
 		overviewCard("customer_pending", "客服待回复", sum.CustomerPendingReplyCount, sumStatus(sum.CustomerPendingReplyCount), priorityFromCount(sum.CustomerPendingReplyCount, "P1"), "/customer/conversations?status=pending_reply", "暂无待回复会话"),
 		overviewCard("failed_tasks", "失败任务", sum.FailedTaskTotal, sumStatus(sum.FailedTaskTotal), priorityFromCount(sum.FailedTaskTotal, "P0"), "/ops/task-center/failures", "暂无失败任务"),
 	}
-	var cfgSum *configstatus.DashboardSummary
+	cfgSum := dash.config
 	if s.ConfigStatus != nil {
-		if cs, err := s.ConfigStatus.DashboardSummary(ctx); err == nil {
-			cfgSum = cs
-			cfgCount := int64(0)
-			if cs != nil {
-				cfgCount = int64(cs.RiskCount)
-			}
-			cards = append(cards, overviewCard("config_risk", "配置风险", cfgCount, sumStatus(cfgCount), priorityFromCount(cfgCount, "P1"), "/settings/config-status", "核心配置已完成"))
+		n := sum.ConfigRiskCount
+		cards = append(cards, overviewCard("config_risk", "配置风险", n, sumStatus(n), priorityFromCount(n, "P1"), "/settings/config-status", "核心配置已完成"))
+	}
+	for i, card := range cards {
+		key := card.Key
+		if key == "inventory_alerts" {
+			key = "inventory"
+		}
+		if status := dash.MetricIssues.item(key); status != "" {
+			cards[i].Status = status
+			cards[i].EmptyHint = ""
 		}
 	}
 	sections := map[string]any{
@@ -107,14 +116,16 @@ func (s *Service) GetOverview(ctx context.Context, q Query, sc Scope) (*Overview
 		"configStatus": cfgSum,
 	}
 	return &OverviewDTO{
-		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
-		Sections:    sections,
-		Cards:       cards,
+		MetricIssues: dash.MetricIssues,
+		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
+		Sections:     sections,
+		Cards:        cards,
 	}, nil
 }
 
 // GetTodos returns unified prioritized todo stream.
 func (s *Service) GetTodos(ctx context.Context, q Query, sc Scope) (*TodosDTO, error) {
+	q.summaryOnly = true
 	dash, err := s.GetProductOperationDashboard(ctx, q, sc)
 	if err != nil {
 		return nil, err
@@ -132,19 +143,21 @@ func (s *Service) GetTodos(ctx context.Context, q Query, sc Scope) (*TodosDTO, e
 		unifiedTodo("inventory_sync_failed", "P1", "库存同步失败", "平台库存同步未成功", "inventory", "", "/inventory/sync-tasks?status=failed", sum.InventorySyncFailedCount),
 		unifiedTodo("low_stock", "P1", "低库存 / 零库存", "建议补货或调整预警线", "inventory", "", "/inventory/alerts", sum.LowStockSKUs+sum.OutOfStockSKUs),
 		unifiedTodo("customer_pending", "P1", "客服待回复", "买家消息等待人工处理", "customer", "", "/customer/conversations?status=pending_reply", sum.CustomerPendingReplyCount),
-		unifiedTodo("customer_send_failed", "P0", "客服发送失败", "回复发送失败需重试", "customer", "", "/customer/conversations?status=open", 0),
+		unifiedTodo("customer_send_failed", "P0", "客服发送失败", "查看未解决的发送异常", "customer", "", "/customer/conversations?sendFailed=1", sum.CustomerSendFailedCount),
 		unifiedTodo("failed_tasks", "P0", "失败任务待处理", "统一失败任务中心有待处理项", "taskCenter", "", "/ops/task-center/failures", sum.FailedTaskTotal),
 	}
-	if s.ConfigStatus != nil {
-		if cs, err := s.ConfigStatus.DashboardSummary(ctx); err == nil && cs != nil && cs.RiskCount > 0 {
-			items = append(items, unifiedTodo("config_incomplete", "P1", "配置未完成", "系统配置存在未完成或异常项", "config", "", "/settings/config-status", int64(cs.RiskCount)))
-		}
+	if sum.ConfigRiskCount > 0 || (s.ConfigStatus != nil && dash.MetricIssues["configRiskCount"] != "") {
+		items = append(items, unifiedTodo("config_incomplete", "P1", "配置未完成", "系统配置存在未完成或异常项", "config", "", "/settings/config-status", sum.ConfigRiskCount))
+	}
+	for i, item := range items {
+		items[i].Issue = dash.MetricIssues.item(item.Type)
 	}
 	// Sort: P0 first, then by count desc
 	sortTodos(items)
 	return &TodosDTO{
-		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
-		Items:       items,
+		MetricIssues: dash.MetricIssues,
+		GeneratedAt:  time.Now().UTC().Format(time.RFC3339),
+		Items:        items,
 	}, nil
 }
 
@@ -154,7 +167,11 @@ func (s *Service) GetHealth(ctx context.Context, q Query, sc Scope) (*HealthDTO,
 		GeneratedAt: time.Now().UTC().Format(time.RFC3339),
 		Modules:     []HealthModule{},
 	}
+	q.summaryOnly = true
 	dash, err := s.GetProductOperationDashboard(ctx, q, sc)
+	if err != nil && !errors.Is(err, errDraftQualityUnavailable) {
+		return nil, err
+	}
 	if err == nil && dash != nil {
 		sum := dash.Summary
 		out.Modules = append(out.Modules,
@@ -162,24 +179,31 @@ func (s *Service) GetHealth(ctx context.Context, q Query, sc Scope) (*HealthDTO,
 			healthMod("product", "商品草稿", healthFromCount(sum.ReadinessBlocked), "/product/drafts"),
 			healthMod("publish", "刊登", healthFromCount(sum.PublishFailedTasks), "/product/publish-tasks"),
 			healthMod("order", "订单", healthFromCount(sum.OrderExceptionTotal), "/orders/exceptions"),
-			healthMod("inventory", "库存", healthFromCount(sum.InventorySyncFailedCount+sum.LowStockSKUs), "/inventory/alerts"),
-			healthMod("customer", "客服", healthFromCount(sum.CustomerPendingReplyCount), "/customer/hub"),
+			healthMod("inventory", "库存", healthFromCount(sum.InventorySyncFailedCount+sum.InventoryAlerts), "/inventory/alerts"),
+			healthMod("customer", "客服", healthFromCount(sum.CustomerPendingReplyCount+sum.CustomerSendFailedCount), "/customer/hub"),
 			healthMod("tasks", "失败任务", healthFromCount(sum.FailedTaskTotal), "/ops/task-center/failures"),
 		)
+		for i, mod := range out.Modules {
+			if status := dash.MetricIssues.item(mod.Key); status != "" {
+				out.Modules[i].Status = status
+			}
+		}
+		out.Config = dash.config
+	} else {
+		out.Modules = append(out.Modules, healthMod("product", "商品草稿", unavailable, "/product/drafts"))
+		if s.ConfigStatus != nil {
+			if cfg, cfgErr := s.ConfigStatus.DashboardSummary(ctx); cfgErr == nil {
+				out.Config = cfg
+			}
+		}
 	}
 	if s.ConfigStatus != nil {
-		if cs, err := s.ConfigStatus.DashboardSummary(ctx); err == nil {
-			out.Config = cs
-			st := "healthy"
-			if cs.RiskCount > 0 {
-				st = "warning"
-			}
-			out.Modules = append(out.Modules, HealthModule{
-				Key: "config", Title: "配置状态", Status: st,
-				Summary: fmt.Sprintf("风险项 %d", cs.RiskCount),
-				Link:    "/settings/config-status",
-			})
+		mod := healthMod("config", "配置状态", unavailable, "/settings/config-status")
+		if out.Config != nil {
+			mod.Status = healthFromCount(int64(out.Config.RiskCount))
+			mod.Summary = fmt.Sprintf("风险项 %d", out.Config.RiskCount)
 		}
+		out.Modules = append(out.Modules, mod)
 	}
 	return out, nil
 }

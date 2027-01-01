@@ -7,6 +7,16 @@ import (
 	"gorm.io/gorm"
 )
 
+// WithOpenSendFailure restricts an already tenant- and store-scoped
+// conversation query. Multiple open events still count as one conversation.
+func WithOpenSendFailure(tx *gorm.DB) *gorm.DB {
+	return tx.Where(`EXISTS (
+			SELECT 1 FROM customer_failure_events f
+			WHERE f.conversation_id = customer_conversations.id
+			AND f.status = ? AND f.category IN ?
+		)`, FailureEventStatusOpen, []string{FailureCategoryReplySendFailed, FailureCategoryReplyPermissionDenied})
+}
+
 // applyListFilters augments base query from extended list filters.
 func (s *Service) applyListFilters(c *gin.Context, tx *gorm.DB, q ListQuery) *gorm.DB {
 	if tx == nil {
@@ -31,11 +41,7 @@ func (s *Service) applyListFilters(c *gin.Context, tx *gorm.DB, q ListQuery) *go
 		)`, []string{SuggestionGenerated, SuggestionEdited})
 	}
 	if q.SendFailed {
-		tx = tx.Where(`EXISTS (
-			SELECT 1 FROM customer_failure_events f
-			WHERE f.conversation_id = customer_conversations.id
-			AND f.status = ? AND f.category IN ?
-		)`, FailureEventStatusOpen, []string{FailureCategoryReplySendFailed, FailureCategoryReplyPermissionDenied})
+		tx = WithOpenSendFailure(tx)
 	}
 	if q.UpdatedStart != nil {
 		tx = tx.Where("updated_at >= ?", *q.UpdatedStart)
