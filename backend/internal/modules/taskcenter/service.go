@@ -284,14 +284,17 @@ func (s *Service) fetchMarks(ctx context.Context, tenantID int64, taskType strin
 // between reads. Never retain names or missing rows across requests.
 func labelWindow(cache map[uuid.UUID]string, ids []uuid.UUID) (map[uuid.UUID]string, []uuid.UUID) {
 	out := make(map[uuid.UUID]string, len(ids))
+	// A cache miss may belong to another tenant. Only the scoped query
+	// can add it to the result, even when a valid label is empty.
+	requested := make(map[uuid.UUID]struct{})
 	var missing []uuid.UUID
 	for _, id := range ids {
-		if _, seen := out[id]; seen {
+		if label, ok := cache[id]; ok {
+			out[id] = label
 			continue
 		}
-		label, ok := cache[id]
-		out[id] = label
-		if !ok {
+		if _, seen := requested[id]; !seen {
+			requested[id] = struct{}{}
 			missing = append(missing, id)
 		}
 	}

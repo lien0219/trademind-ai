@@ -17,6 +17,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/ordersync"
+	"github.com/trademind-ai/trademind/backend/internal/modules/productpublish"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/taskqueue"
 	"github.com/trademind-ai/trademind/backend/internal/rdb"
@@ -225,7 +226,8 @@ func processingQueueLength(ctx context.Context, client *goredis.Client, queue st
 func TestInventoryCompetingBatchRetriesDispatchOnce(t *testing.T) {
 	requireSyncWorkerIntegration(t)
 	f := newTenantPGFixture(t)
-	require.NoError(t, f.db.AutoMigrate(&inventory.InventorySyncBatch{}, &inventory.InventorySyncTask{}))
+	// Delayed deliveries also run the listing-lock query before checking task state.
+	require.NoError(t, f.db.AutoMigrate(&productpublish.ProductPublicationSKU{}, &inventory.InventorySyncBatch{}, &inventory.InventorySyncTask{}))
 	redisClient, client := newSyncWorkerRedis(t)
 	owner := f.user(t, "inventory-retry")
 	tenant := f.tenant(t, owner, "inventory-retry")
@@ -267,10 +269,15 @@ func TestInventoryCompetingBatchRetriesDispatchOnce(t *testing.T) {
 	require.Equal(t, inventory.StatusPending, moved.Status)
 	require.NoError(t, client.RPop(ctx, queue).Err())
 	require.NoError(t, svc.RecoverPending(ctx, cutoff))
+	var expired inventory.InventorySyncTask
+	require.NoError(t, f.db.First(&expired, "id=?", task.ID).Error)
+	require.Equal(t, inventory.StatusFailed, expired.Status)
+	require.Contains(t, expired.ErrorMessage, "before worker claim")
 	require.NoError(t, svc.ProcessQueuedTask(ctx, task.ID, "delayed"))
 	require.NoError(t, f.db.First(&moved, "id=?", task.ID).Error)
 	require.Equal(t, inventory.StatusFailed, moved.Status)
-	require.Contains(t, moved.ErrorMessage, "before worker claim")
+	require.Equal(t, expired.ErrorMessage, moved.ErrorMessage)
+	require.Equal(t, expired.LockVersion, moved.LockVersion)
 	require.Nil(t, moved.ExecutionID)
 	n, err = client.LLen(ctx, queue).Result()
 	require.NoError(t, err)

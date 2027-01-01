@@ -160,6 +160,16 @@ func TestSummaryCountsMarksOnlyForAuthorizedShops(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestLabelWindowDistinguishesEmptyLabelsFromMissingIDs(t *testing.T) {
+	known, missing := uuid.New(), uuid.New()
+	cache := map[uuid.UUID]string{known: ""}
+	labels, pending := labelWindow(cache, []uuid.UUID{known, missing, known, missing})
+	require.Equal(t, map[uuid.UUID]string{known: ""}, labels)
+	require.Equal(t, []uuid.UUID{missing}, pending)
+	rememberLabels(cache, labels)
+	require.NotContains(t, cache, missing)
+}
+
 func TestDashboardFailureLabelsAndCustomerEventsStayInScope(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open("file:task_scope_"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
 	require.NoError(t, err)
