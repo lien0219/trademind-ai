@@ -1,4 +1,6 @@
 import { permissionScopeKey, hasShopWriteScope } from '@/utils/shopActionAccess';
+import { inventoryDispatchWarning, inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
+import { apiErrorReason } from '@/services/request';
 import { usePermission } from '@/hooks/usePermission';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
@@ -176,7 +178,8 @@ function Workspace() {
   const retryLock = useRef(false);
   const [retrying, setRetrying] = useState(false);
   useEffect(() => () => { ++listSequence.current; ++detailSequence.current; }, []);
-  const canRetry = (row: UnifiedTaskDTO) => canAct(row) && row.retryable && !row.unknownResult && !row.manualReviewRequired;
+  const canRetry = (row: UnifiedTaskDTO) => canAct(row) && row.retryable && !row.unknownResult && !row.manualReviewRequired &&
+    !(row.taskType === 'inventory_sync' && isUnconfirmed(row.errorMessage));
   const language = useLanguage();
   const emptyLocale = useListEmptyLocale('taskFailures');
   const location = useLocation();
@@ -496,7 +499,9 @@ function Workspace() {
       {
         title: tr("建议动作"),
         dataIndex: 'suggestedAction',
-        render: (_, row) => row.unknownResult ? tr('结果未知，请先核对外部系统') : row.suggestedAction,
+        render: (_, row) => row.taskType === 'inventory_sync' && (row.manualReviewRequired || isUnconfirmed(row.errorMessage))
+          ? <Typography.Link href={'/inventory/sync-tasks?id=' + encodeURIComponent(row.id)}>{tr('查看任务')}</Typography.Link>
+          : row.unknownResult ? tr('结果未知，请先核对外部系统') : row.suggestedAction,
         width: 160,
         search: false,
         ellipsis: true,
@@ -504,7 +509,8 @@ function Workspace() {
       {
         title: tr("错误摘要"),
         dataIndex: 'errorMessage',
-        render: (_, row) => row.unknownResult ? tr('需要先人工确认') : row.errorMessage,
+        render: (_, row) => row.taskType === 'inventory_sync' ? inventorySyncError(row.errorMessage)
+          : row.unknownResult ? tr('需要先人工确认') : row.errorMessage,
         ellipsis: true,
         search: false,
         width: 180,
@@ -640,7 +646,7 @@ function Workspace() {
         }
       } catch (e) {
         if (current()) message.warning(rows.some((r) => r.taskType === 'inventory_sync')
-          ? tr('请先核对同步任务，部分任务可能已提交。') : (e as Error).message);
+          ? inventoryDispatchWarning(apiErrorReason(e), batch ? undefined : rows[0].id) : (e as Error).message, 8);
       } finally {
         retryLock.current = false;
         setRetrying(false);
@@ -1000,7 +1006,9 @@ function Workspace() {
             <Typography.Paragraph ellipsis={{ rows: 5, expandable: true }}>
               <Typography.Text strong>{tr("建议处理：")}</Typography.Text>
               <br />
-              {detail.unknownResult ? tr('需要先人工确认') : detail.suggestedAction || '—'}
+              {detail.taskType === 'inventory_sync'
+                ? <Typography.Link href={'/inventory/sync-tasks?id=' + encodeURIComponent(detail.id)}>{tr('查看任务')}</Typography.Link>
+                : detail.unknownResult ? tr('需要先人工确认') : detail.suggestedAction || '—'}
             </Typography.Paragraph>
             <div>
               <Typography.Text strong>{tr("告警状态：")}</Typography.Text> {alertStatusUi(detail.alertStatus)}{' '}
@@ -1013,7 +1021,7 @@ function Workspace() {
             <Typography.Paragraph ellipsis={{ rows: 4, expandable: true }}>
               <strong>{tr("错误摘要")}</strong>
               <br />
-              {detail.errorMessage || '—'}
+              {detail.taskType === 'inventory_sync' ? inventorySyncError(detail.errorMessage) : detail.errorMessage || '—'}
             </Typography.Paragraph>
             {detail.recoveryStatus || detail.extra?.recoveryStatus ? (
               <Typography.Paragraph style={{ marginBottom: 0 }}>
@@ -1057,7 +1065,7 @@ function Workspace() {
             /TASK_LEASE_LOST|lease lost|租约|已被.*接管/i.test(detail.errorMessage) ? (
               <Alert type="info" showIcon message={tr("任务已被新的后台执行进程接管")} style={{ marginBottom: 8 }} />
             ) : null}
-            {detail.unknownResult ? (
+            {detail.unknownResult && detail.taskType !== 'inventory_sync' ? (
               <Alert type="error" showIcon message={tr("结果未知，请先核对外部系统")} style={{ marginBottom: 8 }} />
             ) : null}
             {(detail.heartbeatAt || detail.leaseVersion || detail.executionId) ? (
@@ -1087,7 +1095,7 @@ function Workspace() {
                 <Typography.Text strong>{tr("幂等状态：")}</Typography.Text> {detail.idempotencyStatus}
               </Typography.Paragraph>
             ) : null}
-            {detail.manualReviewRequired ? (
+            {detail.manualReviewRequired && detail.taskType !== 'inventory_sync' ? (
               <Alert type="warning" showIcon message={tr("需人工确认后再重试（平台写操作结果未知）")} style={{ marginBottom: 8 }} />
             ) : null}
             {typeof detail.extra?.userMessage === 'string' && detail.extra.userMessage ? (

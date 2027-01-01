@@ -4,6 +4,10 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- Guard threshold updates against concurrent policy creation and operator revocation, and verify linked stock movements on order and return operations.
+- Keep queued work pending during backlogs, distinguish unsent attempts from unknown provider outcomes, and verify batch completion against active tasks.
+- Reuse verified ledger entries on replay and bound label lookups within a task snapshot. Pack Admin translations by language and decode them on first use.
+
 - Return the effective inventory confirmation threshold and a full-scope digest in previews. Verify submitted digests and commit the audit entry with the threshold update.
 - Serialize sync claims per listing, reconcile terminal batch counts, and block overlapping order restores and physical returns.
 - Recheck scoped ledgers on receipt and payment replay and reuse failure classification windows for cursor pages.

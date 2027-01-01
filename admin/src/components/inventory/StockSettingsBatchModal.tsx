@@ -42,6 +42,8 @@ export default function StockSettingsBatchModal(props: Props) {
   const generation = useRef(0);
   const submitting = useRef(false);
   const build = useCallback(() => fixed ? { ...filter, productSkuIds: ids } : filter, [filter, fixed, ids]);
+  // Both dialogs consume the full count and digest, never the sample titles.
+  const readScope = useCallback(() => previewBatchStockSettings({ ...build(), page: 1, pageSize: 1 }), [build]);
   const load = useCallback(async () => {
     if (submitting.current) return;
     const ticket = ++generation.current;
@@ -50,7 +52,7 @@ export default function StockSettingsBatchModal(props: Props) {
     setApproved(false);
     setLoading(true);
     try {
-      const result = await previewBatchStockSettings({ ...build(), page: 1, pageSize: 100 });
+      const result = await readScope();
       if (ticket !== generation.current) return;
       if (!Number.isSafeInteger(result.matchedCount) || result.matchedCount < 0 ||
           !Number.isInteger(result.batchMaxSize) || result.batchMaxSize < 1 || result.batchMaxSize > 5000 ||
@@ -64,7 +66,7 @@ export default function StockSettingsBatchModal(props: Props) {
     } finally {
       if (ticket === generation.current) setLoading(false);
     }
-  }, [build, fixed, ids]);
+  }, [readScope, fixed, ids]);
   useEffect(() => {
     void load();
     return () => { ++generation.current; };
@@ -79,7 +81,7 @@ export default function StockSettingsBatchModal(props: Props) {
     setSaving(true);
     let sent = false;
     try {
-      const latest = await previewBatchStockSettings({ ...build(), page: 1, pageSize: 100 });
+      const latest = await readScope();
       if (ticket !== generation.current) return;
       if (latest.scopeDigest !== preview.scopeDigest || latest.matchedCount !== preview.matchedCount ||
           latest.batchMaxSize !== preview.batchMaxSize) {

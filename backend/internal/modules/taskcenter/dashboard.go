@@ -108,8 +108,16 @@ func (s *Service) sourceRows(ctx context.Context, kind string, p ListFailurePara
 		tx = customerFailureScope(tx, p).Where("status=?", customerchat.FailureEventStatusOpen)
 	default:
 		tx = s.applyTenantListFilter(tx, p)
-		if p.NormalizedStatus != NormFailed {
+		if !p.IncludeResolved && p.NormalizedStatus == NormPartialSuccess {
+			tx = tx.Where("status=?", NormPartialSuccess)
+		} else if !p.IncludeResolved && (p.NormalizedStatus == NormRetrying || p.NormalizedStatus == NormStale) {
+			// Keep the per-source stale cutoff in normalizeFromLease.
+			tx = tx.Where("status=?", NormRetrying)
+		} else if p.NormalizedStatus != NormFailed {
 			tx = failureRowFilter(tx, now, p.IncludeResolved)
+			if !p.IncludeResolved && p.NormalizedStatus == NormLeaseExpired {
+				tx = tx.Where("status=?", "running")
+			}
 		}
 	}
 	if kind != TaskTypeImage && kind != TaskTypeCollect && kind != TaskTypeAIText && kind != TaskTypeAIImage {

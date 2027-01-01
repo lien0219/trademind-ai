@@ -13,8 +13,10 @@ import (
 	"time"
 
 	"github.com/google/uuid"
+	"github.com/trademind-ai/trademind/backend/internal/modules/admin"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
+	"github.com/trademind-ai/trademind/backend/internal/modules/settings"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/logging"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/gorm"
@@ -63,7 +65,7 @@ func parseStockSettingsFilter(body StockSettingsBatchPreviewBody) (stockSettings
 	}
 	f.ShopID = sid
 	f.Platform = strings.TrimSpace(strings.ToLower(body.Platform))
-	f.Keyword = strings.TrimSpace(body.Keyword)
+	f.Keyword = strings.ToLower(strings.TrimSpace(body.Keyword))
 	f.StockStatus = strings.TrimSpace(body.StockStatus)
 	switch f.StockStatus {
 	case "", product.StockStatusNormal, product.StockStatusLowStock, product.StockStatusBelowSafetyStock, product.StockStatusOutOfStock:
@@ -93,8 +95,13 @@ func parseStockSettingsFilter(body StockSettingsBatchPreviewBody) (stockSettings
 			seen[u] = true
 		}
 	}
+	slices.Sort(f.AlertTypes)
+	f.AlertTypes = slices.Compact(f.AlertTypes)
+	slices.SortFunc(f.ProductSKUIDs, compareStockID)
 	return f, nil
 }
+
+func compareStockID(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) }
 
 func stockSettingsNeedsConfirmAll(f stockSettingsFilter) bool {
 	if len(f.ProductSKUIDs) > 0 {
@@ -134,12 +141,15 @@ func (s *Service) stockSettingsScope(ctx context.Context, tx *gorm.DB, f stockSe
 	scoped := *s
 	scoped.DB = tx
 	if s.Settings != nil {
-		settings := *s.Settings
-		settings.DB = tx
+		config := *s.Settings
+		config.DB = tx
 		if write {
-			settings.DB = tx.Clauses(clause.Locking{Strength: "SHARE"})
+			if err := settings.LockInventoryPolicyForRead(tx); err != nil {
+				return nil, 0, err
+			}
+			config.DB = tx.Clauses(clause.Locking{Strength: "SHARE"})
 		}
-		scoped.Settings = &settings
+		scoped.Settings = &config
 	}
 	pol, err := scoped.loadInventoryAlertPolicy(ctx)
 	if err != nil {
@@ -178,6 +188,11 @@ func (s *Service) stockSettingsKeys(ctx context.Context, f stockSettingsFilter, 
 		}
 		base = base.Where("NOT EXISTS (?)", other.Where("("+strings.Join(outside, " OR ")+")", args...))
 	}
+	// A global local-stock selection joins only the SKU and its parent.
+	// The outer query still includes every binding in the digest.
+	if scope.shops == nil && scope.platform == "" && !q.OnlyPublished && q.IncludeNormal && len(f.AlertTypes) == 0 {
+		return base.Select("sk.id"), nil
+	}
 	return base.Select("DISTINCT sk.id"), nil
 }
 
@@ -199,7 +214,8 @@ func stockScopeDigest(query *gorm.DB, f stockSettingsFilter, actor *uuid.UUID, l
 	h := sha256.New()
 	enc := json.NewEncoder(h)
 	shops := slices.Clone(f.allowedShops)
-	slices.SortFunc(shops, func(a, b uuid.UUID) int { return bytes.Compare(a[:], b[:]) })
+	slices.SortFunc(shops, compareStockID)
+	shops = slices.Compact(shops)
 	if err := enc.Encode([]any{f, shops, actor, limit}); err != nil {
 		return "", 0, nil, err
 	}
@@ -339,6 +355,11 @@ func (s *Service) BatchUpdateStockSettings(ctx context.Context, tenantID int64, 
 	var matched, updatedCnt int64
 	var summary string
 	txErr := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		if body.tokenVersion != nil {
+			if err := lockStockOperator(tx, admin, *body.tokenVersion); err != nil {
+				return err
+			}
+		}
 		keys, maxN, err := s.stockSettingsScope(ctx, tx, f, true)
 		if err != nil {
 			return err
@@ -401,4 +422,19 @@ func (s *Service) BatchUpdateStockSettings(ctx context.Context, tenantID int64, 
 		UpdatedCount: updatedCnt,
 		Summary:      summary,
 	}, nil
+}
+
+// Role and store grant mutations bump the authenticated user's version. Do
+// not use a request-cached principal after a concurrent revocation commits.
+func lockStockOperator(tx *gorm.DB, actor *uuid.UUID, version int) error {
+	if actor == nil || version <= 0 {
+		return errStockScopeChanged
+	}
+	var user admin.AdminUser
+	err := tx.Clauses(clause.Locking{Strength: "SHARE"}).Select("id").
+		Where("id=? AND token_version=? AND status=?", *actor, version, admin.StatusActive).Take(&user).Error
+	if errors.Is(err, gorm.ErrRecordNotFound) {
+		return errStockScopeChanged
+	}
+	return err
 }

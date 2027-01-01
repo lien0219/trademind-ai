@@ -99,7 +99,7 @@ test.describe('@smoke inventory submission safety', () => {
     let sku = 'blue';
     admin.writeGuard.allow({
       operation: 'threshold-preview', method: 'POST', path: /^\/api\/v1\/inventory\/stock-settings\/batch-preview$/,
-      response: () => ok({ matchedCount: 1, page: 1, pageSize: 100, totalPages: 1,
+      response: () => ok({ matchedCount: 1, page: 1, pageSize: 1, totalPages: 1,
         batchMaxSize: 1, scopeDigest: (sku === 'blue' ? 'a' : 'b').repeat(64),
         sampleSkus: [{ productId: 'e2e-product-1', productSkuId: sku }] }),
     });
@@ -134,16 +134,17 @@ test.describe('@smoke inventory submission safety', () => {
     expect(body).toEqual({ onlyPublished: false, includeNormal: false, warningStock: 10, safetyStock: 2,
       confirm: true, confirmLarge: false, confirmAll: false, scopeDigest: 'b'.repeat(64) });
     expect(previews.at(-1)?.postDataJSON).toEqual(previews[0].postDataJSON);
+    expect(previews[0].postDataJSON).toMatchObject({ page: 1, pageSize: 1 });
     await expectNoRootOverflow(page);
   });
 
   test('requires explicit large approval and invalidates changed policy or unseen results', async ({ admin, page }) => {
     let limit = 50;
     let digest = 'a'.repeat(64);
-    const sampleSkus = Array.from({ length: 100 }, (_, i) => ({ productId: 'e2e-item', productSkuId: 'sku-' + i }));
+    const sampleSkus = [{ productId: 'e2e-item', productSkuId: 'sku-0' }];
     admin.writeGuard.allow({
       operation: 'preview', method: 'POST', path: /^\/api\/v1\/inventory\/stock-settings\/batch-preview$/,
-      response: () => ok({ matchedCount: 101, sampleSkus, page: 1, pageSize: 100, totalPages: 2,
+      response: () => ok({ matchedCount: 101, sampleSkus, page: 1, pageSize: 1, totalPages: 101,
         batchMaxSize: limit, scopeDigest: digest }),
     });
     admin.writeGuard.allow({
@@ -177,11 +178,12 @@ test.describe('@smoke inventory submission safety', () => {
 
   test('excludes uncertain inventory results from selected retries', async ({ admin, page }) => {
     await page.route('**/api/v1/inventory-sync/tasks**', (route) => route.request().method() === 'GET'
-      ? route.fulfill({ json: ok({ list: ['failed', 'uncertain'].map((id) => ({
+      ? route.fulfill({ json: ok({ list: ['failed', 'uncertain', 'blocked'].map((id) => ({
         id, productId: 'product', platform: 'mock', shopId: 'shop', status: 'failed', targetStock: 3,
         taskType: 'inventory_sync', mode: 'manual', skuCode: id, createdAt: '2026-08-22T01:00:00Z',
-        errorMessage: id === 'failed' ? 'confirmed rejection' : 'INVENTORY_SYNC_RESULT_UNKNOWN: timeout',
-      })), pagination: { page: 1, pageSize: 20, total: 2, totalPages: 1 } }) })
+        errorMessage: id === 'failed' ? 'confirmed rejection' : id === 'blocked'
+          ? 'INVENTORY_SYNC_RESULT_UNKNOWN: not sent, previous result unresolved' : 'INVENTORY_SYNC_RESULT_UNKNOWN: timeout',
+      })), pagination: { page: 1, pageSize: 20, total: 3, totalPages: 1 } }) })
       : route.fallback());
     admin.writeGuard.allow({
       operation: 'selected-retry', method: 'POST', path: /^\/api\/v1\/inventory-sync\/batches\/retry-failed-tasks$/,
@@ -189,6 +191,8 @@ test.describe('@smoke inventory submission safety', () => {
     });
     await admin.goto('/inventory/sync-tasks');
     await expect(page.getByRole('row').filter({ hasText: '结果未知' }).getByRole('checkbox')).toBeDisabled();
+    await expect(page.getByRole('row').filter({ hasText: '本次未发送' }).getByRole('checkbox')).toBeDisabled();
+    await expectNoRootOverflow(page);
     await expect(page.getByText('confirmed rejection')).toHaveCount(0);
     await expect(page.getByText('INVENTORY_SYNC_RESULT_UNKNOWN: timeout')).toHaveCount(0);
     const rejected = page.getByRole('row').filter({ hasText: '同步失败' }).getByRole('checkbox');

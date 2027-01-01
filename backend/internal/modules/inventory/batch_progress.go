@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"log/slog"
 	"slices"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
@@ -22,7 +23,7 @@ import (
 // affected batch once, in UUID order. Nonterminal transitions use deltas.
 func reconcileInventorySyncBatch(tx *gorm.DB, tenant int64, id uuid.UUID, from, to string) (*InventorySyncBatch, error) {
 	var b InventorySyncBatch
-	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("tenant_id=? AND id=?", tenant, id).First(&b).Error; err != nil {
+	if err := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Omit("Input", "Output", "SkippedReason").Where("tenant_id=? AND id=?", tenant, id).First(&b).Error; err != nil {
 		return nil, err
 	}
 	before := b.Status
@@ -39,7 +40,18 @@ func reconcileInventorySyncBatch(tx *gorm.DB, tenant int64, id uuid.UUID, from, 
 		*counts[from]--
 		*counts[to]++
 	}
-	if !delta || b.RunningCount+b.PendingCount == 0 {
+	recount := !delta || b.RunningCount+b.PendingCount == 0
+	if !recount && (to == StatusFailed || to == StatusSuccess) {
+		// A stale positive bucket can hide the real last completion. Probe
+		// after the batch lock, in a fresh READ COMMITTED statement.
+		var live []uuid.UUID
+		if err := tx.Model(&InventorySyncTask{}).Where("tenant_id=? AND batch_id=? AND status IN ?", tenant, id, []string{StatusPending, StatusRunning}).
+			Limit(1).Pluck("id", &live).Error; err != nil {
+			return nil, err
+		}
+		recount = len(live) == 0
+	}
+	if recount {
 		var rows []struct {
 			Status string
 			N      int
@@ -134,12 +146,6 @@ func (s *Service) retryInventoryGroup(ctx context.Context, tasks []InventorySync
 	tenant := tasks[0].TenantID
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		var next *InventorySyncBatch
-		if move {
-			if err := createSyncBatch(tx, batch); err != nil {
-				return err
-			}
-			next = batch
-		}
 		// Recheck active shops even for unrestricted tenant administrators.
 		var active []uuid.UUID
 		shops := make(map[uuid.UUID]bool)
@@ -161,6 +167,12 @@ func (s *Service) retryInventoryGroup(ctx context.Context, tasks []InventorySync
 		}
 		if err := s.checkRetryBindings(ctx, tx, tenant, tasks); err != nil {
 			return err
+		}
+		if move {
+			if err := createSyncBatch(tx, batch); err != nil {
+				return err
+			}
+			next = batch
 		}
 		for _, t := range tasks {
 			if err := claimSyncRetry(tx, t, next); err != nil {
@@ -292,8 +304,12 @@ func (s *Service) checkRetryBindings(ctx context.Context, tx *gorm.DB, tenant in
 	if len(ids) == 0 {
 		return nil
 	}
-	var locked []struct{ ID, ShopID uuid.UUID }
-	if err := tx.Table("product_publication_skus AS ps").Select("ps.id, pp.shop_id").
+	var locked []struct {
+		ID, ShopID, PublicationID, ProductID uuid.UUID
+		ProductSKUID                         *uuid.UUID `gorm:"column:product_sku_id"`
+		Platform                             string
+	}
+	if err := tx.Table("product_publication_skus AS ps").Select("ps.id, pp.shop_id, ps.publication_id, pp.product_id, ps.product_sku_id, pp.platform").
 		Joins("JOIN product_publications pp ON pp.id=ps.publication_id AND pp.tenant_id=? AND pp.deleted_at IS NULL", tenant).
 		Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "ps"}}).
 		Where("ps.id IN ?", repository.UUIDSet(tx, ids)).Order("ps.id").Find(&locked).Error; err != nil {
@@ -303,7 +319,11 @@ func (s *Service) checkRetryBindings(ctx context.Context, tx *gorm.DB, tenant in
 		return gorm.ErrRecordNotFound
 	}
 	for _, row := range locked {
-		if selected[row.ID] == nil || selected[row.ID].ShopID != row.ShopID {
+		t := selected[row.ID]
+		if t == nil || t.ShopID != row.ShopID || t.ProductID != row.ProductID ||
+			t.PublicationID != nil && *t.PublicationID != row.PublicationID ||
+			t.ProductSKUID != nil && (row.ProductSKUID == nil || *row.ProductSKUID != *t.ProductSKUID) ||
+			t.Platform != "" && !strings.EqualFold(t.Platform, row.Platform) {
 			return gorm.ErrRecordNotFound
 		}
 	}
@@ -333,6 +353,22 @@ type committedSyncError struct {
 func (e *committedSyncError) Error() string { return e.message }
 func (e *committedSyncError) Unwrap() error { return e.cause }
 
+// SyncDispatchMessage exposes only service-generated references and safe
+// categories to the order exception and failure center retry endpoints.
+func SyncDispatchMessage(err error) string {
+	var committed *committedSyncError
+	if errors.As(err, &committed) {
+		return committed.message
+	}
+	if errors.Is(err, errListingUncertain) {
+		return blockedByUnknown
+	}
+	if err != nil && SyncNeedsReview(err.Error()) {
+		return errListingUncertain.Error()
+	}
+	return "inventory: check selection and task status before retry"
+}
+
 var (
 	errListingChanged    = errors.New("inventory: listing binding changed")
 	errListingBusy       = errors.New("inventory: listing already running")
@@ -357,24 +393,26 @@ func checkUnresolvedListings(tx *gorm.DB, tenant int64, ids []uuid.UUID) error {
 // Called with the listing locks held. A later failed task must not mask a
 // previous unconfirmed request or a success newer than the selected target.
 func checkListingAttempts(tx *gorm.DB, tenant int64, ids []uuid.UUID) error {
-	var conflicts struct{ Uncertain, Busy, Superseded int }
+	// Discard ordinary failures and old successes before aggregation.
+	// A review warning takes priority over every other conflict.
+	var priority int
 	err := tx.Table("inventory_sync_tasks AS candidate").
 		Joins("JOIN inventory_sync_tasks sibling ON sibling.tenant_id=candidate.tenant_id AND sibling.publication_sku_id=candidate.publication_sku_id AND sibling.id<>candidate.id").
 		Where("candidate.tenant_id=? AND candidate.id IN ?", tenant, repository.UUIDSet(tx, ids)).
-		Where("sibling.status IN ?", []string{StatusRunning, StatusFailed, StatusSuccess}).
-		Select("COUNT(CASE WHEN sibling.status=? AND SUBSTR(sibling.error_message,1,?)=? THEN 1 END) AS uncertain, "+
-			"COUNT(CASE WHEN sibling.status=? THEN 1 END) AS busy, "+
-			"COUNT(CASE WHEN sibling.status=? AND (sibling.created_at>=candidate.created_at OR sibling.finished_at>=candidate.created_at) THEN 1 END) AS superseded",
-			StatusFailed, len(UnknownInventoryResult), UnknownInventoryResult, StatusRunning, StatusSuccess).Scan(&conflicts).Error
+		Where(`(sibling.status=? OR
+			(sibling.status=? AND SUBSTR(sibling.error_message,1,?)=?) OR
+			(sibling.status=? AND (sibling.created_at>=candidate.created_at OR sibling.finished_at>=candidate.created_at)))`,
+			StatusRunning, StatusFailed, len(UnknownInventoryResult), UnknownInventoryResult, StatusSuccess).
+		Select("COALESCE(MAX(CASE sibling.status WHEN ? THEN 3 WHEN ? THEN 2 ELSE 1 END),0)", StatusFailed, StatusRunning).Row().Scan(&priority)
 	if err != nil {
 		return err
 	}
-	switch {
-	case conflicts.Uncertain > 0:
+	switch priority {
+	case 3:
 		return errListingUncertain
-	case conflicts.Busy > 0:
+	case 2:
 		return errListingBusy
-	case conflicts.Superseded > 0:
+	case 1:
 		return errListingSuperseded
 	}
 	return nil

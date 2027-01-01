@@ -1,4 +1,5 @@
 import { describe, expect, it } from 'vitest';
+import { businessCatalog, columnLookup, packCatalog } from '../translationCatalog';
 import routes from '../../../config/routes';
 import { supportedLanguages, translateMessage, hasTranslation, tenantBusinessTranslations } from '../dictionaries';
 import { interfaceTranslations } from '../interfaceTranslations';
@@ -26,6 +27,16 @@ function collectNames(items: any[]): string[] {
 }
 
 describe('six-language navigation coverage', () => {
+  it('preserves every business translation through production packing and repeated locale switches', () => {
+    const rows = businessCatalog();
+    const lookup = columnLookup(packCatalog(rows));
+    const keys = Object.keys(rows);
+    for (const column of [4, 1, 0, 3, 2, 4]) {
+      expect(keys.map((key) => lookup(key, column))).toEqual(keys.map((key) => rows[key][column]));
+      expect(lookup('__missing_source__', column)).toBeUndefined();
+    }
+  });
+
   const routeNames = collectNames(routes as any[]);
   it('translates every public route label in all non-default locales', () => {
     const missing: string[] = [];

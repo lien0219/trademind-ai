@@ -38,6 +38,10 @@ func newOrderInventoryFixture(t *testing.T, platform string, withWarehouseBindin
 	); err != nil {
 		t.Fatal(err)
 	}
+	// Match the read-only after-sales projections without importing the
+	// salesreturn module, which itself depends on inventory.
+	require.NoError(t, db.Exec("CREATE TABLE sales_return_inventory_effects (tenant_id bigint, order_id char(36))").Error)
+	require.NoError(t, db.Exec("CREATE TABLE sales_returns (tenant_id bigint, order_id char(36), type text, status text)").Error)
 	warehouseService := &warehouse.Service{DB: db}
 	warehouseRow, err := warehouseService.Create(context.Background(), 41, nil, warehouse.CreateInput{Code: "ORDER-MAIN", Name: "Order main", IsDefault: withDefault})
 	if err != nil {
@@ -585,7 +589,29 @@ func TestRestoreRejectsReboundLine(t *testing.T) {
 	fx := newOrderInventoryFixture(t, "manual", true, true)
 	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
 	require.NoError(t, err)
-	require.NoError(t, fx.db.Model(fx.line).UpdateColumn("product_sku_id", uuid.New()).Error)
+	// The fixture line points at fx.sku.ID. Updating that model in place
+	// would also redirect reloadStock away from the original balance.
+	rebound := uuid.New()
+	update := fx.db.Model(&orderLineMirror{}).Where("id = ? AND order_id = ?", fx.line.ID, fx.order.ID).
+		UpdateColumn("product_sku_id", rebound)
+	require.NoError(t, update.Error)
+	require.EqualValues(t, 1, update.RowsAffected)
+	var persisted orderLineMirror
+	require.NoError(t, fx.db.First(&persisted, "id = ?", fx.line.ID).Error)
+	require.Equal(t, &rebound, persisted.ProductSKUID)
+	require.NotEqual(t, rebound, fx.sku.ID)
+	_, err = fx.service.RestoreInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{})
+	require.ErrorIs(t, err, ErrOrderInventoryState)
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 7, b.OnHand)
+	require.Equal(t, 7, *sku.Stock)
+}
+
+func TestRestoreRejectsInconsistentDeductionEvidence(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.NoError(t, err)
+	require.NoError(t, fx.db.Model(&InventoryMovement{}).Where("source_id=? AND movement_type=?", fx.line.ID, MovementOrderDeduct).UpdateColumn("quantity", -1).Error)
 	_, err = fx.service.RestoreInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{})
 	require.ErrorIs(t, err, ErrOrderInventoryState)
 	b, sku := fx.reloadStock(t)

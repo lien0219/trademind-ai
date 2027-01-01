@@ -446,7 +446,8 @@ type StockSettingsBatchPreviewBody struct {
 
 // StockSettingsBatchUpdateBody POST /inventory/stock-settings/batch-update
 type StockSettingsBatchUpdateBody struct {
-	ScopeDigest string `json:"scopeDigest,omitempty"`
+	tokenVersion *int   // verified middleware identity, never accepted from JSON
+	ScopeDigest  string `json:"scopeDigest,omitempty"`
 	StockSettingsBatchPreviewBody
 	WarningStock int  `json:"warningStock"`
 	SafetyStock  int  `json:"safetyStock"`

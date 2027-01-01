@@ -114,7 +114,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 				return
 			}
 			if err := taskqueue.Requeue(ctx, svc.Redis.Client, queueName, consumerID, payload); err != nil && log != nil {
-				log.Error("inventory_sync_worker_requeue_failed", "worker", slot, "category", classifyInventoryError(cause.Error()))
+				log.Error("inventory_sync_worker_requeue_failed", "worker", slot, "category", classifyInventoryError(err.Error()), "cause", classifyInventoryError(cause.Error()))
 			} else if log != nil {
 				log.Warn("inventory_sync_worker_requeued", "worker", slot, "category", classifyInventoryError(cause.Error()))
 			}

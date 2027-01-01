@@ -2,7 +2,9 @@ package tasklease
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"time"
 
 	"github.com/google/uuid"
@@ -164,9 +166,15 @@ func StartRenewal(ctx context.Context, db *gorm.DB, table, runningStatus string,
 			case <-runCtx.Done():
 				return
 			case <-tick.C:
-				hbCtx, hbCancel := context.WithTimeout(context.Background(), 10*time.Second)
-				_ = RenewHeartbeat(hbCtx, db, table, runningStatus, taskID, workerID, executionID, leaseVersion, leaseTTL)
+				hbCtx, hbCancel := context.WithTimeout(runCtx, 10*time.Second)
+				err := RenewHeartbeat(hbCtx, db, table, runningStatus, taskID, workerID, executionID, leaseVersion, leaseTTL)
 				hbCancel()
+				if errors.Is(err, ErrLeaseLost) {
+					return
+				}
+				if err != nil && runCtx.Err() == nil {
+					slog.WarnContext(runCtx, "task_lease_renewal_failed", "taskId", taskID, "version", leaseVersion, "executionId", executionID)
+				}
 			}
 		}
 	}()

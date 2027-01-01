@@ -189,7 +189,7 @@ import {
   type PublicationSkuListingRow,
   type WarehouseBalance,
 } from '@/services/inventory';
-import InventorySyncDisabledBanner from '@/components/inventory/InventorySyncDisabledBanner';
+import InventorySettingsLinks from '@/components/inventory/InventorySettingsLinks';
 import { usePermission } from '@/hooks/usePermission';
 import { PERMISSIONS } from '@/utils/permission';
 import {
@@ -3612,9 +3612,6 @@ export default function ProductDraftDetailPage() {
               label: tabLabels.inventory,
               children: (
                 <Space direction="vertical" className="product-draft-inventory" size="middle">
-                  <div className="product-draft-inventory__banner">
-                    <InventorySyncDisabledBanner />
-                  </div>
                   <SectionCard
                     title={tr("库存状态说明")}
                     description={tr("本页只处理本地 SKU 库存、预警线和库存同步任务；平台规格映射仍按原区域展示。")}
@@ -3658,6 +3655,7 @@ export default function ProductDraftDetailPage() {
                       <Link to="/inventory/sync-tasks">{tr("同步任务")}</Link>
                       <Link to={`/inventory/logs?productId=${data.id}`}>{tr("变更记录")}</Link>
                       <Link to="/inventory/effects">{tr("订单扣减")}</Link>
+                      <InventorySettingsLinks />
                     </div>
                   </SectionCard>
 

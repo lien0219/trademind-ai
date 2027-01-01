@@ -1,4 +1,5 @@
-import { inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
+import { inventoryDispatchWarning, inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
+import { apiErrorReason } from '@/services/request';
 import { permissionScopeKey, hasShopWriteScope } from '@/utils/shopActionAccess';
 import { usePermission } from '@/hooks/usePermission';
 import { PERMISSIONS } from '@/utils/permission';
@@ -91,7 +92,33 @@ function formatSkuAttrs(attrs: unknown): string {
   return entries.map(([k, v]) => `${k}: ${String(v ?? '')}`).join(' · ');
 }
 
-function exceptionDetailContent(row: OrderExceptionRow) {
+function exceptionError(row: OrderExceptionRow) {
+  if (row.exceptionType === 'inventory_sync_failed') return inventorySyncError(row.errorMessage);
+  return row.errorMessage ? tr(EX_TYPES[row.exceptionType]?.source ?? '需要人工核对') : '—';
+}
+
+function exceptionAction(row: OrderExceptionRow, viewInventory: boolean) {
+  switch (row.exceptionType) {
+    case 'sku_unmatched':
+    case 'sku_ambiguous':
+      return tr('请先在「规格匹配」Tab 人工确认候选或绑定本地 SKU，再执行库存扣减。');
+    case 'inventory_restore_failed':
+    case 'insufficient_stock':
+    case 'inventory_deduct_failed':
+      return tr('核对订单状态、仓库可用库存和库存流水');
+    case 'inventory_sync_failed':
+      if (viewInventory && row.syncTaskId) {
+        return <Link to={'/inventory/sync-tasks?id=' + encodeURIComponent(row.syncTaskId)}>{tr('查看任务')}</Link>;
+      }
+      return tr('需要人工核对');
+    case 'order_sync_partial_failed':
+      return tr('查看同步任务中的失败页');
+    default:
+      return tr('需要人工核对');
+  }
+}
+
+function exceptionDetailContent(row: OrderExceptionRow, viewInventory: boolean) {
   return (
     <Space direction="vertical" style={{ width: '100%' }} size="middle">
       <Descriptions column={1} size="small" bordered>
@@ -101,10 +128,10 @@ function exceptionDetailContent(row: OrderExceptionRow) {
         <Descriptions.Item label={tr("严重程度")}>
           {SEV_LABEL[row.severity] ? tr(SEV_LABEL[row.severity]) : row.severity || '—'}
         </Descriptions.Item>
-        <Descriptions.Item label={tr("处理状态")}>{row.status || '—'}</Descriptions.Item>
+        <Descriptions.Item label={tr("处理状态")}>{row.handled ? tr('已处理') : row.ignored ? tr('已忽略') : tr('待处理')}</Descriptions.Item>
         <Descriptions.Item label={tr("订单编号")}>{row.orderNo || row.orderId || '—'}</Descriptions.Item>
-        <Descriptions.Item label={tr("错误说明")}>{inventorySyncError(row.errorMessage)}</Descriptions.Item>
-        <Descriptions.Item label={tr("建议操作")}>{row.suggestedAction || '—'}</Descriptions.Item>
+        <Descriptions.Item label={tr("错误说明")}>{exceptionError(row)}</Descriptions.Item>
+        <Descriptions.Item label={tr("建议操作")}>{exceptionAction(row, viewInventory)}</Descriptions.Item>
       </Descriptions>
       <TechnicalDetails>
         <TaskJsonBlock
@@ -116,8 +143,8 @@ function exceptionDetailContent(row: OrderExceptionRow) {
             sourceType: row.sourceType,
             sourceId: row.sourceId,
             orderId: row.orderId,
-            errorMessage: row.errorMessage,
-            suggestedAction: row.suggestedAction,
+            syncTaskId: row.syncTaskId,
+            orderItemId: row.orderItemId,
           }}
           last
         />
@@ -156,7 +183,20 @@ function Workspace() {
   const writable = (row: OrderExceptionRow) => !readonly && hasShopWriteScope(user, row.shopId);
   const listSequence = useRef(0);
   const retryingInventory = useRef(false);
-  useEffect(() => () => { ++listSequence.current; }, []);
+  const [modal, modalHolder] = Modal.useModal();
+  const candidates = useRef(0);
+  const preview = useRef(0);
+  const search = useRef(0);
+  const binding = useRef(0);
+  const saving = useRef(false);
+  const [submitting, setSubmitting] = useState(false);
+  useEffect(() => () => {
+    ++listSequence.current;
+    ++candidates.current;
+    ++preview.current;
+    ++search.current;
+    ++binding.current;
+  }, []);
   const language = useLanguage();
   const emptyLocale = useListEmptyLocale('orderExceptions', { permissionScoped: true });
   const actionRef = useRef<ActionType>();
@@ -193,6 +233,7 @@ function Workspace() {
   const [candLoading, setCandLoading] = useState(false);
   const [candRows, setCandRows] = useState<SkuCandidateRow[]>([]);
   const [candModalOpen, setCandModalOpen] = useState(false);
+  const [previewLoading, setPreviewLoading] = useState(false);
   const [candModalRows, setCandModalRows] = useState<SkuCandidateRow[]>([]);
   const [candModalTitle, setCandModalTitle] = useState('');
 
@@ -240,6 +281,8 @@ function Workspace() {
   }, []);
 
   const openBind = useCallback((row: OrderExceptionRow) => {
+    ++binding.current;
+    ++search.current;
     setBindRow(row);
     setSkuKw('');
     setSkuHits([]);
@@ -252,15 +295,17 @@ function Workspace() {
   }, []);
 
   const refreshDrawerCandidates = useCallback(async (orderItemId: string) => {
+    const seq = ++candidates.current;
     setCandLoading(true);
     try {
       const r = await getOrderItemSkuCandidates(orderItemId, { limit: 10 });
-      setCandRows(r.list ?? []);
+      if (seq === candidates.current) setCandRows(r.list ?? []);
     } catch {
+      if (seq !== candidates.current) return;
       message.error(tr("候选加载失败"));
       setCandRows([]);
     } finally {
-      setCandLoading(false);
+      if (seq === candidates.current) setCandLoading(false);
     }
   }, [language]);
 
@@ -269,14 +314,20 @@ function Workspace() {
       message.warning(tr("缺少明细行 ID，可到订单「规格匹配」页查看候选"));
       return;
     }
-    setCandModalTitle(row.orderNo || row.orderItemId || '候选');
+    const seq = ++preview.current;
+    setCandModalRows([]);
+    setPreviewLoading(true);
+    setCandModalTitle(row.orderNo || row.orderItemId);
     setCandModalOpen(true);
     try {
       const r = await getOrderItemSkuCandidates(row.orderItemId, { limit: 15 });
-      setCandModalRows(r.list ?? []);
+      if (seq === preview.current) setCandModalRows(r.list ?? []);
     } catch {
+      if (seq !== preview.current) return;
       message.error(tr("加载候选失败"));
       setCandModalRows([]);
+    } finally {
+      if (seq === preview.current) setPreviewLoading(false);
     }
   }, [language]);
 
@@ -289,12 +340,22 @@ function Workspace() {
   }, [bindOpen, bindRow?.orderItemId, bindRow?.exceptionType, refreshDrawerCandidates]);
 
   const runSkuSearch = async () => {
+    const seq = ++search.current;
     try {
       const r = await searchProductSkus({ keyword: skuKw.trim(), limit: 30 });
-      setSkuHits(r.list ?? []);
-    } catch (e: unknown) {
-      message.error(tr((e as Error)?.message || tr('搜索失败')));
+      if (seq === search.current) setSkuHits(r.list ?? []);
+    } catch {
+      if (seq === search.current) message.error(tr('搜索失败'));
     }
+  };
+
+  const closeBind = () => {
+    ++binding.current;
+    ++search.current;
+    ++candidates.current;
+    setBindOpen(false);
+    setBindRow(null);
+    setCandLoading(false);
   };
 
   const pickedHit = useMemo(
@@ -425,14 +486,14 @@ function Workspace() {
       {
         title: tr("错误信息"),
         dataIndex: 'errorMessage',
-        render: (_, row) => inventorySyncError(row.errorMessage),
+        render: (_, row) => exceptionError(row),
         search: false,
         ellipsis: true,
       },
       {
         title: tr("建议动作"),
         dataIndex: 'suggestedAction',
-        render: (_, row) => isUnconfirmed(row.errorMessage) ? inventorySyncError(row.errorMessage) : row.suggestedAction,
+        render: (_, row) => exceptionAction(row, can(PERMISSIONS.INVENTORY_VIEW)),
         search: false,
         ellipsis: true,
       },
@@ -497,8 +558,8 @@ function Workspace() {
                       await postOrderExceptionRetryDeduct(r.sourceType, r.sourceId, false);
                       message.success(tr("已触发扣减"));
                       reload();
-                    } catch (e: unknown) {
-                      message.error(tr((e as Error)?.message || tr('失败')));
+                    } catch {
+                      message.warning(tr('核对订单状态、仓库可用库存和库存流水'));
                     }
                   }}
                 >
@@ -515,8 +576,8 @@ function Workspace() {
                   try {
                     await postOrderExceptionRetryInventorySync(r.sourceType, r.sourceId);
                     if (sequence === listSequence.current) message.success(tr('已提交重试'));
-                  } catch {
-                    if (sequence === listSequence.current) message.warning(tr('请先核对同步任务，部分任务可能已提交。'));
+                  } catch (error) {
+                    if (sequence === listSequence.current) message.warning(inventoryDispatchWarning(apiErrorReason(error), r.syncTaskId), 8);
                   } finally {
                     retryingInventory.current = false;
                     if (sequence === listSequence.current) reload();
@@ -528,10 +589,10 @@ function Workspace() {
             )}
             <a
               onClick={() => {
-                Modal.info({
+                modal.info({
                   title: tr("异常详情"),
-                  width: 640,
-                  content: exceptionDetailContent(r),
+                  width: 'min(640px, 94vw)',
+                  content: exceptionDetailContent(r, can(PERMISSIONS.INVENTORY_VIEW)),
                 });
               }}
             >
@@ -541,7 +602,8 @@ function Workspace() {
             <a
               onClick={() => {
                 let remark = '';
-                Modal.confirm({
+                const seq = listSequence.current;
+                modal.confirm({
                   title: tr("标记已处理"),
                   content: (
                     <Input.TextArea
@@ -553,6 +615,7 @@ function Workspace() {
                     />
                   ),
                   onOk: async () => {
+                    if (seq !== listSequence.current) return;
                     await postOrderExceptionHandle(r.sourceType, r.sourceId, {
                       exceptionType: r.exceptionType,
                       remark: remark.trim(),
@@ -567,9 +630,11 @@ function Workspace() {
             </a>
             <a
               onClick={() => {
-                Modal.confirm({
+                const seq = listSequence.current;
+                modal.confirm({
                   title: tr("忽略该异常（工作台视图）"),
                   onOk: async () => {
+                    if (seq !== listSequence.current) return;
                     await postOrderExceptionIgnore(r.sourceType, r.sourceId, { exceptionType: r.exceptionType });
                     message.success(tr("已忽略"));
                     reload();
@@ -594,15 +659,16 @@ function Workspace() {
         ),
       },
     ],
-    [language, user, readonly, canWriteOrders, canWriteInventory, canRetryTasks, reload, shopOpts, openCandModalOnly, openBind, keywordFieldProps],
+    [language, user, readonly, canWriteOrders, canWriteInventory, canRetryTasks, reload, shopOpts, openCandModalOnly, openBind, keywordFieldProps, modal],
   );
 
   return (
     <TmPageContainer
       title={tr("订单异常工作台")}
     >
+      {modalHolder}
       <Typography.Paragraph type="secondary">
-        {tr("聚合规格未匹配、扣库存失败与库存同步失败等需人工处理的问题；标记仅影响本列表视图，不改订单与任务原始状态。\r\n        抖店订单同步后若 SKU 未绑定，请在此绑定本地规格后再扣库存或同步抖店库存。")}
+        {tr('标记只影响工作台视图，不会更改订单或任务状态。')}
       </Typography.Paragraph>
       <KeywordSafetyHint visible={showSensitiveHint} />
       {summary ? (
@@ -680,6 +746,11 @@ function Workspace() {
         locale={emptyLocale}
         request={async (params) => {
           const sequence = ++listSequence.current;
+          if (bindOpen) closeBind();
+          if (candModalOpen) {
+            ++preview.current;
+            setCandModalOpen(false);
+          }
           setSummary(null);
           let handled: boolean | undefined;
           let ignored: boolean | undefined;
@@ -739,21 +810,28 @@ function Workspace() {
 
       <Drawer
         title={tr("绑定本地商品规格")}
-        width={640}
+        width="min(640px, 100vw)"
         open={bindOpen}
-        onClose={() => setBindOpen(false)}
+        onClose={closeBind}
         destroyOnHidden
         footer={
           <Space>
-            <Button onClick={() => setBindOpen(false)}>{tr("取消")}</Button>
+            <Button onClick={closeBind}>{tr("取消")}</Button>
             <Button
               type="primary"
+              loading={submitting}
               onClick={() => {
                 if (!bindRow || !pickedSku) {
                   message.warning(tr("请选择本地商品规格"));
                   return;
                 }
+                const revision = binding.current;
+                const seq = listSequence.current;
+                const current = () => revision === binding.current && seq === listSequence.current;
                 confirmSkuManualBind(async () => {
+                  if (!current() || saving.current || !canWriteOrders || !writable(bindRow)) return;
+                  saving.current = true;
+                  setSubmitting(true);
                   try {
                     const out = await postOrderExceptionBindSku(bindRow.sourceType, bindRow.sourceId, {
                       exceptionType: bindRow.exceptionType,
@@ -764,15 +842,19 @@ function Workspace() {
                       candidateConfidence: pickedCandMeta?.confidence,
                       candidateSource: pickedCandMeta?.source,
                     });
+                    if (!current()) return;
                     if (out.inventoryDeductionError) {
-                      message.error(tr(out.inventoryDeductionError));
+                      message.error(tr('核对订单状态、仓库可用库存和库存流水'));
                     } else {
                       message.success(tr("处理完成"));
                     }
-                    setBindOpen(false);
+                    closeBind();
                     reload();
-                  } catch (e: unknown) {
-                    message.error(tr((e as Error)?.message || tr('失败')));
+                  } catch {
+                    if (current()) message.warning(tr('绑定结果未确认，请先核对订单明细'));
+                  } finally {
+                    saving.current = false;
+                    setSubmitting(false);
                   }
                 });
               }}
@@ -797,7 +879,7 @@ function Workspace() {
             />
             <Typography.Paragraph type="secondary">
               {tr("匹配状态：")}{EX_TYPES[bindRow.exceptionType]?.source ? tr(EX_TYPES[bindRow.exceptionType].source) : bindRow.exceptionType} ·{' '}
-              {bindRow.suggestedAction || '—'}
+              {exceptionAction(bindRow, can(PERMISSIONS.INVENTORY_VIEW))}
             </Typography.Paragraph>
             <Typography.Title level={5}>{tr("候选推荐（只读 · 不自动绑定）")}</Typography.Title>
             <Typography.Paragraph type="secondary" style={{ marginBottom: 8 }}>
@@ -805,6 +887,7 @@ function Workspace() {
             </Typography.Paragraph>
             <Table
               loading={candLoading}
+              scroll={{ x: 960 }}
               size="small"
               pagination={false}
               style={{ marginBottom: 16 }}
@@ -842,6 +925,7 @@ function Workspace() {
                       size="small"
                       type={pickedSku === r.productSkuId ? 'primary' : 'default'}
                       onClick={() => {
+                        ++binding.current;
                         setPickedSku(r.productSkuId);
                         setPickedCandMeta({ confidence: r.confidence, source: r.source });
                         message.success(tr("已选为绑定目标"));
@@ -859,9 +943,12 @@ function Workspace() {
             <Space wrap style={{ marginBottom: 8 }}>
               <Input.Search
                 placeholder={tr("搜索本地商品规格 / 商品")}
-                style={{ width: 280 }}
+                style={{ width: 'min(280px, 80vw)' }}
                 value={skuKw}
-                onChange={(e) => setSkuKw(e.target.value)}
+                onChange={(e) => {
+                  ++search.current;
+                  setSkuKw(e.target.value);
+                }}
                 onSearch={() => void runSkuSearch()}
               />
               <Button type="primary" onClick={() => void runSkuSearch()}>
@@ -873,12 +960,13 @@ function Workspace() {
               placeholder={tr("选择商品规格")}
               value={pickedSku}
               onChange={(v) => {
+                ++binding.current;
                 setPickedSku(v);
                 setPickedCandMeta(null);
               }}
               options={skuHits.map((h) => ({
                 value: h.productSkuId,
-                label: `${h.skuCode || '—'} · ${h.productTitle || ''} · stock=${h.stock ?? '?'}`,
+                label: `${h.skuCode || '—'} · ${h.productTitle || ''} · ${tr('库存：')}${h.stock ?? '—'}`,
               }))}
               showSearch={false}
             />
@@ -907,11 +995,11 @@ function Workspace() {
             <Space direction="vertical">
               <Space>
                 <span>{tr("绑定后扣减库存")}</span>
-                <Switch checked={deduct} onChange={setDeduct} />
+                <Switch checked={deduct} onChange={(value) => { ++binding.current; setDeduct(value); }} />
               </Space>
               <Space>
                 <span>{tr("扣减后同步平台库存任务")}</span>
-                <Switch checked={syncPlat} onChange={setSyncPlat} />
+                <Switch checked={syncPlat} onChange={(value) => { ++binding.current; setSyncPlat(value); }} />
               </Space>
             </Space>
           </>
@@ -920,16 +1008,21 @@ function Workspace() {
 
       <Modal
         title={trFormat("查看候选 · {value0}", { value0: tr(candModalTitle) })}
-        width={900}
+        width="min(900px, 94vw)"
         open={candModalOpen}
         footer={null}
-        onCancel={() => setCandModalOpen(false)}
+        onCancel={() => {
+          ++preview.current;
+          setCandModalOpen(false);
+        }}
         destroyOnHidden
       >
         <Typography.Paragraph type="secondary">
           {tr("仅浏览：不修改数据。需绑定时请点「绑定 SKU（候选）」进入抽屉操作。")}
         </Typography.Paragraph>
         <Table
+          scroll={{ x: 1080 }}
+          loading={previewLoading}
           size="small"
           pagination={false}
           dataSource={candModalRows}

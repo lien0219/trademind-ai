@@ -399,7 +399,7 @@ func mapInventorySyncTask(row *inventory.InventorySyncTask, shopNames map[uuid.U
 		ShopName:         truncateRunes(shopNames[row.ShopID], 255),
 		Status:           row.Status,
 		NormalizedStatus: norm,
-		Retryable:        norm == NormFailed && !inventory.SyncResultUnknown(row.ErrorMessage),
+		Retryable:        norm == NormFailed && !inventory.SyncNeedsReview(row.ErrorMessage),
 		ErrorMessage:     truncateRunes(row.ErrorMessage, maxErrorMessageLen),
 		CreatedAt:        row.CreatedAt,
 		UpdatedAt:        row.UpdatedAt,
@@ -425,6 +425,8 @@ func mapInventorySyncTask(row *inventory.InventorySyncTask, shopNames map[uuid.U
 	dto.RelatedResourceTitle = truncateRunes(ptitle, 255)
 	if inventory.SyncResultUnknown(row.ErrorMessage) {
 		applyUnknownResult(&dto, "INVENTORY_PUSH_UNKNOWN_RESULT")
+	} else if inventory.SyncNeedsReview(row.ErrorMessage) {
+		dto.ManualReviewRequired = true
 	} else if row.Status != inventory.StatusPending && row.Status != inventory.StatusRunning {
 		dto.RecoveryStatus = parseRecoveryStatusFromOutput(row.Output)
 	}

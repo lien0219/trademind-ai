@@ -319,6 +319,9 @@ func TestPhysicalReturnRejectsMissingPriorMovement(t *testing.T) {
 	if err := fx.db.Model(&inventory.InventoryMovement{}).Where("source_id=?", first.ID).UpdateColumn("business_event_key", "orphaned").Error; err != nil {
 		t.Fatal(err)
 	}
+	if err := complete(first, "return-first-complete"); !errors.Is(err, inventory.ErrOrderInventoryState) {
+		t.Fatalf("replay with missing movement: %v", err)
+	}
 	if err := complete(next, "return-next-complete"); !errors.Is(err, inventory.ErrOrderInventoryState) {
 		t.Fatalf("missing movement: %v", err)
 	}
@@ -328,5 +331,48 @@ func TestPhysicalReturnRejectsMissingPriorMovement(t *testing.T) {
 	}
 	if b.OnHand != 9 || b.Damaged != 2 || b.Available() != 7 {
 		t.Fatalf("unexpected stock change: %#v", b)
+	}
+}
+
+func TestPhysicalReturnCannotReplayWithoutEffectOrLog(t *testing.T) {
+	for _, missing := range []string{"effect", "log", "both projections", "all stock evidence"} {
+		t.Run(missing, func(t *testing.T) {
+			fx := newFixture(t, 3)
+			row := advanceToApproved(t, fx, fx.create(t, "receipt-create", TypeReturnRefund, inventory.ReturnDispositionDamaged, 1), "receipt-check", uuid.New())
+			actor := uuid.New()
+			complete := func() error {
+				_, err := fx.service.Complete(t.Context(), 7, row.ID, &actor, ActionInput{ExpectedRevision: row.Revision, IdempotencyKey: "receipt-complete"})
+				return err
+			}
+			if err := complete(); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if missing == "effect" {
+				err = fx.db.Where("sales_return_id=?", row.ID).Delete(&SalesReturnInventoryEffect{}).Error
+			} else {
+				err = fx.db.Where("ref_order_id=?", row.OrderID).Delete(&inventory.InventoryChangeLog{}).Error
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if missing == "both projections" || missing == "all stock evidence" {
+				if err := fx.db.Where("source_id=?", row.ID).Delete(&inventory.InventoryMovement{}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if missing == "all stock evidence" {
+				if err := fx.db.Where("sales_return_id=?", row.ID).Delete(&SalesReturnInventoryEffect{}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := complete(); !errors.Is(err, inventory.ErrOrderInventoryState) {
+				t.Fatalf("replay with missing %s: %v", missing, err)
+			}
+			svc := inventory.Service{DB: fx.db, Warehouses: fx.service.Warehouses}
+			if _, err := svc.RestoreInventoryForOrder(t.Context(), row.OrderID, inventory.OrderInventoryOptions{}); !errors.Is(err, inventory.ErrOrderInventoryState) {
+				t.Fatalf("restore with missing %s: %v", missing, err)
+			}
+		})
 	}
 }

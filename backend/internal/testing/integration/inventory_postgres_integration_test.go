@@ -19,6 +19,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/database"
 	"github.com/trademind-ai/trademind/backend/internal/modules/admin"
+	"github.com/trademind-ai/trademind/backend/internal/modules/auth"
 	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationdashboard"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
@@ -27,6 +28,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/ordersync"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/productpublish"
+	"github.com/trademind-ai/trademind/backend/internal/modules/settings"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/modules/taskcenter"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehouse"
@@ -583,6 +585,11 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	require.NoError(t, err)
 	explain := func(q query, name string, rows int, required, excluded []string) {
 		t.Helper()
+		stmt := strings.Join(strings.Fields(strings.ToUpper(q.sql)), " ")
+		require.True(t, strings.HasPrefix(stmt, "SELECT ") || strings.HasPrefix(stmt, "WITH "))
+		for _, forbidden := range []string{"FOR UPDATE", "FOR SHARE", "UPDATE ", "DELETE ", "INSERT ", "RETURNING "} {
+			require.NotContains(t, stmt, forbidden)
+		}
 		var raw []byte
 		require.NoError(t, pool.QueryRowContext(t.Context(), "EXPLAIN (ANALYZE, BUFFERS, TIMING OFF, FORMAT JSON) "+q.sql, q.args...).Scan(&raw))
 		checkDashboardPlan(t, raw, name, rows, required, excluded)
@@ -628,6 +635,8 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	for i := range syncs {
 		syncs[i] = ordersync.OrderSyncTask{HardDeleteBase: model.HardDeleteBase{CreatedAt: changedAt, UpdatedAt: changedAt}, TenantID: tenant, ShopID: ids[0], Platform: "mock", TaskType: "orders", Mode: "manual", Status: "failed"}
 	}
+	syncs[0].Output = datatypes.JSON(`{"recoveryStatus":"manual_review","provider":{"details":"not part of classification"}}`)
+	syncs[1].Output = datatypes.JSON(`{"recoveryStatus":42}`)
 	require.NoError(t, db.CreateInBatches(&syncs, 64).Error)
 	tasks := &taskcenter.Service{DB: db}
 	p := taskcenter.ListFailureParams{TenantID: tenant, TenantScopeSet: true, NormalizedStatus: "failed", Page: 51, PageSize: 20}
@@ -655,10 +664,39 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	require.Equal(t, page.Summary.RetryableCount, first.Summary.RetryableCount, "SQL grouping must agree with classified windows")
 	require.NotEmpty(t, first.NextCursor)
 	p.Cursor = first.NextCursor
+	queries, record = nil, true
 	second, err := tasks.ListFailures(t.Context(), p)
+	record = false
 	require.NoError(t, err)
 	require.Equal(t, n, second.Total)
 	require.Len(t, second.List, 19)
+	// Count every classified window, including rows before the cursor
+	// needed for the full summary. Explain one real window per source.
+	for _, src := range []struct {
+		table      string
+		candidates int
+	}{
+		{"order_sync_tasks", len(syncs)}, {"inventory_sync_tasks", len(history) - len(bindings)/2},
+	} {
+		windows := 0
+		for _, q := range queries {
+			if !strings.Contains(q.sql, "jsonb_typeof(output") || !strings.Contains(q.sql, src.table) {
+				continue
+			}
+			require.NotContains(t, q.sql, "input")
+			if windows == 0 {
+				explain(q, src.table+"_window", 128, []string{src.table, "shops"}, []string{"task_alert_notifications"})
+			}
+			windows++
+		}
+		require.Equal(t, (src.candidates+127)/128, windows, src.table)
+	}
+	recovery, err := tasks.ListFailures(t.Context(), taskcenter.ListFailureParams{TenantID: tenant, TenantScopeSet: true,
+		TaskType: taskcenter.TaskTypeOrderSync, RecoveryStatus: "manual_review", Page: 1, PageSize: 20})
+	require.NoError(t, err)
+	require.EqualValues(t, 1, recovery.Total)
+	require.Len(t, recovery.List, 1)
+	require.Equal(t, syncs[0].ID.String(), recovery.List[0].ID)
 	for _, a := range first.List {
 		for _, b := range second.List {
 			require.NotEqual(t, a.TaskType+a.ID, b.TaskType+b.ID)
@@ -683,6 +721,18 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	require.Len(t, queries, 2)
 	explain(queries[0], "threshold_scope", len(bindings), []string{"product_skus", "product_publication_skus"}, []string{"inventory_sync_tasks", "inventory_change_logs"})
 	explain(queries[1], "threshold_sample", 1, []string{"product_skus", "products"}, []string{"product_publication_skus"})
+	fixedIDs := []string{skus[0].ID.String(), skus[1].ID.String()}
+	for len(fixedIDs) < 513 {
+		fixedIDs = append(fixedIDs, uuid.NewString())
+	}
+	queries, record = nil, true
+	fixed, err := svc.PreviewStockSettingsBatch(t.Context(), tenant, inventory.StockSettingsBatchPreviewBody{IncludeNormal: true, ProductSKUIDs: fixedIDs, PageSize: 1})
+	record = false
+	require.NoError(t, err)
+	require.EqualValues(t, len(skus), fixed.MatchedCount)
+	require.Len(t, queries, 2)
+	require.Less(t, len(queries[0].args), 100)
+	explain(queries[0], "threshold_fixed_ids", len(bindings), []string{"product_skus", "product_publication_skus"}, []string{"inventory_sync_tasks", "inventory_change_logs"})
 	queries, record = nil, true
 	center, err := svc.ListInventoryCenter(t.Context(), inventory.CenterListQuery{TenantID: tenant, AllowedShopIDs: large, PageSize: 1})
 	record = false
@@ -750,6 +800,31 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	}
 	require.Len(t, products, 1)
 	explain(products[0], "draft_quality", 1, []string{"products", "product_skus", "product_images"}, []string{"inventory_sync_tasks"})
+
+	// This synthetic listing has an unresolved predecessor. The worker
+	// must refuse the claim before it could invoke any adapter. Capture
+	// only the two nonlocking SELECTs, never the transition or row locks.
+	pending := inventory.InventorySyncTask{TenantID: tenant, ShopID: ids[0], ProductID: skus[0].ProductID, ProductSKUID: bindings[0].ProductSKUID,
+		PublicationSKUID: &bindings[0].ID, BatchID: &batch.ID, Platform: "mock", TaskType: inventory.TaskTypeInventorySync, Status: inventory.StatusPending, Mode: "manual"}
+	require.NoError(t, db.Create(&pending).Error)
+	queries, record = nil, true
+	err = svc.ProcessQueuedTask(t.Context(), pending.ID, "isolated-review")
+	record = false
+	require.ErrorContains(t, err, inventory.UnknownInventoryResult)
+	var historyReads, recounts int
+	for _, q := range queries {
+		if strings.Contains(q.sql, "JOIN inventory_sync_tasks sibling") {
+			historyReads++
+			explain(q, "listing_history", 1, []string{"inventory_sync_tasks"}, []string{"products", "shops"})
+		}
+		if strings.Contains(q.sql, "status, COUNT(*) AS n") && strings.Contains(q.sql, "inventory_sync_tasks") {
+			recounts++
+			explain(q, "batch_terminal", 1, []string{"inventory_sync_tasks"}, []string{"products", "shops"})
+		}
+	}
+	require.Equal(t, 1, historyReads)
+	require.Equal(t, 1, recounts)
+	require.Zero(t, pool.Stats().InUse)
 }
 
 func seedDashboardDrafts(t *testing.T, db *gorm.DB, tenant int64) {
@@ -780,17 +855,108 @@ func seedDashboardDrafts(t *testing.T, db *gorm.DB, tenant int64) {
 	}
 }
 
+func TestInventoryPostgresOverlappingThresholdsRollbackEntireSelection(t *testing.T) {
+	db := postgrestest.Require(t).DB
+	require.NoError(t, database.AutoMigrate(db))
+	const tenant = int64(910305)
+	item, skus := seedInventoryTenantSKUs(t, db, tenant, "OVERLAP")
+	third := product.ProductSKU{ProductID: item.ID, SKUCode: "INVPG-THIRD", Stock: skus[0].Stock}
+	require.NoError(t, db.Create(&third).Error)
+	skus = append(skus, third)
+	handler := inventory.Handler{Svc: &inventory.Service{DB: db, OpLog: &operationlog.Service{DB: db}}}
+	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
+	defer cancel()
+	request := func(actor uuid.UUID, action string, body any) (*gin.Context, *httptest.ResponseRecorder) {
+		raw, err := json.Marshal(body)
+		require.NoError(t, err)
+		rec := httptest.NewRecorder()
+		c, _ := gin.CreateTestContext(rec)
+		c.Request = httptest.NewRequestWithContext(ctx, http.MethodPost, "/api/v1/inventory/stock-settings/batch-"+action, strings.NewReader(string(raw)))
+		c.Request.Header.Set("Content-Type", "application/json")
+		c.Set(ctxkey.TenantID, tenant)
+		c.Set(ctxkey.AdminID, actor.String())
+		c.Set(auth.ContextTokenVersionKey, 1)
+		security.SetGin(c, &security.TenantContext{TenantID: tenant, UserID: actor, AuthSource: security.AuthSourceAccessToken})
+		return c, rec
+	}
+	var requests [2]*gin.Context
+	var responses [2]*httptest.ResponseRecorder
+	for i := range requests {
+		actor := uuid.New()
+		require.NoError(t, db.Create(&admin.AdminUser{Base: model.Base{ID: actor}, TenantID: tenant, Username: admin.NewInternalUsername(), PasswordHash: "test", Role: admin.RoleAdmin, Status: admin.StatusActive}).Error)
+		require.NoError(t, db.Create(&admin.TenantMembership{TenantID: tenant, UserID: actor, Role: admin.RoleAdmin, Status: admin.MembershipActive}).Error)
+		filter := inventory.StockSettingsBatchPreviewBody{IncludeNormal: true,
+			ProductSKUIDs: []string{skus[i+1].ID.String(), skus[i].ID.String()}}
+		c, rec := request(actor, "preview", filter)
+		handler.BatchPreviewStockSettings(c)
+		require.Equal(t, http.StatusOK, rec.Code, rec.Body.String())
+		var preview struct {
+			Data inventory.StockSettingsBatchPreviewResult
+		}
+		require.NoError(t, json.Unmarshal(rec.Body.Bytes(), &preview))
+		require.EqualValues(t, 2, preview.Data.MatchedCount)
+		require.Len(t, preview.Data.ScopeDigest, 64)
+		requests[i], responses[i] = request(actor, "update", inventory.StockSettingsBatchUpdateBody{StockSettingsBatchPreviewBody: filter,
+			WarningStock: 8 + i, SafetyStock: 1, ScopeDigest: preview.Data.ScopeDigest, Confirm: true})
+	}
+	start := make(chan struct{})
+	var workers sync.WaitGroup
+	for _, c := range requests {
+		workers.Go(func() {
+			<-start
+			handler.BatchUpdateStockSettings(c)
+		})
+	}
+	close(start)
+	workers.Wait()
+	require.ElementsMatch(t, []int{http.StatusOK, http.StatusBadRequest}, []int{responses[0].Code, responses[1].Code})
+	var shared product.ProductSKU
+	require.NoError(t, db.First(&shared, "id=?", skus[1].ID).Error)
+	require.Equal(t, skus[1].Stock, shared.Stock)
+	for i, original := range []product.ProductSKU{skus[0], third} {
+		var got product.ProductSKU
+		require.NoError(t, db.First(&got, "id=?", original.ID).Error)
+		require.Equal(t, original.Stock, got.Stock)
+		if responses[i].Code == http.StatusOK {
+			require.Equal(t, 8+i, shared.WarningStock)
+			require.Equal(t, shared.WarningStock, got.WarningStock)
+			require.Equal(t, 1, got.SafetyStock)
+		} else {
+			require.Contains(t, responses[i].Body.String(), "selected SKU scope changed")
+			require.Equal(t, original.WarningStock, got.WarningStock)
+			require.Equal(t, original.SafetyStock, got.SafetyStock)
+		}
+	}
+}
+
 func TestInventoryPostgresThresholdRaceAndConcurrentRecovery(t *testing.T) {
 	db := postgrestest.Require(t).DB
 	require.NoError(t, database.AutoMigrate(db))
 	const tenant = int64(910304)
 	productRow, skus := seedInventoryTenantSKUs(t, db, tenant, "SCOPE")
-	svc := inventory.Service{DB: db, OpLog: &operationlog.Service{DB: db}}
+	config := &settings.Service{DB: db}
+	svc := inventory.Service{DB: db, Settings: config, OpLog: &operationlog.Service{DB: db}}
 	ctx, cancel := context.WithTimeout(t.Context(), 30*time.Second)
 	defer cancel()
+	// No policy row exists. Exercise the real upsert from a separate
+	// connection, and distinguish a lock timeout from any other SQL error.
+	reader := db.WithContext(ctx).Begin()
+	require.NoError(t, reader.Error)
+	defer reader.Rollback()
+	require.NoError(t, settings.LockInventoryPolicyForRead(reader))
+	writer := db.WithContext(ctx).Begin()
+	require.NoError(t, writer.Error)
+	defer writer.Rollback()
+	require.NoError(t, writer.Exec("SET LOCAL lock_timeout = '250ms'").Error)
+	policy := []settings.PutItem{{GroupKey: "inventory", ItemKey: "inventory_stock_settings_batch_max_size", ItemValue: "17", ValueType: "number"}}
+	require.ErrorContains(t, config.PutBulkTx(writer, policy), "55P03")
+	require.NoError(t, writer.Rollback().Error)
+	require.NoError(t, reader.Commit().Error)
+	require.NoError(t, config.PutBulk(ctx, policy))
 	filter := inventory.StockSettingsBatchPreviewBody{ProductID: productRow.ID.String(), IncludeNormal: true}
 	preview, err := svc.PreviewStockSettingsBatch(ctx, tenant, filter)
 	require.NoError(t, err)
+	require.Equal(t, 17, preview.BatchMaxSize)
 	require.EqualValues(t, 2, preview.MatchedCount)
 	start := make(chan struct{})
 	results := make(chan error, 2)
@@ -806,13 +972,18 @@ func TestInventoryPostgresThresholdRaceAndConcurrentRecovery(t *testing.T) {
 	close(start)
 	a, b := <-results, <-results
 	require.NotEqual(t, a == nil, b == nil, "exactly one writer may consume the old preview")
+	require.ErrorContains(t, errors.Join(a, b), "selected SKU scope changed")
 	require.NoError(t, ctx.Err())
 	var rows []product.ProductSKU
 	require.NoError(t, db.Where("product_id=?", productRow.ID).Find(&rows).Error)
 	require.Len(t, rows, 2)
 	require.Contains(t, []int{7, 12}, rows[0].WarningStock)
 	require.Equal(t, rows[0].WarningStock, rows[1].WarningStock)
-	require.Equal(t, skus[0].Stock, rows[0].Stock)
+	expectedStock := map[uuid.UUID]*int{skus[0].ID: skus[0].Stock, skus[1].ID: skus[1].Stock}
+	for _, row := range rows {
+		require.Contains(t, expectedStock, row.ID)
+		require.Equal(t, expectedStock[row.ID], row.Stock)
+	}
 	var audits int64
 	require.NoError(t, db.Model(&operationlog.OperationLog{}).Where("tenant_id=? AND action=?", tenant, "inventory.stock_alert.batch_update").Count(&audits).Error)
 	require.EqualValues(t, 1, audits)

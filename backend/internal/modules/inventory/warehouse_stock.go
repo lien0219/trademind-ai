@@ -257,6 +257,23 @@ func (WarehouseStockService) Return(ctx context.Context, tx *gorm.DB, in Purchas
 	return &balance, nil
 }
 
+// Without the compatibility log an existing physical receipt cannot be
+// attributed to an order line. Do not assume zero receipts for that SKU.
+func checkReturnLogLinks(tx *gorm.DB, tenant int64, warehouseID, skuID uuid.UUID) error {
+	var orphan []uuid.UUID
+	err := tx.Table("inventory_movements m").
+		Joins("LEFT JOIN inventory_change_logs l ON l.business_event_key=m.business_event_key AND l.tenant_id=m.tenant_id AND l.product_sku_id=m.product_sku_id AND l.change_type=?", ChangeSalesReturn).
+		Where("m.tenant_id=? AND m.warehouse_id=? AND m.product_sku_id=? AND m.movement_type=?", tenant, warehouseID, skuID, MovementSalesReturn).
+		Where("l.ref_order_id IS NULL OR l.ref_order_item_id IS NULL").Limit(1).Pluck("m.id", &orphan).Error
+	if err != nil {
+		return err
+	}
+	if len(orphan) > 0 {
+		return fmt.Errorf("%w: verify return movement %s", ErrOrderInventoryState, orphan[0])
+	}
+	return nil
+}
+
 // ReceiveSalesReturn receives sellable or damaged customer stock inside the
 // caller-owned transaction. Damaged stock increases both on-hand and damaged,
 // so it never increases available stock or the scalar compatibility projection.
@@ -336,12 +353,27 @@ func (WarehouseStockService) ReceiveSalesReturn(ctx context.Context, tx *gorm.DB
 	if source == nil || source.Quantity < in.Quantity || source.WarehouseID == nil || *source.WarehouseID != in.WarehouseID {
 		return nil, ErrOrderInventoryState
 	}
+	if source.LogID != nil {
+		q := tx.Table("order_inventory_effects e").Joins("LEFT JOIN order_items i ON i.id=e.order_item_id AND i.order_id=e.order_id").Where("e.id=?", source.ID)
+		if err := checkOrderEvidence(q, in.TenantID); err != nil {
+			return nil, err
+		}
+	}
+	if err := checkReturnLogLinks(tx, in.TenantID, in.WarehouseID, in.ProductSKUID); err != nil {
+		return nil, err
+	}
 
 	// All physical receipts, including damaged units, consume the same
 	// deduction. A new business key cannot reopen the remaining quantity.
 	var received struct{ Logs, Movements, Units int64 }
 	if err := tx.WithContext(ctx).Table("inventory_change_logs l").
-		Joins("LEFT JOIN inventory_movements m ON m.tenant_id=l.tenant_id AND m.business_event_key=l.business_event_key AND m.product_sku_id=l.product_sku_id AND m.movement_type=? AND m.product_sku_id=? AND m.warehouse_id=? AND m.quantity>0", MovementSalesReturn, in.ProductSKUID, in.WarehouseID).
+		Joins(`LEFT JOIN inventory_movements m ON m.tenant_id=l.tenant_id AND m.business_event_key=l.business_event_key
+			AND m.product_sku_id=l.product_sku_id AND m.movement_type=? AND m.product_sku_id=? AND m.warehouse_id=? AND m.quantity>0
+			AND m.product_id=l.product_id AND m.source_type='sales_return' AND m.remark=l.remark
+			AND m.after_on_hand-m.before_on_hand=m.quantity AND m.after_reserved=m.before_reserved AND l.after_stock-l.before_stock=l.delta
+			AND ((m.remark=? AND m.after_damaged=m.before_damaged AND l.delta=m.quantity) OR
+				(m.remark=? AND m.after_damaged-m.before_damaged=m.quantity AND l.delta=0))`,
+			MovementSalesReturn, in.ProductSKUID, in.WarehouseID, ReturnDispositionSellable, ReturnDispositionDamaged).
 		Where("l.tenant_id=? AND l.ref_order_id=? AND l.ref_order_item_id=? AND l.change_type=?", in.TenantID, in.OrderID, in.OrderItemID, ChangeSalesReturn).
 		Select("COUNT(l.id) AS logs, COUNT(m.id) AS movements, COALESCE(SUM(m.quantity),0) AS units").Scan(&received).Error; err != nil {
 		return nil, err

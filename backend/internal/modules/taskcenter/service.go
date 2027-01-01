@@ -28,17 +28,19 @@ import (
 
 // Service aggregates read models across task tables and dispatches retries.
 type Service struct {
-	DB             *gorm.DB
-	Cfg            *config.Config
-	OpLog          *operationlog.Service
-	Settings       *settings.Service
-	Collect        *collect.Service
-	Image          *imagetask.Service
-	OrderSync      *ordersync.Service
-	CustomerSync   *customersync.Service
-	ProductPublish *productpublish.Service
-	Inventory      *inventory.Service
-	AIProductText  *aiproducttext.Service
+	// Initialized only on a single-tenant, single-snapshot service copy.
+	shopLabels, productLabels map[uuid.UUID]string
+	DB                        *gorm.DB
+	Cfg                       *config.Config
+	OpLog                     *operationlog.Service
+	Settings                  *settings.Service
+	Collect                   *collect.Service
+	Image                     *imagetask.Service
+	OrderSync                 *ordersync.Service
+	CustomerSync              *customersync.Service
+	ProductPublish            *productpublish.Service
+	Inventory                 *inventory.Service
+	AIProductText             *aiproducttext.Service
 }
 
 // ListFailureParams binds list query options.
@@ -136,6 +138,7 @@ func (s *Service) Summary(ctx context.Context, p ListFailureParams) (FailuresSum
 	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (FailuresSummary, error) {
 		scoped := *s
 		scoped.DB = tx
+		scoped.shopLabels, scoped.productLabels = map[uuid.UUID]string{}, map[uuid.UUID]string{}
 		return scoped.summarize(ctx, p, time.Now().UTC())
 	})
 }
@@ -258,7 +261,7 @@ func (s *Service) fetchMarks(ctx context.Context, tenantID int64, taskType strin
 		return out, nil
 	}
 	var rows []TaskFailureMark
-	if err := s.DB.WithContext(ctx).
+	if err := s.DB.WithContext(ctx).Select("task_type", "source_id", "mark_type").
 		Where("tenant_id = ? AND task_type = ? AND source_id IN ? AND mark_type IN ?", tenantID, taskType, ids, []string{MarkIgnored, MarkHandled}).
 		Find(&rows).Error; err != nil {
 		return nil, err
@@ -277,9 +280,45 @@ func (s *Service) fetchMarks(ctx context.Context, tenantID int64, taskType strin
 	return out, nil
 }
 
+// Deduplicate IDs within each window. Keep at most one window of labels
+// between reads. Never retain names or missing rows across requests.
+func labelWindow(cache map[uuid.UUID]string, ids []uuid.UUID) (map[uuid.UUID]string, []uuid.UUID) {
+	out := make(map[uuid.UUID]string, len(ids))
+	var missing []uuid.UUID
+	for _, id := range ids {
+		if _, seen := out[id]; seen {
+			continue
+		}
+		label, ok := cache[id]
+		out[id] = label
+		if !ok {
+			missing = append(missing, id)
+		}
+	}
+	return out, missing
+}
+
+func rememberLabels(cache, labels map[uuid.UUID]string) {
+	if cache == nil {
+		return
+	}
+	if len(cache)+len(labels) > taskReadBatch {
+		clear(cache)
+	}
+	for id, label := range labels {
+		if len(cache) >= taskReadBatch {
+			break
+		}
+		cache[id] = label
+	}
+}
+
 func (s *Service) batchShopNames(ctx context.Context, tenantID int64, ids []uuid.UUID) (map[uuid.UUID]string, error) {
-	out := map[uuid.UUID]string{}
 	if s == nil || s.DB == nil || len(ids) == 0 {
+		return map[uuid.UUID]string{}, nil
+	}
+	out, ids := labelWindow(s.shopLabels, ids)
+	if len(ids) == 0 {
 		return out, nil
 	}
 	var rows []shop.Shop
@@ -293,11 +332,12 @@ func (s *Service) batchShopNames(ctx context.Context, tenantID int64, ids []uuid
 	for i := range rows {
 		out[rows[i].ID] = rows[i].ShopName
 	}
+	rememberLabels(s.shopLabels, out)
 	return out, nil
 }
 
 func (s *Service) batchProductTitles(ctx context.Context, tenantID int64, ids []uuid.UUID) (map[uuid.UUID]string, error) {
-	out := map[uuid.UUID]string{}
+	out, ids := labelWindow(s.productLabels, ids)
 	if len(ids) == 0 {
 		return out, nil
 	}
@@ -312,6 +352,7 @@ func (s *Service) batchProductTitles(ctx context.Context, tenantID int64, ids []
 	for i := range rows {
 		out[rows[i].ID] = rows[i].Title
 	}
+	rememberLabels(s.productLabels, out)
 	return out, nil
 }
 
@@ -425,6 +466,7 @@ func (s *Service) ListFailures(ctx context.Context, p ListFailureParams) (ListFa
 	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (ListFailuresResult, error) {
 		scoped := *s
 		scoped.DB = tx
+		scoped.shopLabels, scoped.productLabels = map[uuid.UUID]string{}, map[uuid.UUID]string{}
 		now := time.Now().UTC()
 		var stream map[string]bool
 		if !(p.dashboardFailures() && offset > 0) {

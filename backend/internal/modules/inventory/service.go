@@ -175,11 +175,11 @@ func (s *Service) hasDuplicateInventorySync(ctx context.Context, tenantID int64,
 	if s == nil || s.DB == nil || pubSKUID == uuid.Nil {
 		return false, nil
 	}
-	var n int64
+	var ids []uuid.UUID
 	err := s.DB.WithContext(ctx).Model(&InventorySyncTask{}).
 		Where("tenant_id = ? AND publication_sku_id = ? AND target_stock = ? AND status IN ?", tenantID, pubSKUID, target, []string{StatusPending, StatusRunning}).
-		Count(&n).Error
-	return n > 0, err
+		Limit(1).Pluck("id", &ids).Error
+	return len(ids) != 0, err
 }
 
 func (s *Service) dispatchInventoryTask(ctx context.Context, t InventorySyncTask, previous, admin *uuid.UUID, retry bool) error {
@@ -200,6 +200,7 @@ func (s *Service) enqueueOrRunInventoryTask(ctx context.Context, t InventorySync
 	// A lost LPUSH reply does not prove that no worker received the job.
 	// Invalidate only this still-unclaimed attempt. Never run it a second way.
 	var err error
+	reason := "inventory dispatch not confirmed"
 	if !s.QueueEnabled {
 		run, cancel := context.WithTimeout(ctx, s.inventoryLeaseTTL())
 		defer cancel()
@@ -209,6 +210,11 @@ func (s *Service) enqueueOrRunInventoryTask(ctx context.Context, t InventorySync
 		defer cancel()
 		if err = send.Err(); err == nil {
 			err = s.enqueue(send, t.ID, t.LockVersion)
+			if err == ErrRedisQueueUnavailable {
+				reason = "inventory dispatch queue unavailable before send"
+			}
+		} else {
+			reason = "inventory dispatch cancelled before send"
 		}
 	}
 	if err == nil {
@@ -216,10 +222,25 @@ func (s *Service) enqueueOrRunInventoryTask(ctx context.Context, t InventorySync
 	}
 	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer stop()
-	changed, saveErr := s.failUnclaimed(cleanup, t, "inventory dispatch not confirmed", nil)
-	slog.WarnContext(cleanup, "inventory_sync_dispatch_unconfirmed", "taskId", t.ID, "version", t.LockVersion, "unclaimed", changed, "persisted", saveErr == nil)
+	changed, saveErr := s.failUnclaimed(cleanup, t, reason, nil)
+	slog.WarnContext(cleanup, "inventory_sync_dispatch_unconfirmed", "taskId", t.ID, "batchId", t.BatchID, "version", t.LockVersion, "unclaimed", changed, "cleanupFailed", saveErr != nil)
 	if saveErr != nil {
 		return &committedSyncError{message: fmt.Sprintf("inventory task %s dispatch and status unconfirmed", t.ID), cause: saveErr}
 	}
+	if SyncNeedsReview(err.Error()) {
+		message := committedTaskMessage(t.ID, err)
+		if err == errListingUncertain {
+			message = fmt.Sprintf("%s: inventory task %s committed, refresh task list", blockedByUnknown, t.ID)
+		}
+		return &committedSyncError{message: message, cause: err}
+	}
 	return &committedSyncError{message: fmt.Sprintf("inventory task %s dispatch not confirmed, check task status", t.ID), cause: err}
+}
+
+func committedTaskMessage(id uuid.UUID, err error) string {
+	message := fmt.Sprintf("inventory task %s committed, refresh task list", id)
+	if SyncNeedsReview(err.Error()) {
+		return UnknownInventoryResult + ": " + message
+	}
+	return message
 }

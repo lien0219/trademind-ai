@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -210,6 +211,28 @@ func TestPurchaseReturnPostgresSerializesReturnAllocation(t *testing.T) {
 		reversal.AmountMinor = "149"
 		_, err = service.RecordPayable(ctx, tenantID, orderRow.ID, actor, reversal, audit)
 		require.ErrorIs(t, err, procurement.ErrIdempotencyConflict)
+		const installments = 32
+		day := corrected.Entries[1].CreatedAt.UTC().Format(time.DateOnly)
+		for i := range installments {
+			key := fmt.Sprintf("TAIL-OUT-%03d", i)
+			_, err = service.RecordPayable(ctx, tenantID, orderRow.ID, actor, procurement.PayableCommand{Kind: "payment", Currency: "CNY", AmountMinor: "1",
+				OccurredOn: day, Reference: key, IdempotencyKey: key, ExpectedVersion: corrected.Version}, audit)
+			require.NoError(t, err)
+			corrected, err = service.Payable(ctx, tenantID, orderRow.ID)
+			require.NoError(t, err)
+		}
+		require.EqualValues(t, 200-installments, *corrected.Outstanding)
+		checkLedgerRead(t, db, procurement.PayableEntry{}.TableName(), 3+installments, func() {
+			flow := cashflow.Service{DB: db, Payments: procurement.PaymentFacts}
+			report, err := flow.Overview(ctx, cashflow.Scope{Tenant: tenantID, Actor: actor, Outgoing: true, Suppliers: true, Warehouses: true},
+				cashflow.Query{Start: day, End: day, Supplier: supplierRow.ID, Currency: "CNY", View: "entries", Basis: "actual", Interval: "day", Page: 2, Size: 20})
+			require.NoError(t, err)
+			require.Len(t, report.Rows, installments-20)
+			require.Len(t, report.Currencies, 1)
+			require.Equal(t, "32", report.Currencies[0].Current.Out)
+			require.Len(t, report.Currencies[0].Trend, 1)
+			require.Equal(t, report.Currencies[0].Current.Out, report.Currencies[0].Trend[0].Out)
+		})
 	})
 
 }

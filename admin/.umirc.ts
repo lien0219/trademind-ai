@@ -1,6 +1,7 @@
 import { defineConfig } from '@umijs/max';
 import { createStaticLightThemeConfig } from './src/theme/themeConfig';
 import routes from './config/routes';
+import { businessCatalog, packCatalog } from './src/i18n/translationCatalog';
 
 const lightTheme = createStaticLightThemeConfig();
 
@@ -28,6 +29,9 @@ export default defineConfig({
     contentWidth: 'Fluid',
   },
   routes,
+  define: process.env.NODE_ENV === 'production'
+    ? { __TM_TRANSLATION_COLUMNS__: packCatalog(businessCatalog()) }
+    : {},
   // Emit the six bundled dictionaries directly in the app's UTF-8 encoding.
   jsMinifierOptions: { charset: 'utf8' },
   devtool: process.env.NODE_ENV === 'production' ? false : 'source-map',

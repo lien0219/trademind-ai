@@ -4,11 +4,9 @@ import { useLanguage } from '@/i18n/useLanguage';
 import { tr, trFormat } from '@/i18n';
 import { type ActionType, type ProColumns, type ProFormInstance } from '@ant-design/pro-components';
 import { TmPageContainer, TmProTable as ProTable } from '@/components/ui';
-import InventorySyncDisabledBanner from '@/components/inventory/InventorySyncDisabledBanner';
+import InventorySettingsLinks from '@/components/inventory/InventorySettingsLinks';
 import {
   INVENTORY_BIND_STATUS,
-  INVENTORY_SKU_AMBIGUOUS_MESSAGE,
-  INVENTORY_SKU_NOT_BOUND_MESSAGE,
   INVENTORY_RECONCILIATION_STATUS,
   INVENTORY_STOCK_STATUS,
   INVENTORY_SYNC_STATUS,
@@ -22,7 +20,7 @@ import {
   type InventoryCenterRow,
   type InventoryWarehouse,
 } from '@/services/inventory';
-import { Alert, Button, Space, Tag, Typography, message } from 'antd';
+import { Alert, Button, Space, Tag, message } from 'antd';
 import { formatDateTime } from '@/utils/formatTime';
 import { Link } from '@umijs/max';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
@@ -314,7 +312,6 @@ function Workspace() {
     <TmPageContainer
       title={tr("库存中心")}
     >
-      <InventorySyncDisabledBanner />
       <Alert
         type="info"
         showIcon
@@ -333,11 +330,8 @@ function Workspace() {
         />
       ) : null}
       <KeywordSafetyHint visible={showSensitiveHint} />
-      <Typography.Paragraph type="secondary">
-        {INVENTORY_SKU_NOT_BOUND_MESSAGE}{' '}
-        {INVENTORY_SKU_AMBIGUOUS_MESSAGE}
-      </Typography.Paragraph>
       <ProTable<InventoryCenterRow>
+        headerTitle={<InventorySettingsLinks />}
         rowKey="productSkuId"
         actionRef={actionRef}
         formRef={formRef}

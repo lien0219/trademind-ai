@@ -12,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/modules/admin"
+	"github.com/trademind-ai/trademind/backend/internal/modules/auth"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/productpublish"
@@ -39,6 +40,7 @@ func warehouseLedgerHTTPRouter(t *testing.T, fixture *warehouseLedgerFixture, te
 		c.Set(ctxkey.TraceID, "trace-warehouse-ledger-test")
 		c.Set(ctxkey.TenantID, tenantID)
 		c.Set(ctxkey.AdminID, actorID.String())
+		c.Set(auth.ContextTokenVersionKey, 1)
 		security.SetGin(c, &security.TenantContext{
 			TenantID: tenantID, UserID: actorID, RequestID: "trace-warehouse-ledger-test", AuthSource: security.AuthSourceAccessToken,
 		})
@@ -178,6 +180,10 @@ func TestThresholdHTTPPreviewUsesOperatorGrantAndRechecksItOnApply(t *testing.T)
 	require.NoError(t, db.First(&before, "id=?", fx.sku.ID).Error)
 	require.Equal(t, fx.sku.WarningStock, before.WarningStock)
 	require.NoError(t, db.AutoMigrate(&operationlog.OperationLog{}))
+	require.NoError(t, db.Model(&user).UpdateColumn("token_version", 2).Error)
+	recorder, _ = performWarehouseLedgerRequest(t, router, http.MethodPost, endpoint+"update", body)
+	require.Equal(t, http.StatusBadRequest, recorder.Code)
+	require.NoError(t, db.Model(&user).UpdateColumn("token_version", 1).Error)
 	recorder, _ = performWarehouseLedgerRequest(t, router, http.MethodPost, endpoint+"update", body)
 	require.Equal(t, http.StatusOK, recorder.Code)
 	recorder, _ = performWarehouseLedgerRequest(t, router, http.MethodPost, endpoint+"update", body)

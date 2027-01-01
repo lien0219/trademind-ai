@@ -110,9 +110,15 @@ func readPayables(tx *gorm.DB, tenantID int64, orders []PurchaseOrder, writing b
 	for _, r := range returns {
 		credits[r.PurchaseOrderID] = append(credits[r.PurchaseOrderID], r)
 	}
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		e.CreatedAt, e.UpdatedAt = e.CreatedAt.UTC(), e.UpdatedAt.UTC()
-		ledger[e.PurchaseOrderID] = append(ledger[e.PurchaseOrderID], e)
+		if len(ids) > 1 {
+			ledger[e.PurchaseOrderID] = append(ledger[e.PurchaseOrderID], *e)
+		}
+	}
+	if len(ids) == 1 && len(entries) > 0 {
+		ledger[ids[0]] = entries
 	}
 	for i := range orders {
 		po := &orders[i]
@@ -239,15 +245,12 @@ func (s *Service) RecordPayable(ctx context.Context, tenantID int64, id, actor u
 			return err
 		}
 		var prior PayableEntry
-		result := tx.Where("tenant_id = ? AND idempotency_key = ?", tenantID, in.IdempotencyKey).Limit(1).Find(&prior)
+		result := tx.Select("id", "purchase_order_id", "sequence").Where("tenant_id = ? AND idempotency_key = ?", tenantID, in.IdempotencyKey).Limit(1).Find(&prior)
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected > 0 {
-			// Preserve the historical command hash. Check facts outside that
-			// digest without comparing the old balance to today's returns.
-			if prior.ID == uuid.Nil || prior.SupplierID != po.SupplierID || prior.Sequence < 1 || prior.CreatedAt.IsZero() || prior.CreatedAt.After(time.Now().UTC()) ||
-				!versionPattern.MatchString(prior.BasisHash) || prior.ReturnedMinor < 0 || !prior.validCommand() || prior.RequestHash != hash || prior.PurchaseOrderID != id || prior.ActorID != actor {
+			if prior.ID == uuid.Nil || prior.Sequence < 1 || prior.PurchaseOrderID != id {
 				return ErrIdempotencyConflict
 			}
 			// Reuse the balance reader's historical validation, including
@@ -259,7 +262,11 @@ func (s *Service) RecordPayable(ctx context.Context, tenantID int64, id, actor u
 			if len(rows) != 1 || prior.Sequence > len(rows[0].Entries) || rows[0].Entries[prior.Sequence-1].ID != prior.ID {
 				return ErrIdempotencyConflict
 			}
-			out = prior
+			// Return only the immutable entry verified by full ledger replay.
+			out = rows[0].Entries[prior.Sequence-1]
+			if out.ActorID != actor || out.IdempotencyKey != in.IdempotencyKey || out.RequestHash != hash {
+				return ErrIdempotencyConflict
+			}
 			return nil
 		}
 		now := time.Now().UTC()

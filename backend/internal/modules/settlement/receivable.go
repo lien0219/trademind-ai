@@ -170,7 +170,7 @@ func (r *Receivable) net(treatment string) (int64, bool) {
 // or refund invalidates the confirmation until a new human review is posted.
 func (r *Receivable) replay(entries []ReceiptEntry, now time.Time) bool {
 	var terms *ReceiptEntry
-	var payments []ReceiptEntry
+	var payments []*ReceiptEntry
 	var installments int64
 	seenIDs := make(map[uuid.UUID]bool, len(entries))
 	seenRefs := make(map[string]bool, len(entries))
@@ -194,7 +194,7 @@ func (r *Receivable) replay(entries []ReceiptEntry, now time.Time) bool {
 			if terms == nil || terms.Basis != e.Basis || terms.Net != e.Net || e.AmountMinor > terms.Net-terms.AmountMinor-installments {
 				return false
 			}
-			payments = append(payments, *e)
+			payments = append(payments, e)
 			installments += e.AmountMinor
 		case "reverse":
 			if terms == nil || terms.Basis != e.Basis || terms.Net != e.Net || len(payments) == 0 || payments[len(payments)-1].ID != *e.Reverses || payments[len(payments)-1].AmountMinor != e.AmountMinor {

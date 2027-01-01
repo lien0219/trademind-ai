@@ -176,9 +176,13 @@ export function sourcePaths() {
   // Include tracked files and new source files. Respect the repository's
   // existing generated-output rules so running `max setup` cannot turn .umi
   // copies into application-source debt. No source path exemptions are added.
-  return execFileSync('git', ['ls-files', '-z', '--cached', '--others', '--exclude-standard', '--', 'admin/src'], {
+  const list = (...flags) => execFileSync('git', ['ls-files', '-z', ...flags, '--', 'admin/src'], {
     cwd: repoRoot, encoding: 'utf8', maxBuffer: 32 * 1024 * 1024,
   }).split('\0').filter(Boolean);
+  // The index still lists the old path after an unstaged rename. Only
+  // subtract Git-confirmed deletions. Any other read error must still fail.
+  const deleted = new Set(list('--deleted'));
+  return list('--cached', '--others', '--exclude-standard').filter(path => !deleted.has(path));
 }
 
 export function inventory(paths = sourcePaths(), details = false) {

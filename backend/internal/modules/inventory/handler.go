@@ -10,6 +10,7 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
+	"github.com/trademind-ai/trademind/backend/internal/modules/auth"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
@@ -51,6 +52,10 @@ func atoiQ(c *gin.Context, key string, def int) int {
 }
 
 func mapInventoryEnqueueErr(c *gin.Context, err error) bool {
+	var committed *committedSyncError
+	if errors.As(err, &committed) {
+		return false
+	}
 	switch {
 	case errors.Is(err, platformp.ErrManualInventorySyncUnsupported):
 		response.Fail(c, 400, response.CodeBadRequest, err.Error())
@@ -800,8 +805,8 @@ func (h *Handler) BatchSyncProduct(c *gin.Context) {
 		// This legacy route commits per SKU. A later lookup can fail before
 		// the next task exists, so keep a reference to the last committed row.
 		var committed *committedSyncError
-		if len(list) > 0 && !errors.As(err, &committed) && !SyncResultUnknown(err.Error()) {
-			err = &committedSyncError{message: fmt.Sprintf("inventory task %s committed, refresh task list", list[len(list)-1].ID), cause: err}
+		if len(list) > 0 && !errors.As(err, &committed) {
+			err = &committedSyncError{message: committedTaskMessage(list[len(list)-1].ID, err), cause: err}
 		}
 		if mapInventoryEnqueueErr(c, err) {
 			return
@@ -1197,10 +1202,8 @@ func (h *Handler) GetTask(c *gin.Context) {
 func failInventoryDispatch(c *gin.Context, err error) {
 	var committed *committedSyncError
 	switch {
-	case errors.As(err, &committed):
-		response.Fail(c, 400, response.CodeBadRequest, committed.message)
-	case SyncResultUnknown(err.Error()):
-		response.Fail(c, 400, response.CodeBadRequest, errListingUncertain.Error())
+	case errors.As(err, &committed) || SyncNeedsReview(err.Error()):
+		response.Fail(c, 400, response.CodeBadRequest, SyncDispatchMessage(err))
 	case strings.HasPrefix(err.Error(), platformdouyin.CodeDouyinSKUBindingRequired+":"):
 		response.Fail(c, 400, response.CodeBadRequest, platformdouyin.CodeDouyinSKUBindingRequired)
 	case strings.HasPrefix(err.Error(), platformdouyin.CodeDouyinSKUBindingAmbiguous+":"):
@@ -1210,7 +1213,7 @@ func failInventoryDispatch(c *gin.Context, err error) {
 	case err.Error() == "shop is not authorized" || err.Error() == "external product id missing for publication row":
 		response.Fail(c, 400, response.CodeBadRequest, err.Error())
 	default:
-		response.Fail(c, 400, response.CodeBadRequest, "inventory: check selection and task status before retry")
+		response.Fail(c, 400, response.CodeBadRequest, SyncDispatchMessage(err))
 	}
 }
 
@@ -1560,6 +1563,10 @@ func (h *Handler) BatchUpdateStockSettings(c *gin.Context) {
 		return
 	}
 	body.allowedShops = allowed
+	if raw, ok := c.Get(auth.ContextTokenVersionKey); ok {
+		version, _ := raw.(int)
+		body.tokenVersion = &version
+	}
 	out, err := h.Svc.BatchUpdateStockSettings(c.Request.Context(), tenantID, body, adminUUID(c))
 	if err != nil {
 		if errors.Is(err, errStockScopeChanged) {

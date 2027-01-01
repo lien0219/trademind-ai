@@ -1,6 +1,7 @@
 package worker
 
 import (
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
@@ -27,6 +28,51 @@ type monitorTaskFixture struct {
 	LockedUntil *time.Time
 	CreatedAt   time.Time
 	UpdatedAt   time.Time
+}
+
+func TestStopCancelsInFlightHeartbeatBeforeWritingStopped(t *testing.T) {
+	db, err := gorm.Open(sqlite.Open("file:stop_"+uuid.NewString()+"?mode=memory&cache=shared"), &gorm.Config{})
+	require.NoError(t, err)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	require.NoError(t, db.AutoMigrate(&Instance{}))
+	started := make(chan bool, 1)
+	stopped := make(chan bool, 1)
+	require.NoError(t, db.Callback().Update().Before("gorm:begin_transaction").Register("test:heartbeat_deadline", func(tx *gorm.DB) {
+		update, ok := tx.Statement.Dest.(map[string]any)
+		if !ok {
+			return
+		}
+		ctx := tx.Statement.Context
+		_, bounded := ctx.Deadline()
+		if update["status"] == StatusStopped {
+			stopped <- bounded
+			return
+		}
+		started <- bounded
+		select {
+		case <-ctx.Done():
+		case <-t.Context().Done():
+		}
+		tx.AddError(ctx.Err())
+	}))
+	reg := Registry{DB: db, HeartbeatEnabled: true, HeartbeatInterval: time.Millisecond}
+	inst := reg.Register(t.Context(), TypeInventorySync, "test", nil)
+	require.False(t, inst.ephemeral)
+	select {
+	case bounded := <-started:
+		require.True(t, bounded)
+	case <-time.After(5 * time.Second):
+		t.Fatal("heartbeat did not start")
+	}
+	inst.Stop(context.Background())
+	inst.Stop(context.Background())
+	require.Len(t, stopped, 1)
+	require.True(t, <-stopped)
+	var row Instance
+	require.NoError(t, db.First(&row, "id=?", inst.rowID).Error)
+	require.Equal(t, StatusStopped, row.Status)
 }
 
 func TestMonitorEnforcesPermissionTenantAndShopScope(t *testing.T) {

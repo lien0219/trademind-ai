@@ -99,12 +99,39 @@ func (s *Service) PutBulkTx(tx *gorm.DB, items []PutItem) error {
 	if s == nil || tx == nil {
 		return fmt.Errorf("settings: transaction unavailable")
 	}
+	// Acquire the group lock before touching any individual setting. A row
+	// lock alone cannot serialize the first INSERT with a threshold update.
+	for _, it := range items {
+		if it.TenantID == 0 && strings.TrimSpace(it.GroupKey) == "inventory" {
+			if err := lockInventoryPolicy(tx, true); err != nil {
+				return err
+			}
+			break
+		}
+	}
 	for _, it := range items {
 		if err := s.putOne(tx, it); err != nil {
 			return err
 		}
 	}
 	return nil
+}
+
+// LockInventoryPolicyForRead protects the global defaults and stored values
+// until the calling stock-settings transaction ends. Previews use snapshots.
+func LockInventoryPolicyForRead(tx *gorm.DB) error {
+	return lockInventoryPolicy(tx, false)
+}
+
+func lockInventoryPolicy(tx *gorm.DB, write bool) error {
+	if tx.Dialector.Name() != "postgres" {
+		return nil
+	}
+	const key = "settings:0:inventory"
+	if write {
+		return tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", key).Error
+	}
+	return tx.Exec("SELECT pg_advisory_xact_lock_shared(hashtext(?))", key).Error
 }
 
 // PutItem is the API payload for create/update.

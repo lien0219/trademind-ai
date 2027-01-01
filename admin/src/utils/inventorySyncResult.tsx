@@ -1,12 +1,24 @@
 import { tr, trFormat } from '@/i18n';
 
+const blockedByUnknown = 'INVENTORY_SYNC_RESULT_UNKNOWN: not sent, previous result unresolved';
+
 export function isUnconfirmed(reason?: string) {
   return Boolean(reason?.startsWith('INVENTORY_SYNC_RESULT_UNKNOWN'));
 }
 
 export function inventorySyncError(reason?: string) {
   if (!reason) return '—';
+  if (reason.startsWith(blockedByUnknown)) {
+    return tr('本次未发送，请核对此前的刊登任务和平台库存');
+  }
   if (isUnconfirmed(reason)) return tr('结果未知，请先核对外部系统');
+  if (['inventory dispatch expired before worker claim', 'inventory dispatch cancelled before send',
+    'inventory dispatch queue unavailable before send'].includes(reason)) return tr('任务未执行，请核对队列状态');
+  if (['inventory provider configuration incomplete', 'inventory shop authorization unavailable',
+    'inventory push unavailable for shop'].includes(reason)) return tr('请核对店铺授权和库存同步配置');
+  if (reason.startsWith('inventory provider rejected request: ') || reason === 'inventory push permission denied' || reason === 'provider reported failure') {
+    return tr('平台已拒绝库存同步');
+  }
   if (reason.startsWith('inventory dispatch')) return tr('请先核对同步任务，部分任务可能已提交。');
   return tr('同步失败');
 }
@@ -56,15 +68,19 @@ export function inventoryDiagnostics(input: unknown) {
 }
 
 // Only expose a validated committed ID and acknowledged count, never the error suffix.
-export function inventoryDispatchWarning(reason: string) {
-  if (isUnconfirmed(reason)) return inventorySyncError(reason);
-  const committed = /^inventory (task|batch) ([a-f0-9-]+) (?:committed, refresh task list|dispatch (?:and status unconfirmed|not confirmed, check task status))$/.exec(reason);
-  if (committed && uuid.test(committed[2])) {
-    const param = committed[1] === 'task' ? 'id' : 'batchId';
-    return <span>{tr('请先核对同步任务，部分任务可能已提交。')}{' '}
-      <a href={'/inventory/sync-tasks?' + param + '=' + committed[2]}>{tr('查看任务')}</a>
+export function inventoryDispatchWarning(reason: string, knownTaskId?: string) {
+  const reference = reason.startsWith(blockedByUnknown + ': ')
+    ? reason.slice(blockedByUnknown.length + 2) : reason.replace(/^INVENTORY_SYNC_RESULT_UNKNOWN: /, '');
+  const committed = /^inventory (task|batch) ([a-f0-9-]+) (?:committed, refresh task list|dispatch (?:and status unconfirmed|not confirmed, check task status))$/.exec(reference);
+  const verified = committed && uuid.test(committed[2]) ? committed : undefined;
+  const id = verified?.[2] ?? knownTaskId;
+  if (id && uuid.test(id)) {
+    const param = verified?.[1] === 'batch' ? 'batchId' : 'id';
+    return <span>{isUnconfirmed(reason) ? inventorySyncError(reason) : tr('请先核对同步任务，部分任务可能已提交。')}{' '}
+      <a href={'/inventory/sync-tasks?' + param + '=' + id}>{tr('查看任务')}</a>
     </span>;
   }
+  if (isUnconfirmed(reason)) return inventorySyncError(reason);
   const match = /^inventory batch ([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}) committed, dispatched ([0-9]{1,4})\/([0-9]{1,4}),/.exec(reason);
   if (!match || Number(match[2]) >= Number(match[3]) || Number(match[3]) > 5000) {
     return tr('请先核对同步任务，部分任务可能已提交。');

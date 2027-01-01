@@ -7,9 +7,6 @@ export const INVENTORY_SKU_NOT_BOUND_MESSAGE =
 export const INVENTORY_SKU_AMBIGUOUS_MESSAGE =
   '当前 SKU 存在多个可能匹配项，需要人工确认后才能继续同步库存。';
 
-export const INVENTORY_SYNC_DISABLED_MESSAGE =
-  '当前店铺未开启平台库存同步。开启后，系统可在人工确认后将本地库存同步到平台。';
-
 export const INVENTORY_STOCK_STATUS: Record<string, { text: string; color: string }> = {
   normal: { get text() { return tr("正常"); }, color: 'green' },
   low_stock: { get text() { return tr("低库存"); }, color: 'orange' },

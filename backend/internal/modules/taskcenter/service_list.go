@@ -121,6 +121,22 @@ func (s *Service) listImage(ctx context.Context, p ListFailureParams, now time.T
 	return out, nil
 }
 
+// Keep the fields used by both sync mappers, including lease diagnostics.
+// The list classifier reads only recoveryStatus from potentially large
+// provider output. Preserve its JSON type so non-strings remain ignored.
+func syncListColumns(q *gorm.DB, kind string) *gorm.DB {
+	columns := "id, tenant_id, shop_id, platform, status, error_message, created_at, updated_at, started_at, finished_at, locked_by, locked_until, heartbeat_at, execution_id, lock_version"
+	if kind == TaskTypeInventorySync {
+		columns += ", product_id, product_sku_id, target_stock"
+	} else {
+		columns += ", mode"
+	}
+	if q.Dialector.Name() == "postgres" {
+		return q.Select(columns + ", CASE WHEN jsonb_typeof(output -> 'recoveryStatus') = 'string' THEN jsonb_build_object('recoveryStatus', output -> 'recoveryStatus') END AS output")
+	}
+	return q.Select(columns + ", output")
+}
+
 func (s *Service) listOrderSync(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
 	q := s.sourceRows(ctx, TaskTypeOrderSync, p, now)
 	keyed, err := applySourceKeysetQuery(q, cur)
@@ -133,7 +149,7 @@ func (s *Service) listOrderSync(ctx context.Context, p ListFailureParams, now ti
 	q = keyed
 
 	var rows []ordersync.OrderSyncTask
-	if err := q.Omit("Input").Order("updated_at DESC, id DESC").Limit(fetchLimit).Find(&rows).Error; err != nil {
+	if err := syncListColumns(q, TaskTypeOrderSync).Order("updated_at DESC, id DESC").Limit(fetchLimit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	shopIDs := make([]uuid.UUID, 0, len(rows))
@@ -253,7 +269,7 @@ func (s *Service) listInventorySync(ctx context.Context, p ListFailureParams, no
 	q = keyed
 
 	var rows []inventory.InventorySyncTask
-	if err := q.Omit("Input").Order("updated_at DESC, id DESC").Limit(fetchLimit).Find(&rows).Error; err != nil {
+	if err := syncListColumns(q, TaskTypeInventorySync).Order("updated_at DESC, id DESC").Limit(fetchLimit).Find(&rows).Error; err != nil {
 		return nil, err
 	}
 	shopIDs := make([]uuid.UUID, 0, len(rows))

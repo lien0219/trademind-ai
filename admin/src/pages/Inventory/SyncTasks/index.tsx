@@ -6,16 +6,12 @@ import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { type ActionType, type ProColumns, type ProFormInstance } from '@ant-design/pro-components';
 import { TmPageContainer, TechnicalDetails, TaskJsonBlock, TmProTable as ProTable } from '@/components/ui';
-import { Button, Drawer, Space, Tag, Typography, Alert, message } from 'antd';
+import { Button, Drawer, Space, Tag, Typography, message } from 'antd';
 import { confirmFailureTaskRetry } from '@/constants/sensitiveActions';
 import { formatDateTime } from '@/utils/formatTime';
 import dayjs from 'dayjs';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import InventorySyncDisabledBanner from '@/components/inventory/InventorySyncDisabledBanner';
-import {
-  INVENTORY_SKU_AMBIGUOUS_MESSAGE,
-  INVENTORY_SKU_NOT_BOUND_MESSAGE,
-} from '@/constants/inventoryLabels';
+import InventorySettingsLinks from '@/components/inventory/InventorySettingsLinks';
 import { PAGE_COPY } from '@/constants/copywriting';
 import { useListEmptyLocale } from '@/hooks/useListEmptyLocale';
 import { useUrlQueryState } from '@/hooks/useUrlState';
@@ -148,7 +144,7 @@ function Workspace() {
         if (sequence !== generation.current) return;
         message.success(batch ? trFormat("已创建批次 {value0}", { value0: result.batchNo ?? result.id }) : tr("已提交重试"));
       } catch (e) {
-        if (sequence === generation.current) message.warning(inventoryDispatchWarning(apiErrorReason(e)), 8);
+        if (sequence === generation.current) message.warning(inventoryDispatchWarning(apiErrorReason(e), batch ? undefined : ids[0]), 8);
       } finally {
         locked.current = false;
         setRetrying(false);
@@ -272,6 +268,7 @@ function Workspace() {
       {
         title: tr("错误"),
         dataIndex: 'errorMessage',
+        width: 240,
         ellipsis: false,
         search: false,
         render: (_, r) => inventorySyncError(r.errorMessage),
@@ -281,7 +278,7 @@ function Workspace() {
         valueType: 'option',
         width: 140,
         render: (_, r) => (
-          <Space>
+          <Space wrap>
             <a
               onClick={() => {
                 void openTaskDetail(r.id);
@@ -309,23 +306,8 @@ function Workspace() {
 
   return (
     <TmPageContainer title={PAGE_COPY.inventorySyncTasks.title}>
-      <InventorySyncDisabledBanner />
-      <Alert
-        showIcon
-        type="info"
-        style={{ marginBottom: 16 }}
-        message={tr("库存同步前置条件")}
-        description={
-          <>
-            {INVENTORY_SKU_NOT_BOUND_MESSAGE} {INVENTORY_SKU_AMBIGUOUS_MESSAGE}
-            {tr("须开启「启用库存同步」后，可在商品详情 → 库存 Tab 或库存预警页人工发起同步；失败任务支持重试。")}
-          </>
-        }
-      />
-      <Typography.Paragraph type="secondary" style={{ marginBottom: 16 }}>
-        {tr("可用平台由店铺授权与平台能力状态决定；仅已开放库存同步能力的平台可以创建任务。")}
-      </Typography.Paragraph>
       <ProTable<InventorySyncTaskDTO>
+        scroll={{ x: 1800 }}
         rowKey="id"
         actionRef={actionRef}
         formRef={formRef}
@@ -350,7 +332,7 @@ function Workspace() {
             });
           },
         }}
-        headerTitle={tr("任务列表")}
+        headerTitle={<InventorySettingsLinks />}
         rowSelection={{
           selectedRowKeys: failedSelectedIds,
           onChange: (keys) => setFailedSelectedIds(keys.map(String)),
@@ -424,14 +406,14 @@ function Workspace() {
       />
 
       <Drawer
-        width={560}
+        width="min(560px, 100vw)"
         title={detail ? `${tr("库存同步")} ${detail.id}` : tr("详情")}
         open={detailOpen}
         destroyOnHidden
         onClose={closeTaskDetail}
       >
         {detail && (
-          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+          <Space direction="vertical" style={{ width: '100%', overflowWrap: 'anywhere' }} size="middle">
             <div>
               <Typography.Text strong>{tr("状态：")}</Typography.Text> {tagFromStatus(detail.status)}
             </div>
@@ -451,6 +433,16 @@ function Workspace() {
             <Typography.Paragraph copyable={{ text: detail.id }}>
               <Typography.Text strong>{tr("任务编号：")}</Typography.Text> {detail.id}
             </Typography.Paragraph>
+            {detail.batchId && (
+              <Typography.Link href={'/inventory/sync-tasks?batchId=' + encodeURIComponent(detail.batchId)}>
+                {tr('批次 ID')} {detail.batchId}
+              </Typography.Link>
+            )}
+            {detail.publicationSkuId && (
+              <Typography.Paragraph copyable={{ text: detail.publicationSkuId }} style={{ marginBottom: 0 }}>
+                <Typography.Text strong>{tr('刊登规格 ID')}</Typography.Text> {detail.publicationSkuId}
+              </Typography.Paragraph>
+            )}
             {detail.errorMessage ? (
               <Typography.Paragraph>
                 <Typography.Text strong>{tr("失败原因：")}</Typography.Text> {inventorySyncError(detail.errorMessage)}

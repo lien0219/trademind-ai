@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
+import { execFileSync } from 'node:child_process';
 import { mkdtempSync, writeFileSync, rmSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import { basename, join } from 'node:path';
@@ -26,6 +27,9 @@ test('audits visible labels and messages without treating translations as raw Ch
 test('inventory includes repository source and new files, but not ignored generated copies', () => {
   const paths = sourcePaths();
   assert.ok(paths.includes('admin/src/app.tsx'));
+  const repo = fileURLToPath(new URL('../../', import.meta.url));
+  const deleted = execFileSync('git', ['diff', '--name-only', '--diff-filter=D', '-z', '--', 'admin/src'], { cwd: repo, encoding: 'utf8' });
+  for (const path of deleted.split('\0').filter(Boolean)) assert.equal(paths.includes(path), false);
   assert.equal(paths.some(path => path.startsWith('admin/src/.umi/')), false);
   const full = inventory(paths, true);
   assert.equal(full.candidates.length, full.unmigratedTextSites);

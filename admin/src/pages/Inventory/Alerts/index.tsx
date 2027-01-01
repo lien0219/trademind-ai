@@ -43,7 +43,6 @@ const ALERT_QUERY_KEYS = [
   'shopId',
   'source',
 ] as const;
-import { INVENTORY_SKU_NOT_BOUND_MESSAGE } from '@/constants/inventoryLabels';
 import {
   INVENTORY_SYNC_BATCHES_LABEL,
   INVENTORY_SYNC_TASKS_LABEL,
@@ -121,7 +120,9 @@ function Workspace() {
   const canSelect = (row: InventoryAlertRow) => canAdjustInventory &&
     (row.platformStocks ?? []).every((line) => hasShopWriteScope(user, line.shopId));
   const { productSkuIds: selectedSkuIds, publicationSkuIds } = alertSelection(selected);
-  const needsReview = selected.some((row) => row.platformStocks?.some((line) => isUnconfirmed(line.lastSyncError)));
+  const reviewReason = selected.flatMap((row) => row.platformStocks ?? [])
+    .find((line) => isUnconfirmed(line.lastSyncError))?.lastSyncError;
+  const needsReview = Boolean(reviewReason);
   const [applied, setApplied] = useState<BatchStockSettingsPreviewPayload>();
   // Scoped rows may show a shop override. Never seed the global SKU editor
   // with that value. Scoped changes use the existing batch preview.
@@ -310,7 +311,7 @@ function Workspace() {
             <Popover
               title={tr("刊登规格明细")}
               content={
-                <div style={{ maxWidth: 420 }}>
+                <div style={{ maxWidth: 'min(420px, 80vw)', maxHeight: '60vh', overflow: 'auto', overflowWrap: 'anywhere' }}>
                   {r.platformStocks.map((p) => {
                     const st = PLATFORM_ST_LABEL[p.platformStockStatus] || {
                       source: p.platformStockStatus,
@@ -326,7 +327,10 @@ function Workspace() {
                         <Descriptions.Item label={tr("状态")}>
                           <Tag color={st.color}>{tr(st.source)}</Tag>
                         </Descriptions.Item>
-                        <Descriptions.Item label={tr("最近任务")}>{isUnconfirmed(p.lastSyncError) ? inventorySyncError(p.lastSyncError) : p.lastSyncStatus || '—'}</Descriptions.Item>
+                        <Descriptions.Item label={tr("最近任务")}>
+                          {p.lastSyncError ? inventorySyncError(p.lastSyncError) : p.lastSyncStatus || '—'}{' '}
+                          {p.lastSyncTaskId && <Link to={'/inventory/sync-tasks?id=' + encodeURIComponent(p.lastSyncTaskId)}>{tr('查看任务')}</Link>}
+                        </Descriptions.Item>
                       </Descriptions>
                     );
                   })}
@@ -357,7 +361,10 @@ function Workspace() {
         width: 108,
         search: false,
         render: (_, r) => {
-          if (isUnconfirmed(r.lastSyncError)) return <Typography.Text type="warning">{inventorySyncError(r.lastSyncError)}</Typography.Text>;
+          const review = r.platformStocks?.find((p) => isUnconfirmed(p.lastSyncError));
+          if (review || isUnconfirmed(r.lastSyncError)) {
+            return <Typography.Text type="warning">{inventorySyncError(review?.lastSyncError ?? r.lastSyncError)}</Typography.Text>;
+          }
           if (!r.lastSyncStatus) return '—';
           const fail = r.lastSyncStatus === 'failed';
           return <Tag color={fail ? 'red' : 'default'}>{r.lastSyncStatus}</Tag>;
@@ -445,12 +452,10 @@ function Workspace() {
   return (
     <TmPageContainer title={tr("库存预警")}>
       <KeywordSafetyHint visible={showSensitiveHint} />
-      <Typography.Paragraph type="secondary">
-        {tr("本页仅查询库存并提供提醒，不会自动修改平台库存。平台库存推送请从")}{' '}
-        <Link to="/inventory/sync-tasks">{INVENTORY_SYNC_TASKS_LABEL}</Link>
-        {tr("发起；也可勾选规格行后批量创建同步批次：")}{' '}
-        <Link to="/inventory/sync-batches">{INVENTORY_SYNC_BATCHES_LABEL}</Link>。{INVENTORY_SKU_NOT_BOUND_MESSAGE}
-      </Typography.Paragraph>
+      <Space wrap style={{ marginBottom: 16 }}>
+        <Link to="/inventory/sync-tasks">{tr(INVENTORY_SYNC_TASKS_LABEL)}</Link>
+        <Link to="/inventory/sync-batches">{tr(INVENTORY_SYNC_BATCHES_LABEL)}</Link>
+      </Space>
       <ProTable<InventoryAlertRow>
         rowKey={alertRowKey}
         actionRef={actionRef}
@@ -496,7 +501,7 @@ function Workspace() {
             key="bulk-sync"
             type="primary"
             disabled={!applied || needsReview || publicationSkuIds.length === 0}
-            title={needsReview ? tr('结果未知，请先核对外部系统') : undefined}
+            title={needsReview ? inventorySyncError(reviewReason) : undefined}
             onClick={() => {
               setBulkIncludeLocalAlerts(false);
               setBulkOpen(true);

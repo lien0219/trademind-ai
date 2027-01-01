@@ -1,4 +1,4 @@
-import { inventoryDiagnostics, inventorySkipSummary, inventorySyncError } from '../../utils/inventorySyncResult';
+import { inventoryDiagnostics, inventorySkipSummary, inventorySyncError, isUnconfirmed } from '../../utils/inventorySyncResult';
 import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { hasTranslation, supportedLanguages, translateMessage } from '../dictionaries';
@@ -25,6 +25,11 @@ describe('Inventory and Ops UI copy', () => {
       .toEqual({ batchId: id, previousVersion: 2 });
     expect(inventorySkipSummary('shop_not_eligible:private; private')).not.toContain('private');
     expect(inventorySyncError('private error')).not.toContain('private');
+    const blocked = 'INVENTORY_SYNC_RESULT_UNKNOWN: not sent, previous result unresolved';
+    expect(isUnconfirmed(blocked)).toBe(true);
+    expect(inventorySyncError(blocked + ': inventory task ' + id + ' committed, refresh task list')).toBe(inventorySyncError(blocked));
+    expect(inventorySyncError(blocked)).not.toBe(inventorySyncError('INVENTORY_SYNC_RESULT_UNKNOWN: timeout'));
+    expect(inventorySyncError('inventory provider rejected request: private')).not.toContain('private');
   });
 
   it('keeps migrated fallback labels available in all target locales', () => {
@@ -42,6 +47,15 @@ describe('Inventory and Ops UI copy', () => {
       '筛选范围按提交时的数据确定，匹配的规格可能变化。',
       '已更新 {value0} 个规格的预警线',
       '结果未知，请先核对外部系统',
+      '本次未发送，请核对此前的刊登任务和平台库存',
+      '任务未执行，请核对队列状态',
+      '平台已拒绝库存同步',
+      '刊登规格 ID',
+      '请核对店铺授权和库存同步配置',
+      '标记只影响工作台视图，不会更改订单或任务状态。',
+      '核对订单状态、仓库可用库存和库存流水',
+      '查看同步任务中的失败页',
+      '绑定结果未确认，请先核对订单明细',
       '调整库存',
       '预警线',
       '计算中…',

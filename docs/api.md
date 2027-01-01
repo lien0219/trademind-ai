@@ -926,11 +926,11 @@ L3 只代表上述 `save_as_platform_draft` 能力；不包含正式发布、上
 
 预览按库存读取权限和可操作店铺筛选，提交还要求库存写权限。预览直接给出 `inventory_stock_settings_batch_max_size` 的生效值，普通操作员无需读取系统设置。合法整数范围 1 至 5000，缺省或无效值回退到 500，读取失败时停止。必须显式 `confirm`。仅在匹配数严格超过阈值时要求 `confirmLarge`。未指定规格、商品、平台、店铺、关键词、库存状态、预警类型或仅已刊登且包含正常规格时要求 `confirmAll`。
 
-`scopeDigest` 为 64 位小写十六进制摘要。它绑定租户、操作者、可写店铺、筛选条件、生效阈值、完整规格范围、预警线和刊登关联信息，分页参数不参与。提交沿用相同筛选和 ID 顺序。服务端仍独立校验权限、重算范围和确认条件。摘要失效时返回 HTTP 400，重新预览并确认。写请求超时先查预警线及操作日志，不自动重发。详情见[库存中心](INVENTORY_CENTER_DESIGN.md#预警线和同步确认)。
+`scopeDigest` 为 64 位小写十六进制摘要。它绑定租户、操作者、可写店铺、筛选条件、生效阈值、完整规格范围、预警线和刊登关联信息，分页参数不参与。提交沿用相同筛选，规格 ID 和预警类型按集合比较。服务端独立校验权限、重算范围和确认条件。摘要失效时返回 HTTP 400，重新预览并确认。滚动升级期间新旧实例的摘要可能不同。写请求超时先查预警线及操作日志，不自动重发。详情见[库存中心](INVENTORY_CENTER_DESIGN.md#预警线和同步确认)。
 
 兼容旧客户端省略摘要，此时没有跨请求变化校验。旧后端可能忽略新请求字段，须先更新全部后端实例，再发布 Admin。回滚先撤回新版 Admin，再回退后端。无需数据库迁移。
 
-批次创建或重试已提交后，部分调度失败仍可能返回错误。请按任务 ID 或批次 ID 刷新，确认已执行、未领取、失败与跳过项。`pending` 不保证消息已入队。`errorMessage` 以 `INVENTORY_SYNC_RESULT_UNKNOWN` 开头的失败任务须先核对平台。既有 HTTP 请求和状态枚举不变。
+创建或重试已提交后，部分调度失败仍可能返回错误。按返回的任务 ID 或批次 ID 刷新，核对执行、未领取、失败与跳过项。按规格逐项提交的入口若中途失败，还要按商品和店铺核对先前已提交项。`pending` 不保证消息已入队，已确认调度数也不能当作平台成功数。`errorMessage` 以 `INVENTORY_SYNC_RESULT_UNKNOWN` 开头的失败任务均须先核对。后缀 `not sent, previous result unresolved` 表示本次未发送，需查此前同刊登任务。两类均禁止重试。既有 HTTP 请求和状态枚举不变。详见[核对顺序](TASK_RELIABILITY_DESIGN.md#诊断与计数)。
 
 抖店 Provider 调用官方 `sku.syncStock`（`incremental=false` 全量更新）；受 `inventory_sync_enabled` 开关控制（默认关闭）。缺失平台 SKU ID 或 `bindStatus=unmatched/failed` 返回 `DOUYIN_SKU_BINDING_REQUIRED`；`bindStatus=ambiguous` 返回 `DOUYIN_SKU_BINDING_AMBIGUOUS`；绑定冲突返回 `DOUYIN_SKU_BINDING_CONFLICT`；不猜测同步。库存同步前须全部 SKU 处于可同步绑定状态（bound / skipped 且已有 `external_sku_id`）。
 

@@ -2,7 +2,9 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"fmt"
+	"log/slog"
 	"strings"
 	"time"
 
@@ -24,7 +26,15 @@ func (s *Service) inventoryLeaseTTL() time.Duration {
 // Never let a retry route interpret it as a confirmed platform rejection.
 const UnknownInventoryResult = "INVENTORY_SYNC_RESULT_UNKNOWN"
 
+// Keep the existing review prefix for older clients. This attempt did not
+// reach the provider. Only its predecessor has an uncertain external effect.
+const blockedByUnknown = UnknownInventoryResult + ": not sent, previous result unresolved"
+
 func SyncResultUnknown(message string) bool {
+	return SyncNeedsReview(message) && !strings.HasPrefix(message, blockedByUnknown)
+}
+
+func SyncNeedsReview(message string) bool {
 	return strings.HasPrefix(message, UnknownInventoryResult)
 }
 
@@ -191,10 +201,31 @@ func (s *Service) RecoverPending(ctx context.Context, cutoff time.Time) error {
 	if err := s.DB.WithContext(ctx).Select("id,tenant_id,batch_id,lock_version,created_by").Where("status=? AND updated_at<?", StatusPending, cutoff).Order("updated_at,id").Limit(50).Find(&rows).Error; err != nil {
 		return err
 	}
-	for _, t := range rows {
-		if _, err := s.failUnclaimed(ctx, t, "inventory dispatch expired before worker claim", &cutoff); err != nil {
-			return err
+	if len(rows) > 0 && s.QueueEnabled {
+		// Age alone cannot distinguish a lost delivery from slow consumers.
+		// Do not scan or mutate the Redis list to search for task IDs.
+		if s.Redis == nil || s.Redis.Client == nil {
+			return ErrRedisQueueUnavailable
+		}
+		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+		depth, err := s.Redis.LLen(probe, s.normalizedQueueName()).Result()
+		cancel()
+		if err != nil {
+			return fmt.Errorf("inventory: queue depth unavailable: %w", err)
+		}
+		if depth > 0 {
+			slog.WarnContext(ctx, "inventory_sync_pending_backlog", "ready", depth, "oldestTaskId", rows[0].ID, "candidates", len(rows))
+			return nil
 		}
 	}
-	return nil
+	var failures error
+	for _, t := range rows {
+		if err := ctx.Err(); err != nil {
+			return errors.Join(failures, err)
+		}
+		if _, err := s.failUnclaimed(ctx, t, "inventory dispatch expired before worker claim", &cutoff); err != nil {
+			failures = errors.Join(failures, fmt.Errorf("inventory pending task %s: %w", t.ID, err))
+		}
+	}
+	return failures
 }

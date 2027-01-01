@@ -310,6 +310,14 @@ func TestReceiptReplayRejectsMissingOrderEvidence(t *testing.T) {
 	}
 	first, err := write()
 	require.NoError(t, err)
+	replayed, err := write()
+	require.NoError(t, err)
+	require.Equal(t, first.CommandHash, replayed.CommandHash)
+	require.Equal(t, first.Reference, replayed.Reference)
+	cmd.Reference = "OTHER-01"
+	_, err = write()
+	require.ErrorIs(t, err, ErrConflict)
+	cmd.Reference = "OPEN-01"
 	require.NoError(t, svc.DB.Model(first).UpdateColumn("sequence", 2).Error)
 	_, err = write()
 	require.ErrorIs(t, err, ErrConflict)

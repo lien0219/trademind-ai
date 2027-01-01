@@ -572,16 +572,38 @@ func (s *Service) applyOrderLineTx(ctx context.Context, tx *gorm.DB, o orderMirr
 }
 
 func verifyOrderEffectBindings(tx *gorm.DB, o orderMirror) error {
-	var invalid int64
-	err := tx.Table("order_inventory_effects e").
+	q := tx.Table("order_inventory_effects e").
 		Joins("LEFT JOIN order_items i ON i.id=e.order_item_id AND i.order_id=e.order_id").
-		Where("e.order_id=? AND e.tenant_id IN (0,?) AND e.status=? AND e.effect_type IN ?", o.ID, o.TenantID, InventoryEffectSuccess, []string{EffectTypeReserve, EffectTypeDeduct}).
-		Where("i.product_sku_id IS NULL OR i.product_sku_id<>e.product_sku_id OR e.quantity<=0").Count(&invalid).Error
+		Where("e.order_id=? AND e.tenant_id IN (0,?) AND e.status=?", o.ID, o.TenantID, InventoryEffectSuccess).
+		Where("e.effect_type IN ?", []string{EffectTypeReserve, EffectTypeDeduct, EffectTypeRestore, EffectTypeRelease})
+	return checkOrderEvidence(q, o.TenantID)
+}
+
+// Legacy effects may predate warehouse logging. When an effect references
+// a log, both it and the signed warehouse movement must still agree.
+func checkOrderEvidence(q *gorm.DB, tenant int64) error {
+	var invalid []uuid.UUID
+	err := q.Joins(`LEFT JOIN inventory_change_logs l ON l.id=e.log_id AND l.tenant_id=?
+			AND l.ref_order_id=e.order_id AND l.ref_order_item_id=e.order_item_id AND l.product_sku_id=e.product_sku_id
+			AND l.before_stock=e.before_stock AND l.after_stock=e.after_stock AND l.after_stock-l.before_stock=l.delta`, tenant).
+		Joins(`LEFT JOIN inventory_movements m ON m.tenant_id=l.tenant_id AND m.business_event_key=l.business_event_key
+			AND m.product_sku_id=e.product_sku_id AND m.warehouse_id=e.warehouse_id AND m.product_id=l.product_id
+			AND m.source_type='order_item' AND m.source_id=e.order_item_id AND m.movement_type=l.change_type
+			AND m.after_on_hand-m.before_on_hand=l.delta`).
+		Where(`(i.product_sku_id IS NULL OR i.product_sku_id<>e.product_sku_id OR e.quantity<=0 OR
+			(e.log_id IS NOT NULL AND (m.id IS NULL OR (e.product_id IS NOT NULL AND m.product_id<>e.product_id) OR NOT (
+				(e.effect_type=? AND m.movement_type=? AND m.quantity=e.quantity AND l.delta=0 AND m.after_reserved-m.before_reserved=e.quantity) OR
+				(e.effect_type=? AND m.movement_type=? AND m.quantity=-e.quantity AND l.delta=0 AND m.before_reserved-m.after_reserved=e.quantity) OR
+				(e.effect_type=? AND m.movement_type=? AND m.quantity=-e.quantity AND l.delta=-e.quantity AND m.before_reserved-m.after_reserved IN (0,e.quantity)) OR
+				(e.effect_type=? AND m.movement_type=? AND m.quantity=e.quantity AND l.delta=e.quantity AND m.before_reserved=m.after_reserved)
+			))))`, EffectTypeReserve, MovementOrderReserve, EffectTypeRelease, MovementOrderRelease,
+			EffectTypeDeduct, MovementOrderDeduct, EffectTypeRestore, MovementOrderRestore).
+		Limit(1).Pluck("e.id", &invalid).Error
 	if err != nil {
 		return err
 	}
-	if invalid != 0 {
-		return ErrOrderInventoryState
+	if len(invalid) != 0 {
+		return fmt.Errorf("%w: verify inventory effect %s", ErrOrderInventoryState, invalid[0])
 	}
 	return nil
 }
@@ -921,14 +943,31 @@ func (s *Service) RestoreInventoryForOrder(ctx context.Context, orderID uuid.UUI
 				}
 				afterReserved -= it.Quantity
 			} else {
-				// Sales returns lock the same SKU before writing this fact,
-				// including damaged receipts with zero sellable delta.
-				var receipts int64
-				if err := tx.Model(&InventoryChangeLog{}).Where("tenant_id=? AND ref_order_id=? AND ref_order_item_id=? AND change_type=?", o.TenantID, o.ID, it.ID, ChangeSalesReturn).Count(&receipts).Error; err != nil {
+				// The full-order command must not assume zero receipts if both
+				// inventory projections are missing. Check the after-sales
+				// records once, then check each line under its own SKU lock
+				// for a concurrent receipt, including a zero-delta damaged one.
+				if restored == 0 {
+					var received bool
+					err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM sales_return_inventory_effects WHERE tenant_id=? AND order_id=?)
+						OR EXISTS (SELECT 1 FROM sales_returns WHERE tenant_id=? AND order_id=? AND type='return_refund' AND status='completed')`,
+						o.TenantID, o.ID, o.TenantID, o.ID).Row().Scan(&received)
+					if err != nil {
+						return err
+					}
+					if received {
+						return fmt.Errorf("%w: verify physical returns for order %s", ErrOrderInventoryState, o.ID)
+					}
+				}
+				var receipts []uuid.UUID
+				if err := tx.Model(&InventoryChangeLog{}).Where("tenant_id=? AND ref_order_id=? AND ref_order_item_id=? AND change_type=?", o.TenantID, o.ID, it.ID, ChangeSalesReturn).Limit(1).Pluck("id", &receipts).Error; err != nil {
 					return err
 				}
-				if receipts != 0 {
+				if len(receipts) != 0 {
 					return fmt.Errorf("%w: physical return already recorded", ErrOrderInventoryState)
+				}
+				if err := checkReturnLogLinks(tx, o.TenantID, warehouseID, skuID); err != nil {
+					return err
 				}
 				afterOnHand += it.Quantity
 				afterStock += it.Quantity

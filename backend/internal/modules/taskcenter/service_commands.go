@@ -268,7 +268,7 @@ func (s *Service) GetFailureDetail(c *gin.Context, taskTypeRaw string, id uuid.U
 		if row.BatchID != nil {
 			out.Extra["batchId"] = row.BatchID.String()
 		}
-		if !base.UnknownResult && row.Status != inventory.StatusPending && row.Status != inventory.StatusRunning {
+		if !base.ManualReviewRequired && row.Status != inventory.StatusPending && row.Status != inventory.StatusRunning {
 			mergeRecoveryExtra(out.Extra, row.Output)
 		}
 		if row.ProductSKUID != nil {
@@ -404,6 +404,9 @@ func (s *Service) RetryFailure(c *gin.Context, taskTypeRaw string, id uuid.UUID)
 			return fmt.Errorf("inventory sync unavailable")
 		}
 		_, execErr = s.Inventory.RetryFailed(c, id, admin)
+		if execErr != nil && !errors.Is(execErr, gorm.ErrRecordNotFound) {
+			return errors.New(inventory.SyncDispatchMessage(execErr))
+		}
 	case TaskTypeAIText:
 		if s.AIProductText == nil {
 			return fmt.Errorf("ai product text unavailable")

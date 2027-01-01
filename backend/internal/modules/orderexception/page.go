@@ -198,6 +198,9 @@ func (f exceptionFact) toRow() (aggRow, error) {
 		r.severity = SeverityMedium
 		r.productID = f.ProductID.String()
 		r.suggestedAction = "请检查平台库存同步配置或在库存同步任务页重试。"
+		if inventory.SyncNeedsReview(f.ErrorMessage) {
+			r.suggestedAction = "请先核对同一刊登的历史任务和平台库存。"
+		}
 	case TypeOrderSyncPartialFailed:
 		r.errorMessage = strings.TrimSpace(f.ErrorMessage)
 		if r.errorMessage == "" {

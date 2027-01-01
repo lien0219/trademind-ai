@@ -507,7 +507,7 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 		localStock := derefStock(c.LocalStock)
 
 		if body.OnlyAlerts {
-			if SyncResultUnknown(latestMap[c.PublicationSKUID].ErrorMessage) {
+			if SyncNeedsReview(latestMap[c.PublicationSKUID].ErrorMessage) {
 				return nil, fmt.Errorf("%s: verify platform stock before creating an alert batch", UnknownInventoryResult)
 			}
 			if !publicationSKUMatchesAlerts(localStock, c.WarningStock, c.SafetyStock, c.PlatformStock,
@@ -627,10 +627,10 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 	var created []InventorySyncTask
 	var terminal *InventorySyncBatch
 	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := createSyncBatch(tx, &batchRow); err != nil {
+		if err := s.lockBatchBindings(ctx, tx, tenantID, body, expected, latestMap); err != nil {
 			return err
 		}
-		if err := s.lockBatchBindings(ctx, tx, tenantID, body, expected, latestMap); err != nil {
+		if err := createSyncBatch(tx, &batchRow); err != nil {
 			return err
 		}
 		bid := batchRow.ID
@@ -843,7 +843,7 @@ func (s *Service) retryBatch(ctx context.Context, tenantID int64, batchID uuid.U
 	if err := scopeSyncTasks(s.DB.WithContext(ctx), tenantID, allowed).Where("batch_id = ? AND status = ?", batchID, StatusFailed).Select(retryColumns).Order("id").Limit(5001).Find(&tasks).Error; err != nil {
 		return nil, err
 	}
-	if slices.ContainsFunc(tasks, func(t InventorySyncTask) bool { return SyncResultUnknown(t.ErrorMessage) }) {
+	if slices.ContainsFunc(tasks, func(t InventorySyncTask) bool { return SyncNeedsReview(t.ErrorMessage) }) {
 		return nil, fmt.Errorf("%s: verify platform stock, select confirmed failures individually", UnknownInventoryResult)
 	}
 	if len(tasks) == 0 {

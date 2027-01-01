@@ -366,10 +366,10 @@ func (s *Service) listTasks(ctx context.Context, tenant int64, allowed []uuid.UU
 
 // Retry requests operate on the exact failed attempt selected by the user.
 // Never move a concurrent winner's task to another batch, even if it failed again.
-const retryColumns = "id, tenant_id, shop_id, platform, status, batch_id, updated_at, lock_version, error_message, publication_sku_id, created_by"
+const retryColumns = "id, tenant_id, shop_id, platform, status, batch_id, updated_at, lock_version, error_message, publication_sku_id, publication_id, product_id, product_sku_id, created_by"
 
 func claimSyncRetry(tx *gorm.DB, task InventorySyncTask, next *InventorySyncBatch) error {
-	if SyncResultUnknown(task.ErrorMessage) {
+	if SyncNeedsReview(task.ErrorMessage) {
 		return fmt.Errorf("%s: verify platform stock", UnknownInventoryResult)
 	}
 	if task.Status != StatusFailed {

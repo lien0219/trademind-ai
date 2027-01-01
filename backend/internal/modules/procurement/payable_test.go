@@ -264,6 +264,12 @@ func TestPayableReplayRejectsDamagedEvidenceOutsideRequestHash(t *testing.T) {
 	audit := func(*gorm.DB, *PayableEntry) error { return nil }
 	original, err := fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
 	require.NoError(t, err)
+	replayed, err := fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
+	require.NoError(t, err)
+	require.Equal(t, original.RequestHash, replayed.RequestHash)
+	require.Equal(t, original.Reference, replayed.Reference)
+	_, err = fx.Service.RecordPayable(ctx, 1, fx.Order.ID, uuid.New(), cmd, audit)
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
 	for _, bad := range []map[string]any{{"sequence": 3}, {"sequence": 1, "returned_minor": 1}, {"returned_minor": 0, "basis_hash": row.Version}, {"basis_hash": original.BasisHash, "supplier_id": uuid.New()}} {
 		require.NoError(t, fx.Service.DB.Model(&PayableEntry{}).Where("id=?", original.ID).UpdateColumns(bad).Error)
 		_, err = fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)

@@ -206,9 +206,15 @@ func readReceivables(ctx context.Context, tx *gorm.DB, tenant int64, groups []gr
 	ledger := map[uuid.UUID][]ReceiptEntry{}
 	transactions := map[uuid.UUID][]Transaction{}
 	local := map[uuid.UUID][]orderFact{}
-	for _, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		e.CreatedAt, e.UpdatedAt = e.CreatedAt.UTC(), e.UpdatedAt.UTC()
-		ledger[e.ReconciliationID] = append(ledger[e.ReconciliationID], e)
+		if len(ids) > 1 {
+			ledger[e.ReconciliationID] = append(ledger[e.ReconciliationID], *e)
+		}
+	}
+	if len(ids) == 1 && len(entries) > 0 {
+		ledger[ids[0]] = entries
 	}
 	for _, t := range facts {
 		t.CreatedAt, t.UpdatedAt, t.SettledAt = t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.SettledAt.UTC()
@@ -332,14 +338,13 @@ func (s *Service) RecordReceipt(ctx context.Context, tenant int64, scope Scope, 
 			return gorm.ErrRecordNotFound
 		}
 		var prior ReceiptEntry
-		found := tx.Where("tenant_id=? AND idempotency_key=?", tenant, in.IdempotencyKey).Limit(1).Find(&prior)
+		found := tx.Select("id", "reconciliation_id", "sequence").Where("tenant_id=? AND idempotency_key=?", tenant, in.IdempotencyKey).Limit(1).Find(&prior)
 		if found.Error != nil {
 			return found.Error
 		}
 		if found.RowsAffected != 0 {
 			// The v1 command digest does not cover the stored order, sequence or time.
-			if prior.OrderID == uuid.Nil || prior.Sequence < 1 || prior.CreatedAt.IsZero() || prior.CreatedAt.After(s.now()) ||
-				!prior.valid() || prior.CommandHash != receiptDigest(tenant, id, actor, in, prior.Basis, prior.Net) {
+			if prior.ID == uuid.Nil || prior.Sequence < 1 || prior.ReconciliationID != id {
 				return ErrConflict
 			}
 			// Check the stored order and sequence against the scoped chain.
@@ -351,7 +356,11 @@ func (s *Service) RecordReceipt(ctx context.Context, tenant int64, scope Scope, 
 			if len(rows) != 1 || prior.Sequence > len(rows[0].Entries) || rows[0].Entries[prior.Sequence-1].ID != prior.ID {
 				return ErrConflict
 			}
-			result = prior
+			result = rows[0].Entries[prior.Sequence-1]
+			if result.OrderID == uuid.Nil || result.ActorID != actor || result.IdempotencyKey != in.IdempotencyKey ||
+				result.CommandHash != receiptDigest(tenant, id, actor, in, result.Basis, result.Net) {
+				return ErrConflict
+			}
 			return nil
 		}
 		rows, err := readReceivables(ctx, tx, tenant, []groupFact{*group}, s.now(), true)

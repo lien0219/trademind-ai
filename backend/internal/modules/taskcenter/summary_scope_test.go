@@ -84,15 +84,19 @@ func TestSummaryCountsMarksOnlyForAuthorizedShops(t *testing.T) {
 	require.False(t, list.HasMore)
 	p.NormalizedStatus = ""
 	p.Keyword = "test"
-	windows := 0
+	windows, shopReads := 0, 0
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:count_order_windows", func(tx *gorm.DB) {
 		if tx.Statement.Table == "order_sync_tasks" {
 			windows++
+		}
+		if tx.Statement.Table == "shops" {
+			shopReads++
 		}
 	}))
 	page, err := svc.ListFailures(t.Context(), p)
 	require.NoError(t, db.Callback().Query().Remove("test:count_order_windows"))
 	require.Equal(t, 4, windows, "classification and page must share the same 128-row windows")
+	require.Equal(t, 1, shopReads, "reuse the authorized store label only inside this snapshot")
 	require.NoError(t, err)
 	require.EqualValues(t, 503, page.Total)
 	require.Len(t, page.List, 3)
@@ -110,7 +114,10 @@ func TestSummaryCountsMarksOnlyForAuthorizedShops(t *testing.T) {
 	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:cursor_windows", func(tx *gorm.DB) {
 		if tx.Statement.Table == "order_sync_tasks" {
 			windows++
-			require.NotContains(t, tx.Statement.SQL.String(), "`input`")
+			require.NotContains(t, tx.Statement.SQL.String(), "input")
+			require.NotContains(t, tx.Statement.SQL.String(), "cursor")
+			require.NotContains(t, tx.Statement.SQL.String(), "success_count")
+			require.Contains(t, tx.Statement.SQL.String(), "execution_id")
 			require.NotContains(t, tx.Statement.SQL.String(), "SELECT *")
 		}
 	}))
@@ -202,6 +209,13 @@ func TestUnknownInventoryFailureNeedsReview(t *testing.T) {
 	dto := mapInventorySyncTask(&row, nil, nil, markSet{}, time.Now())
 	applyClassification(&dto)
 	require.True(t, dto.UnknownResult)
+	require.True(t, dto.ManualReviewRequired)
+	require.False(t, dto.Retryable)
+	require.False(t, dto.SafeRetry)
+	row.ErrorMessage = inventory.UnknownInventoryResult + ": not sent, previous result unresolved"
+	dto = mapInventorySyncTask(&row, nil, nil, markSet{}, time.Now())
+	applyClassification(&dto)
+	require.False(t, dto.UnknownResult)
 	require.True(t, dto.ManualReviewRequired)
 	require.False(t, dto.Retryable)
 	require.False(t, dto.SafeRetry)

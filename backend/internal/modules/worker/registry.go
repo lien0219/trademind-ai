@@ -32,7 +32,8 @@ type RunningInstance struct {
 	workerID       string
 	ephemeral      bool
 	stopMu         sync.Mutex
-	stopCh         chan struct{}
+	stopped        bool
+	stopHeartbeat  context.CancelFunc
 	heartbeatGroup sync.WaitGroup
 }
 
@@ -51,24 +52,33 @@ func (r *RunningInstance) Stop(ctx context.Context) {
 	}
 	r.stopMu.Lock()
 	defer r.stopMu.Unlock()
-	select {
-	case <-r.stopCh:
+	if r.stopped {
 		return
-	default:
-		close(r.stopCh)
+	}
+	r.stopped = true
+	if r.stopHeartbeat != nil {
+		r.stopHeartbeat()
 	}
 	r.heartbeatGroup.Wait()
 	if r.ephemeral || r.reg == nil || r.reg.DB == nil || r.rowID == uuid.Nil {
 		return
 	}
+	ctx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
 	now := time.Now().UTC()
-	_ = r.reg.DB.WithContext(ctx).Model(&Instance{}).
+	result := r.reg.DB.WithContext(ctx).Model(&Instance{}).
 		Where("id = ?", r.rowID).
 		Updates(map[string]any{
 			"status":     StatusStopped,
 			"stopped_at": &now,
 			"updated_at": now,
-		}).Error
+		})
+	if result.Error != nil || result.RowsAffected != 1 {
+		if r.reg.Log != nil {
+			r.reg.Log.Warn("worker_instance_stop_unconfirmed", "workerInstanceId", r.rowID.String())
+		}
+		return
+	}
 	if r.reg.OpLog != nil {
 		_ = r.reg.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
 			Action:     ActionStop,
@@ -105,14 +115,13 @@ func NewRegistryFromConfig(db *gorm.DB, op *operationlog.Service, cfg *config.Co
 // Register creates a DB row (when heartbeat enabled) and starts heartbeat.
 func (r *Registry) Register(ctx context.Context, workerType, instanceName string, meta map[string]any) *RunningInstance {
 	if r == nil {
-		return &RunningInstance{workerID: GenerateWorkerID(workerType), ephemeral: true, stopCh: make(chan struct{})}
+		return &RunningInstance{workerID: GenerateWorkerID(workerType), ephemeral: true}
 	}
 	wid := GenerateWorkerID(workerType)
 	out := &RunningInstance{
 		reg:       r,
 		workerID:  wid,
 		ephemeral: !r.HeartbeatEnabled || r.DB == nil,
-		stopCh:    make(chan struct{}),
 	}
 	if out.ephemeral {
 		return out
@@ -166,6 +175,7 @@ func (r *Registry) startHeartbeat(ctx context.Context, inst *RunningInstance, ro
 	if interval <= 0 {
 		interval = 10 * time.Second
 	}
+	ctx, inst.stopHeartbeat = context.WithCancel(ctx)
 	inst.heartbeatGroup.Add(1)
 	go func() {
 		defer inst.heartbeatGroup.Done()
@@ -173,21 +183,24 @@ func (r *Registry) startHeartbeat(ctx context.Context, inst *RunningInstance, ro
 		defer tick.Stop()
 		for {
 			select {
-			case <-inst.stopCh:
-				return
 			case <-ctx.Done():
 				return
 			case <-tick.C:
+				if ctx.Err() != nil {
+					return
+				}
 				now := time.Now().UTC()
-				res := r.DB.WithContext(context.Background()).Model(&Instance{}).
+				update, cancel := context.WithTimeout(ctx, 10*time.Second)
+				res := r.DB.WithContext(update).Model(&Instance{}).
 					Where("id = ? AND status IN ?", rowID, []string{StatusRunning, StatusStale}).
 					Updates(map[string]any{
 						"last_heartbeat_at": &now,
 						"status":            StatusRunning,
 						"updated_at":        now,
 					})
-				if res.Error != nil && r.Log != nil {
-					r.Log.Warn("worker_heartbeat_failed", "workerInstanceId", rowID.String(), "error", res.Error)
+				cancel()
+				if res.Error != nil && r.Log != nil && ctx.Err() == nil {
+					r.Log.Warn("worker_heartbeat_failed", "workerInstanceId", rowID.String())
 				}
 			}
 		}

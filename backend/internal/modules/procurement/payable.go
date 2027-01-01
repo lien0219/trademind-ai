@@ -93,7 +93,7 @@ type Payable struct {
 	Entries         []PayableEntry  `json:"entries,omitempty"`
 	ReversibleID    *uuid.UUID      `json:"reversibleId,omitempty"`
 	basis           string
-	active          []PayableEntry // Validated, unreversed entries for read-only reporting.
+	active          []*PayableEntry // References into the validated immutable ledger.
 }
 
 func payableHash(values ...any) string {
@@ -222,12 +222,13 @@ func validDate(value string) bool {
 // An opening carries the explicitly confirmed amount already paid, including
 // a possible zero. Undo in reverse order so an opening can never orphan payments.
 func (row *Payable) replay(entries []PayableEntry, now time.Time) bool {
-	var active []PayableEntry
+	var active []*PayableEntry
 	var paid, previousReturns int64
 	seenIDs := make(map[uuid.UUID]bool, len(entries))
 	seenRefs := make(map[string]bool, len(entries))
 	seenKeys := make(map[string]bool, len(entries))
-	for i, e := range entries {
+	for i := range entries {
+		e := &entries[i]
 		if e.CreatedAt.IsZero() || e.CreatedAt.After(now) || e.ID == uuid.Nil || e.ActorID == uuid.Nil || e.Sequence != i+1 || !e.validCommand() ||
 			e.PurchaseOrderID != row.PurchaseOrderID || e.SupplierID != row.SupplierID || e.Currency != row.Currency ||
 			e.BasisHash != row.basis || e.ReturnedMinor < previousReturns || e.ReturnedMinor > *row.Returned {
