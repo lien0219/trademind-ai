@@ -104,9 +104,11 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 			}
 			continue
 		}
+		var tid uuid.UUID
+		var msg QueueMessage
 		ack := func() {
 			if err := taskqueue.Ack(ctx, svc.Redis.Client, queueName, consumerID, payload); err != nil && log != nil {
-				log.Warn("inventory_sync_worker_ack_failed", "worker", slot, "category", classifyInventoryError(err.Error()))
+				log.Warn("inventory_sync_worker_ack_failed", "worker", slot, "taskId", tid, "version", msg.Version, "category", classifyInventoryError(err.Error()))
 			}
 		}
 		requeue := func(cause error) {
@@ -120,7 +122,6 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 			}
 		}
 
-		var msg QueueMessage
 		if err := json.Unmarshal([]byte(payload), &msg); err != nil {
 			if log != nil {
 				log.Warn("inventory_sync_worker_bad_message", "worker", slot, "category", classifyInventoryError(err.Error()))
@@ -128,7 +129,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 			ack()
 			continue
 		}
-		tid, err := uuid.Parse(strings.TrimSpace(msg.TaskID))
+		tid, err = uuid.Parse(strings.TrimSpace(msg.TaskID))
 		if err != nil {
 			if log != nil {
 				log.Warn("inventory_sync_worker_bad_task_id", "worker", slot, "category", classifyInventoryError(err.Error()))
@@ -226,7 +227,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 		processErr := svc.processInventoryAttempt(jobCtx, tid, workerLeaseID, &probe.LockVersion)
 		if processErr != nil {
 			if log != nil {
-				log.Warn("inventory_sync_worker_task_error", "worker", slot, "taskId", tid.String(), "category", classifyInventoryError(processErr.Error()))
+				log.Warn("inventory_sync_worker_task_error", "worker", slot, "tenantId", probe.TenantID, "batchId", probe.BatchID, "taskId", tid, "version", probe.LockVersion, "needsReview", SyncNeedsReview(processErr.Error()), "category", classifyInventoryError(processErr.Error()))
 			}
 		}
 		var state InventorySyncTask

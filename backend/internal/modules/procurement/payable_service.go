@@ -98,27 +98,21 @@ func readPayables(tx *gorm.DB, tenantID int64, orders []PurchaseOrder, writing b
 		return nil, err
 	}
 	var entries []PayableEntry
-	if err := base().Order("sequence").Find(&entries).Error; err != nil {
+	entryQuery := base()
+	if len(ids) > 1 {
+		entryQuery = entryQuery.Order("purchase_order_id")
+	}
+	if err := entryQuery.Order("sequence").Find(&entries).Error; err != nil {
 		return nil, err
 	}
 	goods := map[uuid.UUID][]GoodsReceipt{}
 	credits := map[uuid.UUID][]PurchaseReturn{}
-	ledger := map[uuid.UUID][]PayableEntry{}
+	ledger := groupPayableEntryRows(entries)
 	for _, r := range receipts {
 		goods[r.PurchaseOrderID] = append(goods[r.PurchaseOrderID], r)
 	}
 	for _, r := range returns {
 		credits[r.PurchaseOrderID] = append(credits[r.PurchaseOrderID], r)
-	}
-	for i := range entries {
-		e := &entries[i]
-		e.CreatedAt, e.UpdatedAt = e.CreatedAt.UTC(), e.UpdatedAt.UTC()
-		if len(ids) > 1 {
-			ledger[e.PurchaseOrderID] = append(ledger[e.PurchaseOrderID], *e)
-		}
-	}
-	if len(ids) == 1 && len(entries) > 0 {
-		ledger[ids[0]] = entries
 	}
 	for i := range orders {
 		po := &orders[i]
@@ -130,6 +124,22 @@ func readPayables(tx *gorm.DB, tenantID int64, orders []PurchaseOrder, writing b
 		result = append(result, row)
 	}
 	return result, nil
+}
+
+// Rows are ordered by purchase_order_id, sequence. Cap each slice at
+// its own boundary so appending cannot overwrite the next ledger.
+func groupPayableEntryRows(entries []PayableEntry) map[uuid.UUID][]PayableEntry {
+	ledger := make(map[uuid.UUID][]PayableEntry)
+	start := 0
+	for i := range entries {
+		e := &entries[i]
+		e.CreatedAt, e.UpdatedAt = e.CreatedAt.UTC(), e.UpdatedAt.UTC()
+		if i+1 == len(entries) || entries[i+1].PurchaseOrderID != e.PurchaseOrderID {
+			ledger[e.PurchaseOrderID] = entries[start : i+1 : i+1]
+			start = i + 1
+		}
+	}
+	return ledger
 }
 
 func (s *Service) SupplierStatement(ctx context.Context, tenantID int64, id uuid.UUID) (*SupplierStatement, error) {

@@ -41,6 +41,17 @@ func newReceivable(t *testing.T) (*Service, Receivable) {
 	return svc, detail.Rows[0]
 }
 
+func TestReceiptEntryGroupsDoNotShareAppendCapacity(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	entries := []ReceiptEntry{{ReconciliationID: a, Sequence: 1}, {ReconciliationID: a, Sequence: 2}, {ReconciliationID: b, Sequence: 1}}
+	grouped := groupReceiptEntryRows(entries)
+	require.Len(t, grouped[a], 2)
+	require.Same(t, &entries[1], &grouped[a][1])
+	grouped[a] = append(grouped[a], ReceiptEntry{ReconciliationID: a, Sequence: 3})
+	require.Equal(t, b, grouped[b][0].ReconciliationID)
+	require.Empty(t, groupReceiptEntryRows(nil))
+}
+
 func TestReceivableLedger(t *testing.T) {
 	svc, row := newReceivable(t)
 	ctx := t.Context()

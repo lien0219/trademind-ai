@@ -196,6 +196,7 @@ func (f exceptionFact) toRow() (aggRow, error) {
 		r.suggestedAction = "请检查本地库存，调整库存后重新扣减。"
 	case TypeInventorySyncFailed:
 		r.severity = SeverityMedium
+		r.errorMessage = clampExcMsg(inventory.SyncDiagnostic(f.ErrorMessage))
 		r.productID = f.ProductID.String()
 		r.suggestedAction = "请检查平台库存同步配置或在库存同步任务页重试。"
 		if inventory.SyncNeedsReview(f.ErrorMessage) {

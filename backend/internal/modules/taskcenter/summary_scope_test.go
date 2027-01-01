@@ -214,6 +214,18 @@ func TestDashboardFailureLabelsAndCustomerEventsStayInScope(t *testing.T) {
 	require.Equal(t, stores[0].String(), page.List[0].ShopID)
 }
 
+func TestRecoveryDetailsKeepScalarMetadataWithoutCredentials(t *testing.T) {
+	extra := map[string]any{}
+	raw := []byte(`{"userMessage":"access_token=private","technicalCode":{"payload":"private"},"lastErrorCode":"REJECTED","retryAttempts":0,"recoveryStatus":"stale"}`)
+	mergeRecoveryExtra(extra, raw)
+	require.Equal(t, "stale", extra["recoveryStatus"])
+	require.Equal(t, "REJECTED", extra["lastErrorCode"])
+	require.Equal(t, float64(0), extra["retryAttempts"])
+	require.NotContains(t, extra, "technicalCode")
+	require.NotContains(t, extra["userMessage"], "private")
+	require.NotContains(t, parseRecoveryStatusFromOutput([]byte(`{"recoveryStatus":"Bearer private"}`)), "private")
+}
+
 func TestUnknownInventoryFailureNeedsReview(t *testing.T) {
 	row := inventory.InventorySyncTask{TenantID: 9, Status: inventory.StatusFailed, ErrorMessage: inventory.UnknownInventoryResult + ": interrupted"}
 	dto := mapInventorySyncTask(&row, nil, nil, markSet{}, time.Now())
@@ -221,6 +233,12 @@ func TestUnknownInventoryFailureNeedsReview(t *testing.T) {
 	require.True(t, dto.UnknownResult)
 	require.True(t, dto.ManualReviewRequired)
 	require.False(t, dto.Retryable)
+	require.False(t, dto.SafeRetry)
+	row.ErrorMessage += " access_token=private"
+	dto = mapInventorySyncTask(&row, nil, nil, markSet{}, time.Now())
+	applyClassification(&dto)
+	require.NotContains(t, dto.ErrorMessage, "private")
+	require.True(t, dto.UnknownResult)
 	require.False(t, dto.SafeRetry)
 	row.ErrorMessage = inventory.UnknownInventoryResult + ": not sent, previous result unresolved"
 	dto = mapInventorySyncTask(&row, nil, nil, markSet{}, time.Now())

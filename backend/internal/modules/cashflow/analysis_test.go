@@ -67,6 +67,18 @@ func TestVerifiedMovementsAndOriginalPeriod(t *testing.T) {
 	require.Equal(t, 1, read().Total)
 	q.Start, q.End, q.Basis, q.View = "2026-02-01", "2026-02-01", "registered", "entries"
 	require.Equal(t, Amounts{"1000", "800", "200"}, read().Currencies[0].Current)
+	for _, basis := range []string{"registered", "actual"} {
+		q.Basis, q.View = basis, "entries"
+		full := read().Currencies[0]
+		q.View = "summary"
+		summary := read()
+		require.Empty(t, summary.Rows)
+		require.Empty(t, summary.Groups)
+		require.Equal(t, full.Current, summary.Currencies[0].Current)
+		require.Equal(t, full.Incoming, summary.Currencies[0].Incoming)
+		require.Equal(t, full.Outgoing, summary.Currencies[0].Outgoing)
+	}
+	q.Basis, q.View = "registered", "entries"
 	docs = append(docs, cashplan.Document{Currency: "CNY", Direction: "in", State: "review"}, cashplan.Document{Currency: "CNY", Direction: "out", State: "blocked"})
 	require.Empty(t, read().Currencies[0].Current.Net)
 }

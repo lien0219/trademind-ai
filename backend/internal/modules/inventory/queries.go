@@ -12,6 +12,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/safefields"
 	platformp "github.com/trademind-ai/trademind/backend/internal/providers/platform"
 	"gorm.io/gorm"
 )
@@ -31,11 +32,13 @@ func (s *Service) taskPage(ctx context.Context, keys *gorm.DB) ([]TaskDTO, error
 		InventorySyncTask      `gorm:"embedded"`
 		Label, Code, StoreName string
 	}
+	const columns = "id,tenant_id,product_id,product_sku_id,publication_id,publication_sku_id,shop_id,platform,task_type," +
+		"status,mode,target_stock,started_at,finished_at,error_message,input,output,created_by,batch_id,batch_no,created_at,updated_at"
 	err := s.DB.WithContext(ctx).Raw(`SELECT t.*,p.title AS label,sk.sku_code AS code,sh.shop_name AS store_name FROM (?) AS t
 		LEFT JOIN products p ON p.id=t.product_id AND p.tenant_id=t.tenant_id AND p.deleted_at IS NULL
 		LEFT JOIN product_skus sk ON sk.id=t.product_sku_id AND sk.product_id=p.id
 		LEFT JOIN shops sh ON sh.id=t.shop_id AND sh.tenant_id=t.tenant_id AND sh.deleted_at IS NULL
-		ORDER BY t.created_at DESC,t.id DESC`, keys.Select("inventory_sync_tasks.*")).Scan(&rows).Error
+		ORDER BY t.created_at DESC,t.id DESC`, keys.Select(columns)).Scan(&rows).Error
 	if err != nil {
 		return nil, err
 	}
@@ -47,15 +50,67 @@ func (s *Service) taskPage(ctx context.Context, keys *gorm.DB) ([]TaskDTO, error
 	return items, nil
 }
 
+// Preserve business keys, SKU codes and complete ID arrays. Historical
+// provider summaries and options may contain nested credentials.
+func syncPayload(raw []byte) any {
+	var data any
+	if len(raw) == 0 || json.Unmarshal(raw, &data) != nil {
+		return nil
+	}
+	return maskSyncSecrets(data)
+}
+
+func maskSyncSecrets(value any) any {
+	switch x := value.(type) {
+	case string:
+		return SyncDiagnostic(x)
+	case []any:
+		for i, child := range x {
+			x[i] = maskSyncSecrets(child)
+		}
+	case map[string]any:
+		for k, child := range x {
+			key := strings.ToLower(strings.TrimSpace(k))
+			sensitive := strings.Contains(key, "token") || strings.Contains(key, "credential")
+			for _, marker := range safefields.DefaultSensitiveKeys {
+				if key == marker || marker != "code" && strings.Contains(key, marker) {
+					sensitive = true
+					break
+				}
+			}
+			if sensitive {
+				x[k] = "****"
+			} else {
+				x[k] = maskSyncSecrets(child)
+			}
+		}
+	}
+	return value
+}
+
+// SyncDiagnostic removes credential-bearing legacy text without losing
+// the review prefix used by inventory, order exceptions and task center.
+func SyncDiagnostic(message string) string {
+	if message == "" {
+		return ""
+	}
+	lower := strings.ToLower(message)
+	for _, marker := range []string{"bearer ", "authorization:", "token=", "token:", "token\"", "cookie:", "cookie=", "password", "api_key", "apikey", "api-key", "secret", "postgres://", "postgresql://", "redis://"} {
+		if strings.Contains(lower, marker) {
+			switch {
+			case strings.HasPrefix(message, blockedByUnknown):
+				return blockedByUnknown
+			case SyncResultUnknown(message):
+				return UnknownInventoryResult
+			default:
+				return "[redacted sensitive content]"
+			}
+		}
+	}
+	return message
+}
+
 func taskToDTO(t *InventorySyncTask, code, ptitle, storeName string) TaskDTO {
-	var input any
-	if len(t.Input) > 0 {
-		_ = json.Unmarshal(t.Input, &input)
-	}
-	var output any
-	if len(t.Output) > 0 {
-		_ = json.Unmarshal(t.Output, &output)
-	}
 	return TaskDTO{
 		ID:               t.ID,
 		ProductID:        t.ProductID,
@@ -73,9 +128,9 @@ func taskToDTO(t *InventorySyncTask, code, ptitle, storeName string) TaskDTO {
 		TargetStock:      t.TargetStock,
 		StartedAt:        t.StartedAt,
 		FinishedAt:       t.FinishedAt,
-		ErrorMessage:     t.ErrorMessage,
-		Input:            input,
-		Output:           output,
+		ErrorMessage:     SyncDiagnostic(t.ErrorMessage),
+		Input:            syncPayload(t.Input),
+		Output:           syncPayload(t.Output),
 		CreatedBy:        t.CreatedBy,
 		BatchID:          t.BatchID,
 		BatchNo:          t.BatchNo,

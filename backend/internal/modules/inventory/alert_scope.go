@@ -67,7 +67,13 @@ const (
  SELECT 1 FROM inventory_sync_tasks newer
  WHERE newer.tenant_id = tf.tenant_id AND newer.shop_id = tf.shop_id AND newer.publication_sku_id = tf.publication_sku_id
  AND newer.created_at > tf.created_at)`
-	failedBindingSQL = "EXISTS (SELECT 1 FROM inventory_sync_tasks tf WHERE " + latestFailureSQL + ")"
+	// Compare maxima once per binding instead of probing for a successor
+	// for every historical failure. Preserve ties and legacy NULL dates.
+	failedBindingSQL = `EXISTS (
+ SELECT MAX(tf.created_at) FROM inventory_sync_tasks tf
+ WHERE tf.tenant_id = ? AND tf.shop_id = b.shop_id AND tf.publication_sku_id = b.id
+ HAVING MAX(CASE WHEN tf.status = ? THEN tf.created_at END) = MAX(tf.created_at)
+ OR MAX(CASE WHEN tf.status = ? AND tf.created_at IS NULL THEN 1 ELSE 0 END) = 1)`
 )
 
 func lowStockSQL(warning string) string {
@@ -141,7 +147,7 @@ func (a alertScope) match(ctx context.Context, s *Service, q AlertsListQuery, po
 		case AlertTypeInventorySyncFailed:
 			bindings = true
 			parts = append(parts, failedBindingSQL)
-			args = append(args, a.tenant, StatusFailed)
+			args = append(args, a.tenant, StatusFailed, StatusFailed)
 		default:
 			parts = append(parts, "FALSE")
 		}

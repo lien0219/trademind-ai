@@ -26,6 +26,16 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// Keep the second detail read aligned with mergeRecoveryExtra. No raw
+// vendor body is needed for these fields on PostgreSQL.
+func syncRecoveryProjection(db *gorm.DB) string {
+	if db.Dialector.Name() != "postgres" {
+		return "output"
+	}
+	return `jsonb_build_object('recoveryStatus',output->'recoveryStatus','userMessage',output->'userMessage',
+		'retryAttempts',output->'retryAttempts','lastErrorCode',output->'lastErrorCode','technicalCode',output->'technicalCode') AS output`
+}
+
 func adminFromGin(c *gin.Context) *uuid.UUID {
 	if v, ok := c.Get(ctxkey.AdminID); ok {
 		if s, ok := v.(string); ok {
@@ -71,7 +81,7 @@ func (s *Service) unifiedOne(ctx context.Context, tenantID int64, taskType strin
 		return mapImageTask(&row, titles, ms, now), nil
 	case TaskTypeOrderSync:
 		var row ordersync.OrderSyncTask
-		if err := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
+		if err := syncListColumns(s.DB.WithContext(ctx), taskType).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
 		names, err := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
@@ -105,7 +115,7 @@ func (s *Service) unifiedOne(ctx context.Context, tenantID int64, taskType strin
 		return mapProductPublishTask(&row, names, titles, ms, now), nil
 	case TaskTypeInventorySync:
 		var row inventory.InventorySyncTask
-		if err := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
+		if err := syncListColumns(s.DB.WithContext(ctx), taskType).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
 		names, err := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
@@ -234,12 +244,14 @@ func (s *Service) GetFailureDetail(c *gin.Context, taskTypeRaw string, id uuid.U
 		}
 	case TaskTypeOrderSync:
 		var row ordersync.OrderSyncTask
-		if err := s.DB.WithContext(ctx).First(&row, "id = ?", id).Error; err == nil {
-			out.Extra["mode"] = row.Mode
-			out.Extra["successCount"] = row.SuccessCount
-			out.Extra["failedCount"] = row.FailedCount
-			mergeRecoveryExtra(out.Extra, row.Output)
+		if err := s.DB.WithContext(ctx).Select("mode,success_count,failed_count,"+syncRecoveryProjection(s.DB)).
+			Where("id=? AND tenant_id=? AND shop_id=? AND lock_version=? AND status=?", id, tenantID, base.ShopID, base.LeaseVersion, base.Status).First(&row).Error; err != nil {
+			return nil, err
 		}
+		out.Extra["mode"] = row.Mode
+		out.Extra["successCount"] = row.SuccessCount
+		out.Extra["failedCount"] = row.FailedCount
+		mergeRecoveryExtra(out.Extra, row.Output)
 	case TaskTypeCustomerMessageSync:
 		var row customersync.CustomerMessageSyncTask
 		if err := s.DB.WithContext(ctx).First(&row, "id = ?", id).Error; err == nil {
@@ -260,7 +272,12 @@ func (s *Service) GetFailureDetail(c *gin.Context, taskTypeRaw string, id uuid.U
 		}
 	case TaskTypeInventorySync:
 		var row inventory.InventorySyncTask
-		if err := s.DB.WithContext(ctx).Where("id=? AND tenant_id=? AND shop_id=? AND lock_version=? AND status=?", id, tenantID, base.ShopID, base.LeaseVersion, base.Status).First(&row).Error; err != nil {
+		columns := "target_stock,product_id,batch_id,product_sku_id"
+		includeRecovery := !base.ManualReviewRequired && base.Status != inventory.StatusPending && base.Status != inventory.StatusRunning
+		if includeRecovery {
+			columns += "," + syncRecoveryProjection(s.DB)
+		}
+		if err := s.DB.WithContext(ctx).Select(columns).Where("id=? AND tenant_id=? AND shop_id=? AND lock_version=? AND status=?", id, tenantID, base.ShopID, base.LeaseVersion, base.Status).First(&row).Error; err != nil {
 			return nil, err
 		}
 		out.Extra["targetStock"] = row.TargetStock
@@ -268,7 +285,7 @@ func (s *Service) GetFailureDetail(c *gin.Context, taskTypeRaw string, id uuid.U
 		if row.BatchID != nil {
 			out.Extra["batchId"] = row.BatchID.String()
 		}
-		if !base.ManualReviewRequired && row.Status != inventory.StatusPending && row.Status != inventory.StatusRunning {
+		if includeRecovery {
 			mergeRecoveryExtra(out.Extra, row.Output)
 		}
 		if row.ProductSKUID != nil {

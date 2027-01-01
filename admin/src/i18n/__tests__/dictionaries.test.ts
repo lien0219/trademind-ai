@@ -27,6 +27,15 @@ function collectNames(items: any[]): string[] {
 }
 
 describe('six-language navigation coverage', () => {
+  it('round trips separators, empty cells and multiline translations without shifting rows', () => {
+    const rows = { '^': ['^a', '', 'a\nb', '"', '한'], end: ['b', 'c', '', 'd', ''] };
+    const lookup = columnLookup(packCatalog(rows));
+    for (const [key, values] of Object.entries(rows)) {
+      expect(values.map((_, column) => lookup(key, column))).toEqual(values);
+    }
+    expect(columnLookup(packCatalog({}))('', 0)).toBeUndefined();
+  });
+
   it('preserves every business translation through production packing and repeated locale switches', () => {
     const rows = businessCatalog();
     const lookup = columnLookup(packCatalog(rows));

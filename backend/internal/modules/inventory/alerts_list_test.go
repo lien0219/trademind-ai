@@ -474,6 +474,8 @@ type fakeInventoryQueue struct {
 	calls    int
 	depth    int64
 	probeErr error
+	reserved []string
+	scanErr  error
 	onPush   func() error
 }
 
@@ -483,6 +485,14 @@ func (*fakeInventoryQueue) ProcessPipelineHook(next redis.ProcessPipelineHook) r
 }
 func (q *fakeInventoryQueue) ProcessHook(_ redis.ProcessHook) redis.ProcessHook {
 	return func(_ context.Context, cmd redis.Cmder) error {
+		if cmd.Name() == "scan" {
+			cmd.(*redis.ScanCmd).SetVal([]string{"inventory:sync:tasks:processing:slot"}, 0)
+			return q.scanErr
+		}
+		if cmd.Name() == "lrange" {
+			cmd.(*redis.StringSliceCmd).SetVal(q.reserved)
+			return nil
+		}
 		if cmd.Name() == "llen" {
 			cmd.(*redis.IntCmd).SetVal(q.depth)
 			return q.probeErr
@@ -560,6 +570,15 @@ func TestInventoryRetryGroupRollsBackStaleSelectionAndTracksDispatch(t *testing.
 	require.NoError(t, db.Model(&InventorySyncTask{}).Where("batch_id=? AND status=?", next.ID, StatusPending).Count(&count).Error)
 	require.EqualValues(t, 2, count)
 	queue.probeErr = nil
+	queue.scanErr = context.DeadlineExceeded
+	require.ErrorIs(t, svc.RecoverPending(ctx, time.Now().Add(time.Minute)), context.DeadlineExceeded)
+	queue.scanErr = nil
+	queue.reserved = []string{fmt.Sprintf(`{"taskId":%q,"version":1}`, moved[0].ID.String())}
+	require.NoError(t, svc.RecoverPending(ctx, time.Now().Add(time.Minute)))
+	var remaining []uuid.UUID
+	require.NoError(t, db.Model(&InventorySyncTask{}).Where("status=?", StatusPending).Pluck("id", &remaining).Error)
+	require.Equal(t, []uuid.UUID{moved[0].ID}, remaining)
+	queue.reserved = nil
 	require.NoError(t, svc.RecoverPending(ctx, time.Now().Add(time.Minute)))
 	require.Equal(t, 3, queue.calls)
 	var final InventorySyncBatch
@@ -567,6 +586,40 @@ func TestInventoryRetryGroupRollsBackStaleSelectionAndTracksDispatch(t *testing.
 	require.Equal(t, 3, final.FailedCount)
 	require.Nil(t, final.StartedAt)
 	require.NotNil(t, final.FinishedAt)
+}
+
+func TestInventoryReservationsDoNotStarveTheNextTenant(t *testing.T) {
+	db := newInventoryAlertsTestDB(t)
+	queue := &fakeInventoryQueue{}
+	client := redis.NewClient(&redis.Options{Addr: "invalid.invalid:0"})
+	client.AddHook(queue)
+	t.Cleanup(func() { require.NoError(t, client.Close()) })
+	svc := Service{DB: db, QueueEnabled: true, Redis: &rdb.Client{Client: client}}
+	for i := range 51 {
+		task := InventorySyncTask{TenantID: 7, ShopID: uuid.New(), ProductID: uuid.New(), Status: StatusPending}
+		task.UpdatedAt = time.Date(2025, 1, 1, 0, i, 0, 0, time.UTC)
+		if i == 50 {
+			task.TenantID = 8
+		}
+		require.NoError(t, db.Create(&task).Error)
+		if i < 50 {
+			queue.reserved = append(queue.reserved, fmt.Sprintf(`{"taskId":%q}`, task.ID.String()))
+		}
+	}
+	cutoff := time.Date(2025, 1, 2, 0, 0, 0, 0, time.UTC)
+	reservations := queue.reserved
+	queue.reserved = make([]string, 257)
+	require.Error(t, svc.RecoverPending(t.Context(), cutoff))
+	var n int64
+	require.NoError(t, db.Model(&InventorySyncTask{}).Where("status=?", StatusPending).Count(&n).Error)
+	require.EqualValues(t, 51, n)
+	queue.reserved = reservations
+	require.NoError(t, svc.RecoverPending(t.Context(), cutoff))
+	require.NoError(t, db.Model(&InventorySyncTask{}).Where("tenant_id=? AND status=?", 7, StatusPending).Count(&n).Error)
+	require.EqualValues(t, 50, n)
+	require.NoError(t, db.Model(&InventorySyncTask{}).Where("tenant_id=? AND status=?", 8, StatusFailed).Count(&n).Error)
+	require.EqualValues(t, 1, n)
+	require.Zero(t, queue.calls)
 }
 
 func TestLostInventoryPushReplyCannotFailClaimedVersion(t *testing.T) {
@@ -616,6 +669,9 @@ func TestInventoryLeaseGuardsSideEffectsAndDelayedDelivery(t *testing.T) {
 	}
 	require.ErrorIs(t, finish(func(*gorm.DB) error { return failure }), failure)
 	require.NoError(t, svc.validateInventoryLease(ctx, task.ID, "owner", claim))
+	require.NoError(t, db.Model(&task).UpdateColumn("target_stock", 12).Error)
+	require.ErrorIs(t, finish(nil), tasklease.ErrLeaseLost)
+	require.NoError(t, db.Model(&task).UpdateColumn("target_stock", row.TargetStock).Error)
 	require.NoError(t, db.Model(&task).Update("locked_until", time.Now().UTC().Add(-time.Minute)).Error)
 	called := false
 	require.ErrorIs(t, finish(func(*gorm.DB) error { called = true; return nil }), tasklease.ErrLeaseLost)
@@ -627,6 +683,10 @@ func TestInventoryLeaseGuardsSideEffectsAndDelayedDelivery(t *testing.T) {
 	require.Error(t, claimSyncRetry(db, recovered, nil))
 	require.NoError(t, db.Model(&task).Updates(map[string]any{"status": StatusSuccess, "lock_version": claim.LeaseVersion + 1}).Error)
 	require.ErrorIs(t, finish(nil), tasklease.ErrLeaseLost)
+	err = svc.finishUnknown(ctx, row, "owner", claim, "provider accepted, local persistence unconfirmed")
+	require.ErrorIs(t, err, tasklease.ErrLeaseLost)
+	require.True(t, SyncResultUnknown(SyncDispatchMessage(err)))
+	require.Contains(t, SyncDispatchMessage(err), task.ID.String())
 	require.NoError(t, svc.RecoverLeaseExpired(ctx, task.ID))
 	require.NoError(t, db.First(&recovered, "id=?", task.ID).Error)
 	require.Equal(t, StatusSuccess, recovered.Status)
@@ -678,6 +738,8 @@ func TestInventoryDispatchCancelledOnlyClosesUnclaimedVersions(t *testing.T) {
 	require.Equal(t, 1, actual.FailedCount)
 	require.True(t, inventoryOutcomeUncertain(errors.New("connection reset by peer")))
 	require.False(t, inventoryOutcomeUncertain(errors.New("permission denied")))
+	require.True(t, inventoryOutcomeUncertain(errors.New("HTTP status 502")))
+	require.True(t, inventoryOutcomeUncertain(errors.New("json: cannot unmarshal string")))
 }
 
 func TestInventoryMockBatchCommitsMirrorOnceOnDuplicateDelivery(t *testing.T) {
@@ -858,6 +920,13 @@ func TestInventoryAttemptGuardsSiblingTaskAndReopenedBatch(t *testing.T) {
 	require.False(t, SyncResultUnknown(blocked.ErrorMessage))
 	require.True(t, SyncNeedsReview(blocked.ErrorMessage))
 	require.ErrorContains(t, claimSyncRetry(db, blocked, nil), UnknownInventoryResult)
+	next := InventorySyncBatch{TenantID: 7, BatchNo: "review", Source: BatchSourceManual, Status: BatchStatusRunning, TotalCount: 1, PendingCount: 1}
+	require.NoError(t, db.Create(&next).Error)
+	sibling := InventorySyncTask{TenantID: 7, ShopID: store, BatchID: &next.ID, ProductID: rows[1].ProductID, PublicationSKUID: &line.ID, Status: StatusPending}
+	require.NoError(t, db.Create(&sibling).Error)
+	err = svc.dispatchInventoryBatch(ctx, next, []InventorySyncTask{sibling}, nil, false)
+	require.ErrorIs(t, err, errListingUncertain)
+	require.Contains(t, SyncDispatchMessage(err), blockedByUnknown+": inventory batch "+next.ID.String()+" committed, dispatched 0/1")
 	var final InventorySyncBatch
 	require.NoError(t, db.First(&final, "id=?", b.ID).Error)
 	require.Equal(t, 2, final.TotalCount)
@@ -865,6 +934,18 @@ func TestInventoryAttemptGuardsSiblingTaskAndReopenedBatch(t *testing.T) {
 	require.Zero(t, final.PendingCount+final.RunningCount+final.SkippedCount+final.SuccessCount)
 	require.NotNil(t, final.StartedAt)
 	require.NotNil(t, final.FinishedAt)
+}
+
+func TestInventoryTaskDetailsMaskNestedCredentialsAndPreserveBusinessFields(t *testing.T) {
+	task := InventorySyncTask{Input: []byte(`{"options":[{"token":"private","shopId":"store"}]}`),
+		Output: []byte(`{"skuCode":"SKU-A","appliedStock":0,"providerSummary":{"accessToken":"private"}}`)}
+	row := taskToDTO(&task, "", "", "")
+	require.NotContains(t, fmt.Sprint(row.Input, row.Output), "private")
+	require.Contains(t, fmt.Sprint(row.Input), "store")
+	require.Contains(t, fmt.Sprint(row.Output), "SKU-A")
+	require.Contains(t, string(task.Output), "private")
+	require.Equal(t, blockedByUnknown, SyncDiagnostic(blockedByUnknown+": Bearer private"))
+	require.Equal(t, UnknownInventoryResult, SyncDiagnostic(UnknownInventoryResult+": https://example.invalid/?access_token=private"))
 }
 
 func TestBatchTerminalRecountPreservesSkipsAndCancellation(t *testing.T) {
@@ -885,6 +966,15 @@ func TestBatchTerminalRecountPreservesSkipsAndCancellation(t *testing.T) {
 	require.Equal(t, 1, final.SkippedCount)
 	require.Zero(t, final.PendingCount+final.RunningCount)
 	require.NoError(t, db.Model(&batch).Updates(map[string]any{"status": BatchStatusRunning, "running_count": 1, "pending_count": 1, "success_count": 0, "failed_count": 0, "finished_at": nil}).Error)
+	view, err := (&Service{DB: db}).GetInventorySyncBatch(t.Context(), 7, batch.ID, 0)
+	require.NoError(t, err)
+	require.Equal(t, BatchStatusPartialSuccess, view.Status)
+	require.Equal(t, 1, view.SuccessCount)
+	require.Equal(t, 1, view.FailedCount)
+	require.Equal(t, 1, view.SkippedCount)
+	var persisted InventorySyncBatch
+	require.NoError(t, db.First(&persisted, "id=?", batch.ID).Error)
+	require.Equal(t, BatchStatusRunning, persisted.Status)
 	recounted, err := reconcileInventorySyncBatch(db, 7, batch.ID, StatusRunning, StatusSuccess)
 	require.NoError(t, err)
 	require.NotNil(t, recounted)

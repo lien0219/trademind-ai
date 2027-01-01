@@ -166,9 +166,12 @@ func analyze(ctx context.Context, a Scope, q Query, now time.Time, docs []cashpl
 		if st == nil {
 			return nil, errConflict
 		}
-		base := describe(d)
+		// The summary still verifies every movement, but never emits rows,
+		// groups or a trend. Only the due date is needed for cycle stats.
+		base := Detail{Due: d.Due}
 		var g *Group
 		if q.View != "summary" {
+			base = describe(d)
 			key := base.Dimension
 			if q.Group == "party" {
 				if d.Direction == "in" {
@@ -198,20 +201,25 @@ func analyze(ctx context.Context, a Scope, q Query, now time.Time, docs []cashpl
 			if err := ctx.Err(); err != nil {
 				return nil, err
 			}
+			if m.Reversal != "" && q.View != "reversed" {
+				continue
+			}
 			r := base
-			r.EntryID = m.ID.String()
-			r.Reference = m.Reference
-			r.Actor = m.Actor.String()
 			r.Amount = units(d, m.Amount)
 			r.OccurredOn = m.OccurredOn
-			r.Reversal = m.Reversal
-			r.CreatedAt = m.CreatedAt.UTC().Format("2006-01-02T15:04:05.000000000Z")
 			r.Cycle = cycle(d, m)
 			r.date = m.OccurredOn
 			if q.Basis == "registered" {
-				r.date = r.CreatedAt[:10]
+				r.date = m.CreatedAt.UTC().Format(time.DateOnly)
 			}
 			inRange := r.date >= q.Start && r.date <= q.End
+			if q.View == "missing" && m.OccurredOn == "" || inRange && (q.View == "entries" || q.View == "reversed") {
+				r.EntryID = m.ID.String()
+				r.Reference = m.Reference
+				r.Actor = m.Actor.String()
+				r.Reversal = m.Reversal
+				r.CreatedAt = m.CreatedAt.UTC().Format("2006-01-02T15:04:05.000000000Z")
+			}
 			if m.Reversal != "" {
 				if q.View == "reversed" && inRange {
 					out.Rows = append(out.Rows, r)

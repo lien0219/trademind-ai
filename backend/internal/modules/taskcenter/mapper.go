@@ -355,7 +355,7 @@ func parseRecoveryStatusFromOutput(raw datatypes.JSON) string {
 		return ""
 	}
 	if v, ok := m["recoveryStatus"].(string); ok {
-		return strings.TrimSpace(v)
+		return inventory.SyncDiagnostic(strings.TrimSpace(v))
 	}
 	return ""
 }
@@ -368,8 +368,13 @@ func mergeRecoveryExtra(extra map[string]any, raw datatypes.JSON) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return
 	}
+	// Recovery metadata is scalar. A legacy object under a recognized
+	// field name must not forward a nested provider payload to the UI.
 	for _, key := range []string{"recoveryStatus", "userMessage", "retryAttempts", "lastErrorCode", "technicalCode"} {
-		if v, ok := m[key]; ok && v != nil {
+		switch v := m[key].(type) {
+		case string:
+			extra[key] = inventory.SyncDiagnostic(v)
+		case float64:
 			extra[key] = v
 		}
 	}
@@ -400,7 +405,7 @@ func mapInventorySyncTask(row *inventory.InventorySyncTask, shopNames map[uuid.U
 		Status:           row.Status,
 		NormalizedStatus: norm,
 		Retryable:        norm == NormFailed && !inventory.SyncNeedsReview(row.ErrorMessage),
-		ErrorMessage:     truncateRunes(row.ErrorMessage, maxErrorMessageLen),
+		ErrorMessage:     truncateRunes(inventory.SyncDiagnostic(row.ErrorMessage), maxErrorMessageLen),
 		CreatedAt:        row.CreatedAt,
 		UpdatedAt:        row.UpdatedAt,
 		StartedAt:        row.StartedAt,

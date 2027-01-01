@@ -23,6 +23,8 @@ func Open(cfg *config.Config) (*Client, error) {
 		Addr:     cfg.Redis.Addr,
 		Password: cfg.Redis.Password,
 		DB:       cfg.Redis.DB,
+		// Honor per-operation deadlines during socket reads and writes too.
+		ContextTimeoutEnabled: true,
 	})
 
 	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)

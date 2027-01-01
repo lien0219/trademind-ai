@@ -19,6 +19,34 @@ import (
 	"gorm.io/gorm/clause"
 )
 
+// Reuse the same bucket rules for a locked transition and a read-only
+// detail snapshot. Skips have no task rows and cannot be reconstructed.
+func recountBatchTasks(tx *gorm.DB, b *InventorySyncBatch) error {
+	var rows []struct {
+		Status string
+		N      int
+	}
+	if err := tx.Model(&InventorySyncTask{}).Select("status, COUNT(*) AS n").Where("tenant_id=? AND batch_id=?", b.TenantID, b.ID).Group("status").Scan(&rows).Error; err != nil {
+		return err
+	}
+	b.PendingCount, b.RunningCount, b.SuccessCount, b.FailedCount = 0, 0, 0, 0
+	for _, r := range rows {
+		switch r.Status {
+		case StatusPending:
+			b.PendingCount += r.N
+		case StatusRunning:
+			b.RunningCount += r.N
+		case StatusSuccess:
+			b.SuccessCount += r.N
+		case StatusFailed, StatusCancelled:
+			b.FailedCount += r.N
+		default:
+			return fmt.Errorf("inventory: unrecognized batch task status")
+		}
+	}
+	return nil
+}
+
 // Task rows are locked before batches. A membership change recounts each
 // affected batch once, in UUID order. Nonterminal transitions use deltas.
 func reconcileInventorySyncBatch(tx *gorm.DB, tenant int64, id uuid.UUID, from, to string) (*InventorySyncBatch, error) {
@@ -52,32 +80,11 @@ func reconcileInventorySyncBatch(tx *gorm.DB, tenant int64, id uuid.UUID, from, 
 		recount = len(live) == 0
 	}
 	if recount {
-		var rows []struct {
-			Status string
-			N      int
-		}
-		if err := tx.Model(&InventorySyncTask{}).Select("status, COUNT(*) AS n").Where("tenant_id=? AND batch_id=?", tenant, id).Group("status").Scan(&rows).Error; err != nil {
+		if err := recountBatchTasks(tx, &b); err != nil {
 			return nil, err
 		}
-		for _, n := range counts {
-			*n = 0
-		}
-		for _, r := range rows {
-			if r.Status == StatusCancelled {
-				b.FailedCount += r.N
-				continue
-			}
-			if counts[r.Status] == nil {
-				return nil, fmt.Errorf("inventory: unrecognized batch task status")
-			}
-			*counts[r.Status] += r.N
-		}
 	}
-	b.TotalCount = b.PendingCount + b.RunningCount + b.SuccessCount + b.FailedCount + b.SkippedCount
-	b.Status = deriveInventorySyncBatchStatus(b.PendingCount, b.RunningCount, b.SuccessCount, b.FailedCount)
-	if b.TotalCount == 0 {
-		b.Status = BatchStatusCancelled
-	}
+	setBatchStatus(&b)
 	now := time.Now().UTC()
 	wasActive := before == BatchStatusPending || before == BatchStatusRunning
 	if b.Status == BatchStatusRunning {
@@ -92,7 +99,7 @@ func reconcileInventorySyncBatch(tx *gorm.DB, tenant int64, id uuid.UUID, from, 
 	if b.StartedAt == nil && b.RunningCount > 0 {
 		b.StartedAt = &now
 	}
-	out, err := json.Marshal(map[string]any{"pending": b.PendingCount, "running": b.RunningCount, "success": b.SuccessCount, "failed": b.FailedCount, "status": b.Status})
+	out, err := json.Marshal(batchProgress(&b))
 	if err != nil {
 		return nil, err
 	}
@@ -111,11 +118,28 @@ func reconcileInventorySyncBatch(tx *gorm.DB, tenant int64, id uuid.UUID, from, 
 	return nil, nil
 }
 
+func setBatchStatus(b *InventorySyncBatch) {
+	b.TotalCount = b.PendingCount + b.RunningCount + b.SuccessCount + b.FailedCount + b.SkippedCount
+	b.Status = deriveInventorySyncBatchStatus(b.PendingCount, b.RunningCount, b.SuccessCount, b.FailedCount)
+	if b.TotalCount == 0 {
+		b.Status = BatchStatusCancelled
+	}
+}
+
+func batchProgress(b *InventorySyncBatch) map[string]any {
+	return map[string]any{"pending": b.PendingCount, "running": b.RunningCount, "success": b.SuccessCount, "failed": b.FailedCount, "status": b.Status}
+}
+
 func (s *Service) syncAudit(ctx context.Context, opts operationlog.WriteOpts) {
 	if s.OpLog == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 2*time.Second)
+	// Keep the shared recovery deadline across rows. An already cancelled
+	// caller gets one bounded chance to record the committed operation.
+	if ctx.Err() != nil {
+		ctx = context.WithoutCancel(ctx)
+	}
+	ctx, cancel := context.WithTimeout(ctx, 2*time.Second)
 	defer cancel()
 	opts.RequestID = logging.RequestIDFromContext(ctx)
 	if err := s.OpLog.WriteBackground(ctx, opts); err != nil {
@@ -222,14 +246,15 @@ func (s *Service) dispatchInventoryBatch(ctx context.Context, b InventorySyncBat
 		action = "inventory.sync_batch.retry_failed"
 	}
 	var first error
+	var review string
 	var accepted int
 	for i, t := range tasks {
 		if ctx.Err() != nil {
 			// No send was attempted for the suffix. One bounded transaction
 			// invalidates these exact versions without touching claimed rows.
-			first = ctx.Err()
+			first = errors.Join(first, ctx.Err())
 			if err := s.cancelUndispatched(ctx, b, tasks[i:]); err != nil {
-				first = fmt.Errorf("cancelled, pending cleanup unconfirmed")
+				first = errors.Join(first, fmt.Errorf("cancelled, pending cleanup unconfirmed"))
 				slog.WarnContext(ctx, "inventory_sync_batch_cleanup_failed", "batchId", b.ID, "remaining", len(tasks)-i)
 			}
 			break
@@ -242,8 +267,15 @@ func (s *Service) dispatchInventoryBatch(ctx context.Context, b InventorySyncBat
 		}
 		if err == nil {
 			accepted++
-		} else if first == nil {
-			first = err
+		} else {
+			if first == nil {
+				first = err
+			}
+			if SyncResultUnknown(err.Error()) {
+				review = UnknownInventoryResult
+			} else if review == "" && SyncNeedsReview(err.Error()) {
+				review = blockedByUnknown
+			}
 		}
 	}
 	status := "success"
@@ -253,7 +285,11 @@ func (s *Service) dispatchInventoryBatch(ctx context.Context, b InventorySyncBat
 	s.syncAudit(ctx, operationlog.WriteOpts{TenantID: b.TenantID, AdminUserID: admin, Action: action, Resource: "inventory_sync_batch", ResourceID: b.ID.String(), Status: status,
 		Message: fmt.Sprintf("committed=%d dispatched=%d unconfirmedOrFailed=%d skipped=%d", len(tasks), accepted, len(tasks)-accepted, b.SkippedCount)})
 	if first != nil {
-		return &committedSyncError{message: fmt.Sprintf("inventory batch %s committed, dispatched %d/%d, check task results before retry", b.ID, accepted, len(tasks)), cause: first}
+		message := fmt.Sprintf("inventory batch %s committed, dispatched %d/%d, check task results before retry", b.ID, accepted, len(tasks))
+		if review != "" {
+			message = review + ": " + message
+		}
+		return &committedSyncError{message: message, cause: first}
 	}
 	return nil
 }

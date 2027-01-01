@@ -824,6 +824,25 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	}
 	require.Equal(t, 1, historyReads)
 	require.Equal(t, 1, recounts)
+	// Keep the sparse 513-ID sample above comparable to earlier runs. Now
+	// exercise the same parameter shape with 513 real hits, including 511
+	// local-only SKUs which must survive the outer join to live listings.
+	added := make([]product.ProductSKU, len(fixedIDs)-len(skus))
+	for i := range added {
+		added[i] = product.ProductSKU{ProductID: skus[0].ProductID, SKUCode: fmt.Sprintf("dense-%03d", i)}
+		added[i].ID = uuid.MustParse(fixedIDs[i+len(skus)])
+	}
+	require.NoError(t, db.CreateInBatches(&added, 64).Error)
+	require.NoError(t, db.Exec("ANALYZE product_skus").Error)
+	queries, record = nil, true
+	dense, err := svc.PreviewStockSettingsBatch(t.Context(), tenant, inventory.StockSettingsBatchPreviewBody{IncludeNormal: true, ProductSKUIDs: fixedIDs, PageSize: 1})
+	record = false
+	require.NoError(t, err)
+	require.EqualValues(t, len(fixedIDs), dense.MatchedCount)
+	require.NotEqual(t, fixed.ScopeDigest, dense.ScopeDigest)
+	require.Len(t, queries, 2)
+	require.Less(t, len(queries[0].args), 100)
+	explain(queries[0], "threshold_dense_ids", len(bindings)+len(added), []string{"product_skus", "product_publication_skus"}, []string{"inventory_sync_tasks", "inventory_change_logs"})
 	require.Zero(t, pool.Stats().InUse)
 }
 
@@ -859,6 +878,7 @@ func TestInventoryPostgresOverlappingThresholdsRollbackEntireSelection(t *testin
 	db := postgrestest.Require(t).DB
 	require.NoError(t, database.AutoMigrate(db))
 	const tenant = int64(910305)
+	require.NoError(t, db.Create(&admin.Tenant{ID: tenant, Code: "inventory-overlap", Name: "Inventory overlap", Status: admin.TenantActive}).Error)
 	item, skus := seedInventoryTenantSKUs(t, db, tenant, "OVERLAP")
 	third := product.ProductSKU{ProductID: item.ID, SKUCode: "INVPG-THIRD", Stock: skus[0].Stock}
 	require.NoError(t, db.Create(&third).Error)
@@ -879,10 +899,11 @@ func TestInventoryPostgresOverlappingThresholdsRollbackEntireSelection(t *testin
 		security.SetGin(c, &security.TenantContext{TenantID: tenant, UserID: actor, AuthSource: security.AuthSourceAccessToken})
 		return c, rec
 	}
+	actors := [2]uuid.UUID{uuid.New(), uuid.New()}
 	var requests [2]*gin.Context
 	var responses [2]*httptest.ResponseRecorder
 	for i := range requests {
-		actor := uuid.New()
+		actor := actors[i]
 		require.NoError(t, db.Create(&admin.AdminUser{Base: model.Base{ID: actor}, TenantID: tenant, Username: admin.NewInternalUsername(), PasswordHash: "test", Role: admin.RoleAdmin, Status: admin.StatusActive}).Error)
 		require.NoError(t, db.Create(&admin.TenantMembership{TenantID: tenant, UserID: actor, Role: admin.RoleAdmin, Status: admin.MembershipActive}).Error)
 		filter := inventory.StockSettingsBatchPreviewBody{IncludeNormal: true,
@@ -909,7 +930,8 @@ func TestInventoryPostgresOverlappingThresholdsRollbackEntireSelection(t *testin
 	}
 	close(start)
 	workers.Wait()
-	require.ElementsMatch(t, []int{http.StatusOK, http.StatusBadRequest}, []int{responses[0].Code, responses[1].Code})
+	require.ElementsMatch(t, []int{http.StatusOK, http.StatusBadRequest}, []int{responses[0].Code, responses[1].Code},
+		"overlapping writes: %s / %s", responses[0].Body.String(), responses[1].Body.String())
 	var shared product.ProductSKU
 	require.NoError(t, db.First(&shared, "id=?", skus[1].ID).Error)
 	require.Equal(t, skus[1].Stock, shared.Stock)
@@ -927,6 +949,19 @@ func TestInventoryPostgresOverlappingThresholdsRollbackEntireSelection(t *testin
 			require.Equal(t, original.SafetyStock, got.SafetyStock)
 		}
 	}
+	// Both preflight and write must resolve the current membership, even
+	// when an earlier request populated the user's permission cache.
+	require.NoError(t, db.Model(&admin.TenantMembership{}).Where("tenant_id=? AND user_id=?", tenant, actors[0]).
+		Update("status", admin.MembershipDisabled).Error)
+	c, rec := request(actors[0], "preview", inventory.StockSettingsBatchPreviewBody{IncludeNormal: true})
+	handler.BatchPreviewStockSettings(c)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	c, rec = request(actors[0], "update", inventory.StockSettingsBatchUpdateBody{Confirm: true, ConfirmAll: true})
+	handler.BatchUpdateStockSettings(c)
+	require.Equal(t, http.StatusForbidden, rec.Code)
+	var audits int64
+	require.NoError(t, db.Model(&operationlog.OperationLog{}).Where("tenant_id=? AND action=?", tenant, "inventory.stock_alert.batch_update").Count(&audits).Error)
+	require.EqualValues(t, 1, audits)
 }
 
 func TestInventoryPostgresThresholdRaceAndConcurrentRecovery(t *testing.T) {

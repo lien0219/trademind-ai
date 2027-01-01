@@ -44,22 +44,27 @@ func checkLedgerRead(t *testing.T, db *gorm.DB, table string, rows int, read fun
 func checkDashboardPlan(t *testing.T, raw []byte, name string, rows int, required, excluded []string) {
 	t.Helper()
 	type node struct {
-		Removed     float64 `json:"Rows Removed by Filter"`
-		JoinRemoved float64 `json:"Rows Removed by Join Filter"`
-		SortSpace   int     `json:"Sort Space Used"`
-		TempRead    int     `json:"Temp Read Blocks"`
-		Type        string  `json:"Node Type"`
-		Relation    string  `json:"Relation Name"`
-		Rows        float64 `json:"Actual Rows"`
-		Loops       float64 `json:"Actual Loops"`
-		Reads       int     `json:"Shared Read Blocks"`
-		Hits        int     `json:"Shared Hit Blocks"`
-		Temp        int     `json:"Temp Written Blocks"`
-		Plans       []node
+		Width         int     `json:"Plan Width"`
+		Join          string  `json:"Join Type"`
+		SortSpaceType string  `json:"Sort Space Type"`
+		HashBatches   int     `json:"Hash Batches"`
+		Removed       float64 `json:"Rows Removed by Filter"`
+		JoinRemoved   float64 `json:"Rows Removed by Join Filter"`
+		SortSpace     int     `json:"Sort Space Used"`
+		TempRead      int     `json:"Temp Read Blocks"`
+		Type          string  `json:"Node Type"`
+		Relation      string  `json:"Relation Name"`
+		Rows          float64 `json:"Actual Rows"`
+		Loops         float64 `json:"Actual Loops"`
+		Reads         int     `json:"Shared Read Blocks"`
+		Hits          int     `json:"Shared Hit Blocks"`
+		Temp          int     `json:"Temp Written Blocks"`
+		Plans         []node
 	}
 	var plans []struct {
-		Plan    node
-		Elapsed float64 `json:"Execution Time"`
+		Plan     node
+		Planning float64 `json:"Planning Time"`
+		Elapsed  float64 `json:"Execution Time"`
 	}
 	require.NoError(t, json.Unmarshal(raw, &plans))
 	require.Len(t, plans, 1)
@@ -68,9 +73,26 @@ func checkDashboardPlan(t *testing.T, raw []byte, name string, rows int, require
 	relations := map[string]bool{}
 	var scanned float64
 	var sorts, sortKB, scans, indexScans, seqScans int
+	var joins, nestedLoops, hashes, merges, aggregates, diskSorts, maxHashBatches int
+	var allFiltered, maxScanLoops float64
 	var loops, removed, joinRemoved float64
 	var visit func(node)
 	visit = func(n node) {
+		allFiltered += n.Removed * n.Loops
+		maxHashBatches = max(maxHashBatches, n.HashBatches)
+		if n.Join != "" {
+			joins++
+		}
+		switch n.Type {
+		case "Nested Loop":
+			nestedLoops++
+		case "Hash Join":
+			hashes++
+		case "Merge Join":
+			merges++
+		case "Aggregate":
+			aggregates++
+		}
 		joinRemoved += n.JoinRemoved * n.Loops
 		if n.Relation != "" {
 			relations[n.Relation] = true
@@ -81,12 +103,16 @@ func checkDashboardPlan(t *testing.T, raw []byte, name string, rows int, require
 				seqScans++
 			}
 			loops += n.Loops
+			maxScanLoops = max(maxScanLoops, n.Loops)
 			removed += n.Removed * n.Loops
 			scanned += n.Rows * n.Loops
 		}
 		if n.Type == "Sort" || n.Type == "Incremental Sort" {
 			sorts++
 			sortKB += n.SortSpace
+			if n.SortSpaceType == "Disk" {
+				diskSorts++
+			}
 		}
 		for _, child := range n.Plans {
 			visit(child)
@@ -102,6 +128,8 @@ func checkDashboardPlan(t *testing.T, raw []byte, name string, rows int, require
 	}
 	line := fmt.Sprintf("dashboard aggregate %s scans %d loops %.0f rows x loops %.0f filtered %.0f sorts %d sort_KB %d shared hits %d reads %d temp read %d written %d elapsed_ms %.3f", name, scans, loops, scanned, removed, sorts, sortKB, root.Hits, root.Reads, root.TempRead, root.Temp, plans[0].Elapsed)
 	line += fmt.Sprintf(" seq_scans %d index_scans %d root_rows %.0f join_filtered %.0f", seqScans, indexScans, root.Rows, joinRemoved)
+	line += fmt.Sprintf(" planning_ms %.3f estimated_width %d joins %d nested %d hash %d merge %d aggregates %d max_scan_loops %.0f all_filtered %.0f disk_sorts %d max_hash_batches %d",
+		plans[0].Planning, root.Width, joins, nestedLoops, hashes, merges, aggregates, maxScanLoops, allFiltered, diskSorts, maxHashBatches)
 	t.Log(line)
 	// go test suppresses successful logs. Publish only fixed labels and numeric
 	// synthetic counters. Do not enable verbose SQL or dump parameter values.

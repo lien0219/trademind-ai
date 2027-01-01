@@ -158,7 +158,9 @@ func StartRenewal(ctx context.Context, db *gorm.DB, table, runningStatus string,
 		interval = 5 * time.Second
 	}
 	runCtx, cancel := context.WithCancel(ctx)
+	done := make(chan struct{})
 	go func() {
+		defer close(done)
 		tick := time.NewTicker(interval)
 		defer tick.Stop()
 		for {
@@ -178,7 +180,10 @@ func StartRenewal(ctx context.Context, db *gorm.DB, table, runningStatus string,
 			}
 		}
 	}()
-	return cancel
+	return func() {
+		cancel()
+		<-done
+	}
 }
 
 // TakeoverExpired reclaims a running task whose lease has expired.

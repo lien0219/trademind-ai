@@ -47,12 +47,22 @@ export function businessCatalog(): Catalog {
   );
 }
 
-// Group same-language strings for compression. Keep each column encoded
-// until first use so booting in Chinese builds no business lookup index.
+// Avoid escaping thousands of JSON string quotes inside the JS literal.
+// Fall back per column for arbitrary content, including the separator.
+function encodeColumn(values: string[]) {
+  return values.length && !values.some((value) => value.includes('^'))
+    ? '^' + values.join('^')
+    : JSON.stringify(values);
+}
+
+function decodeColumn(value: string): string[] {
+  return value.startsWith('^') ? value.slice(1).split('^') : JSON.parse(value);
+}
+
 export function packCatalog(rows: Catalog): string[] {
   const keys = Object.keys(rows);
-  return [JSON.stringify(keys), ...[0, 1, 2, 3, 4].map((column) =>
-    JSON.stringify(keys.map((key) => {
+  return [encodeColumn(keys), ...[0, 1, 2, 3, 4].map((column) =>
+    encodeColumn(keys.map((key) => {
       const value = rows[key][column];
       if (typeof value !== 'string') throw new Error('Incomplete translation for ' + key);
       return value;
@@ -62,13 +72,13 @@ export function packCatalog(rows: Catalog): string[] {
 
 export function columnLookup(packed: string[]) {
   const index = new Map<string, number>();
-  const keys: string[] = JSON.parse(packed[0]);
+  const keys = decodeColumn(packed[0]);
   keys.forEach((key, i) => index.set(key, i));
   const languages: string[][] = [];
   return (source: string, column: number): string | undefined => {
     const i = index.get(source);
     if (i === undefined) return undefined;
-    languages[column] ??= JSON.parse(packed[column + 1]);
+    languages[column] ??= decodeColumn(packed[column + 1]);
     return languages[column][i];
   };
 }

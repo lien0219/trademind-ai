@@ -197,7 +197,9 @@ func RegisterConsumer(ctx context.Context, client *goredis.Client, queue string)
 		ctx:    ctx,
 		stop:   make(chan struct{}),
 	}
-	if err := lease.heartbeat(context.Background()); err != nil {
+	initial, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	if err := lease.heartbeat(initial); err != nil {
 		return nil, err
 	}
 	lease.wg.Add(1)
@@ -220,7 +222,7 @@ func (l *ConsumerLease) runHeartbeat() {
 		case <-l.ctx.Done():
 			return
 		case <-ticker.C:
-			hbCtx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+			hbCtx, cancel := context.WithTimeout(l.ctx, 2*time.Second)
 			if err := l.heartbeat(hbCtx); err == nil {
 				// Recovery is intentionally periodic. A process that survives a
 				// peer crash must eventually reclaim that peer's reservations even
@@ -385,6 +387,46 @@ func RecoverIfIdle(ctx context.Context, client *goredis.Client, queue, ownID str
 		recovered = true
 	}
 	return recovered, nil
+}
+
+// ReservedPayloads inspects only this queue's in-flight lists. A partial
+// scan cannot rule out a reservation. Never read the ready backlog here.
+func ReservedPayloads(ctx context.Context, client *goredis.Client, queue string) ([]string, error) {
+	const maxPages, maxLists, maxMessages = 32, 128, 256
+	base := ProcessingQueue(queue)
+	pattern := strings.NewReplacer("\\", "\\\\", "*", "\\*", "?", "\\?", "[", "\\[").Replace(base) + "*"
+	var cursor uint64
+	var payloads []string
+	seen := make(map[string]bool)
+	for range maxPages {
+		keys, next, err := client.Scan(ctx, cursor, pattern, 256).Result()
+		if err != nil {
+			return nil, err
+		}
+		for _, key := range keys {
+			if seen[key] || (key != base && !strings.HasPrefix(key, base+":")) {
+				continue
+			}
+			if len(seen) >= maxLists {
+				return nil, fmt.Errorf("taskqueue: reservation list limit reached")
+			}
+			seen[key] = true
+			// The inclusive stop reads one extra element to detect overflow.
+			items, err := client.LRange(ctx, key, 0, int64(maxMessages-len(payloads))).Result()
+			if err != nil {
+				return nil, err
+			}
+			if len(payloads)+len(items) > maxMessages {
+				return nil, fmt.Errorf("taskqueue: reservation message limit reached")
+			}
+			payloads = append(payloads, items...)
+		}
+		if next == 0 {
+			return payloads, nil
+		}
+		cursor = next
+	}
+	return nil, fmt.Errorf("taskqueue: reservation scan incomplete")
 }
 
 func scanProcessingQueues(ctx context.Context, client *goredis.Client, queue string) ([]string, error) {

@@ -11,12 +11,16 @@ export function inventorySyncError(reason?: string) {
   if (reason.startsWith(blockedByUnknown)) {
     return tr('本次未发送，请核对此前的刊登任务和平台库存');
   }
+  if (reason.startsWith('INVENTORY_SYNC_RESULT_UNKNOWN: provider accepted, local persistence unconfirmed')) {
+    return tr('平台已受理，本地提交未确认。请核对平台记录和库存流水');
+  }
   if (isUnconfirmed(reason)) return tr('结果未知，请先核对外部系统');
+  if (reason === 'inventory dispatch not confirmed') return tr('队列投递未确认，请核对任务状态');
   if (['inventory dispatch expired before worker claim', 'inventory dispatch cancelled before send',
     'inventory dispatch queue unavailable before send'].includes(reason)) return tr('任务未执行，请核对队列状态');
   if (['inventory provider configuration incomplete', 'inventory shop authorization unavailable',
     'inventory push unavailable for shop'].includes(reason)) return tr('请核对店铺授权和库存同步配置');
-  if (reason.startsWith('inventory provider rejected request: ') || reason === 'inventory push permission denied' || reason === 'provider reported failure') {
+  if (reason.startsWith('inventory provider rejected request') || reason === 'inventory push permission denied' || reason === 'provider reported failure') {
     return tr('平台已拒绝库存同步');
   }
   if (reason.startsWith('inventory dispatch')) return tr('请先核对同步任务，部分任务可能已提交。');
@@ -80,14 +84,15 @@ export function inventoryDispatchWarning(reason: string, knownTaskId?: string) {
       <a href={'/inventory/sync-tasks?' + param + '=' + id}>{tr('查看任务')}</a>
     </span>;
   }
-  if (isUnconfirmed(reason)) return inventorySyncError(reason);
-  const match = /^inventory batch ([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}) committed, dispatched ([0-9]{1,4})\/([0-9]{1,4}),/.exec(reason);
+  const match = /^inventory batch ([a-f0-9]{8}(?:-[a-f0-9]{4}){3}-[a-f0-9]{12}) committed, dispatched ([0-9]{1,4})\/([0-9]{1,4}),/.exec(reference);
   if (!match || Number(match[2]) >= Number(match[3]) || Number(match[3]) > 5000) {
+    if (isUnconfirmed(reason)) return inventorySyncError(reason);
     return tr('请先核对同步任务，部分任务可能已提交。');
   }
   return (
     <span>
       {trFormat('批次已提交，已确认调度 {value0}/{value1} 项。请先核对任务结果。', { value0: match[2], value1: match[3] })}{' '}
+      {isUnconfirmed(reason) && <>{inventorySyncError(reason)}{' '}</>}
       <a href={'/inventory/sync-tasks?batchId=' + match[1]}>{tr('查看任务')}</a>
     </span>
   );

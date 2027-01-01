@@ -4,6 +4,10 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- Protect reserved inventory messages during recovery, verify shop and listing identity at completion, and preserve review warnings alongside partial dispatch counts.
+- Show related listing attempts on demand, compact the Admin translation payload and logo, and defer image provider requests until dialogs open.
+- Reuse ordered ledger rows across multi-document reports and extend isolated query plans with dense SKU selections and join statistics.
+
 - Guard threshold updates against concurrent policy creation and operator revocation, and verify linked stock movements on order and return operations.
 - Keep queued work pending during backlogs, distinguish unsent attempts from unknown provider outcomes, and verify batch completion against active tasks.
 - Reuse verified ledger entries on replay and bound label lookups within a task snapshot. Pack Admin translations by language and decode them on first use.

@@ -190,21 +190,35 @@ func (s *Service) stockSettingsKeys(ctx context.Context, f stockSettingsFilter, 
 	}
 	// A global local-stock selection joins only the SKU and its parent.
 	// The outer query still includes every binding in the digest.
-	if scope.shops == nil && scope.platform == "" && !q.OnlyPublished && q.IncludeNormal && len(f.AlertTypes) == 0 {
+	if f.singleRowPerSKU() {
 		return base.Select("sk.id"), nil
 	}
 	return base.Select("DISTINCT sk.id"), nil
 }
 
+func (f stockSettingsFilter) singleRowPerSKU() bool {
+	return f.allowedShops == nil && f.ShopID == nil && f.Platform == "" && !f.OnlyPublished && f.IncludeNormal && len(f.AlertTypes) == 0
+}
+
 func stockScopeQuery(tx, keys *gorm.DB, f stockSettingsFilter) *gorm.DB {
-	bindings := (alertScope{tenant: f.TenantID}).publications(tx).
+	// Preserve the unmodified ID query for UPDATE. The unscoped SKU/parent
+	// join already has the complete row, including the row we need to lock.
+	var skus *gorm.DB
+	if f.singleRowPerSKU() {
+		skus = keys.Session(&gorm.Session{})
+	} else {
+		skus = tx.Table("product_skus AS sk").Joins("JOIN (?) matched ON matched.id=sk.id", keys)
+	}
+	return stockScopeImages(tx, skus, f.TenantID)
+}
+
+func stockScopeImages(tx, skus *gorm.DB, tenantID int64) *gorm.DB {
+	bindings := (alertScope{tenant: tenantID}).publications(tx).
 		Joins("LEFT JOIN tenant_shop_inventory_overrides ov ON ov.tenant_id=pp.tenant_id AND ov.shop_id=pp.shop_id").
 		Select("ps.id,ps.product_sku_id,pp.product_id,pp.shop_id,pp.id AS publication_id,ps.updated_at,pp.updated_at AS published_at,pp.platform,sh.status,sh.auth_status,ps.bind_status,ov.version,ov.warning_stock")
-	return tx.Table("(?) matched", keys).
-		Joins("JOIN product_skus s ON s.id=matched.id").
-		Joins("LEFT JOIN (?) live ON live.product_sku_id=s.id AND live.product_id=s.product_id", bindings).
-		Select("s.id,s.product_id,s.warning_stock,s.safety_stock,s.updated_at,live.id,live.shop_id,live.publication_id,live.updated_at,live.published_at,live.platform,live.status,live.auth_status,live.bind_status,live.version,live.warning_stock").
-		Order("s.updated_at DESC,s.id,live.id")
+	return skus.Joins("LEFT JOIN (?) live ON live.product_sku_id=sk.id AND live.product_id=sk.product_id", bindings).
+		Select("sk.id,sk.product_id,sk.warning_stock,sk.safety_stock,sk.updated_at,live.id,live.shop_id,live.publication_id,live.updated_at,live.published_at,live.platform,live.status,live.auth_status,live.bind_status,live.version,live.warning_stock").
+		Order("sk.updated_at DESC,sk.id,live.id")
 }
 
 // Stream narrow, ordered keys. Only the requested page survives in memory.
@@ -364,7 +378,7 @@ func (s *Service) BatchUpdateStockSettings(ctx context.Context, tenantID int64, 
 		if err != nil {
 			return err
 		}
-		locked := stockScopeQuery(tx, keys, f).Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "s"}})
+		locked := stockScopeQuery(tx, keys, f).Clauses(clause.Locking{Strength: "UPDATE", Table: clause.Table{Name: "sk"}})
 		digest, total, ids, err := stockScopeDigest(locked, f, admin, maxN, 1, 5)
 		if err != nil {
 			return err
@@ -385,7 +399,7 @@ func (s *Service) BatchUpdateStockSettings(ctx context.Context, tenantID int64, 
 			// after waiting for its partition lock. The UPDATE can therefore
 			// see a different set of bindings than the locked scan. Verify its
 			// actual IDs against the pre-update images in the same statement.
-			images := stockScopeQuery(tx, tx.Table("changed").Select("id"), f)
+			images := stockScopeImages(tx, tx.Table("product_skus AS sk").Joins("JOIN changed ON changed.id=sk.id"), tenantID)
 			query := tx.Raw("WITH changed AS (UPDATE product_skus ? WHERE id IN (?) RETURNING id) ?",
 				clause.Assignments(updates), keys, images)
 			actual, n, _, err := stockScopeDigest(query, f, admin, maxN, 1, 1)

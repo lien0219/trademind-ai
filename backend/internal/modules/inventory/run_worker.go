@@ -51,7 +51,10 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 			reason = blockedByUnknown
 		}
 		if _, saveErr := s.failUnclaimed(cleanup, *taskRow, reason, nil); saveErr != nil {
-			slog.WarnContext(ctx, "inventory_sync_rejection_unconfirmed", "taskId", taskID, "version", taskRow.LockVersion)
+			slog.WarnContext(ctx, "inventory_sync_rejection_unconfirmed", "tenantId", taskRow.TenantID, "taskId", taskID, "batchId", taskRow.BatchID, "version", taskRow.LockVersion, "needsReview", SyncNeedsReview(reason))
+			if errors.Is(err, errListingUncertain) {
+				return errors.Join(err, saveErr)
+			}
 			return saveErr
 		}
 		return err
@@ -160,7 +163,7 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 	}
 	skuUUID := *taskRow.ProductSKUID
 	var sku product.ProductSKU
-	if err := s.DB.WithContext(ctx).Joins("JOIN products ON products.id = product_skus.product_id AND products.deleted_at IS NULL AND products.status<>?", product.StatusArchived).
+	if err := s.DB.WithContext(ctx).Select("product_skus.id, product_skus.sku_code").Joins("JOIN products ON products.id = product_skus.product_id AND products.deleted_at IS NULL AND products.status<>?", product.StatusArchived).
 		First(&sku, "product_skus.id = ? AND product_skus.product_id = ? AND products.tenant_id = ?", skuUUID, taskRow.ProductID, taskRow.TenantID).Error; err != nil {
 		return fail("product sku not found")
 	}
@@ -169,13 +172,14 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 		return fail("missing publication sku id")
 	}
 	var psku productpublish.ProductPublicationSKU
-	if err := s.DB.WithContext(ctx).Joins("JOIN product_publications pp ON pp.id = product_publication_skus.publication_id AND pp.deleted_at IS NULL").
+	if err := s.DB.WithContext(ctx).Select("product_publication_skus.id, product_publication_skus.publication_id, product_publication_skus.product_sku_id, product_publication_skus.external_sku_id, product_publication_skus.bind_status, product_publication_skus.updated_at, product_publication_skus.stock").
+		Joins("JOIN product_publications pp ON pp.id = product_publication_skus.publication_id AND pp.deleted_at IS NULL").
 		Joins("JOIN products p ON p.id = pp.product_id AND p.deleted_at IS NULL").
 		First(&psku, "product_publication_skus.id = ? AND pp.product_id = ? AND p.tenant_id = ?", *taskRow.PublicationSKUID, taskRow.ProductID, taskRow.TenantID).Error; err != nil {
 		return fail("listing sku row not found")
 	}
 	var pub productpublish.ProductPublication
-	if err := s.DB.WithContext(ctx).Where("id = ? AND product_id = ? AND deleted_at IS NULL", psku.PublicationID, taskRow.ProductID).First(&pub).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Select("id, tenant_id, shop_id, platform, external_product_id").Where("id = ? AND product_id = ? AND deleted_at IS NULL", psku.PublicationID, taskRow.ProductID).First(&pub).Error; err != nil {
 		return fail("publication snapshot not found")
 	}
 	if psku.ProductSKUID == nil || *psku.ProductSKUID != skuUUID || taskRow.PublicationID != nil && pub.ID != *taskRow.PublicationID ||
@@ -294,7 +298,9 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 	err = s.finishInventorySyncTask(ctx, taskRow, workerID, claim, map[string]any{"status": StatusSuccess, "finished_at": fin, "output": datatypes.JSON(outJSON), "error_message": ""}, func(tx *gorm.DB) error {
 		r := tx.Model(&productpublish.ProductPublicationSKU{}).Where("id=? AND publication_id=? AND product_sku_id=? AND external_sku_id=? AND updated_at=?", psku.ID, pub.ID, skuUUID, psku.ExternalSKUID, psku.UpdatedAt).
 			Where("EXISTS (SELECT 1 FROM product_publications WHERE id=? AND tenant_id=? AND shop_id=? AND product_id=? AND external_product_id=? AND platform=? AND deleted_at IS NULL)", pub.ID, taskRow.TenantID, taskRow.ShopID, taskRow.ProductID, pub.ExternalProductID, pub.Platform).
-			Where("EXISTS (SELECT 1 FROM shops WHERE id=? AND tenant_id=? AND status=? AND auth_status=? AND platform=? AND deleted_at IS NULL)", shopRow.ID, taskRow.TenantID, shopRow.Status, shopRow.AuthStatus, shopRow.Platform).
+			Where("COALESCE(bind_status,'')=?", psku.BindStatus).
+			Where("EXISTS (SELECT 1 FROM shops WHERE id=? AND tenant_id=? AND status=? AND auth_status=? AND platform=? AND COALESCE(external_shop_id,'')=? AND deleted_at IS NULL)", shopRow.ID, taskRow.TenantID, shopRow.Status, shopRow.AuthStatus, shopRow.Platform, shopRow.ExternalShopID).
+			Where("EXISTS (SELECT 1 FROM product_skus WHERE id=? AND product_id=? AND COALESCE(sku_code,'')=?)", skuUUID, taskRow.ProductID, sku.SKUCode).
 			Where("EXISTS (SELECT 1 FROM products WHERE id=? AND tenant_id=? AND status<>? AND deleted_at IS NULL)", taskRow.ProductID, taskRow.TenantID, product.StatusArchived).
 			Updates(map[string]any{"stock": stockOut, "updated_at": fin})
 		if r.Error != nil {
@@ -307,7 +313,7 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 	})
 	if err != nil {
 		if errors.Is(err, tasklease.ErrLeaseLost) {
-			return err
+			return unknownWriteError(ctx, taskRow, claim, err)
 		}
 		cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 		defer stop()
@@ -340,11 +346,15 @@ func (s *Service) processInventoryAttempt(ctx context.Context, taskID uuid.UUID,
 	return nil
 }
 
+func unknownWriteError(ctx context.Context, t *InventorySyncTask, claim *tasklease.ClaimResult, err error) error {
+	slog.WarnContext(ctx, "inventory_sync_unknown_write_failed", "tenantId", t.TenantID, "taskId", t.ID, "batchId", t.BatchID, "version", claim.LeaseVersion, "executionId", claim.ExecutionID, "leaseLost", errors.Is(err, tasklease.ErrLeaseLost))
+	return &committedSyncError{message: fmt.Sprintf("%s: inventory task %s committed, refresh task list", UnknownInventoryResult, t.ID), cause: err}
+}
+
 func (s *Service) finishUnknown(ctx context.Context, t *InventorySyncTask, workerID string, claim *tasklease.ClaimResult, reason string) error {
 	msg := UnknownInventoryResult + ": " + reason + ", verify platform stock before any new operation"
 	if err := s.finishInventorySyncTask(ctx, t, workerID, claim, map[string]any{"status": StatusFailed, "finished_at": time.Now().UTC(), "error_message": msg}, nil); err != nil {
-		slog.WarnContext(ctx, "inventory_sync_unknown_write_failed", "taskId", t.ID, "batchId", t.BatchID, "version", claim.LeaseVersion, "executionId", claim.ExecutionID)
-		return err
+		return unknownWriteError(ctx, t, claim, err)
 	}
 	s.syncAudit(ctx, operationlog.WriteOpts{TenantID: t.TenantID, AdminUserID: t.CreatedBy, Action: "inventory.sync.failed", Resource: "inventory_sync_task", ResourceID: t.ID.String(), Status: "failed", Message: fmt.Sprintf("%s batch=%v version=%d executionId=%s", msg, t.BatchID, claim.LeaseVersion, claim.ExecutionID)})
 	return errors.New(msg)
@@ -363,7 +373,7 @@ func inventoryOutcomeUncertain(err error) bool {
 	if isInventoryTimeout(message) {
 		return true
 	}
-	for _, hint := range []string{"timed out", "connection reset", "broken pipe", "eof", "http 5", "upstream error", "empty listings items response", "invalid json", "invalid character", "unexpected end of json"} {
+	for _, hint := range []string{"timed out", "connection reset", "broken pipe", "eof", "http 5", "http status 5", "upstream error", "empty listings items response", "invalid json", "invalid character", "unexpected end of json", "cannot unmarshal", "response body", "context canceled", "context cancelled"} {
 		if strings.Contains(message, hint) {
 			return true
 		}

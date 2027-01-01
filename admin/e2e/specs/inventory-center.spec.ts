@@ -234,6 +234,63 @@ test.describe('@smoke inventory submission safety', () => {
     await admin.writeGuard.expectRequestCount('retry-one', 1);
   });
 
+  test('restores the batch list on back navigation without reloading for drawer changes', async ({ admin, page }) => {
+    const batches: string[] = [];
+    const task = { id: 'original', shopId: 'store', status: 'success', platform: 'mock', targetStock: 4,
+      productId: 'product', createdAt: '2026-08-22T01:00:00Z' };
+    await page.route('**/api/v1/inventory-sync/tasks**', (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/original')) return route.fulfill({ json: ok(task) });
+      const batch = url.searchParams.get('batchId') ?? '';
+      batches.push(batch);
+      return route.fulfill({ json: ok({ list: [{ ...task, batchNo: batch }],
+        pagination: { page: 1, pageSize: 20, total: 1, totalPages: 1 } }) });
+    });
+    await admin.goto('/inventory/sync-tasks?batchId=batch-a');
+    const original = page.getByRole('row').filter({ hasText: 'batch-a' });
+    await original.getByText('查看', { exact: true }).click();
+    const drawer = page.getByRole('dialog', { name: '库存同步' });
+    await expect(drawer).toContainText('original');
+    await page.keyboard.press('Escape');
+    await expect(drawer).toBeHidden();
+    await page.locator('#batchId').fill('batch-b');
+    await page.getByRole('button', { name: /^查\s*询$/ }).click();
+    await expect(page.getByRole('row').filter({ hasText: 'batch-b' })).toBeVisible();
+    await page.goBack();
+    await expect(page.locator('#batchId')).toHaveValue('batch-a');
+    await expect(original).toBeVisible();
+    expect(batches).toEqual(['batch-a', 'batch-b', 'batch-a']);
+    await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
+
+  test('loads only matching listing attempts on demand without exposing vendor data', async ({ admin, page }) => {
+    const task = { id: 'review', shopId: 'store', productSkuId: 'sku', publicationSkuId: 'listing', productId: 'product',
+      status: 'failed', platform: 'mock', createdAt: '2026-08-22T01:00:00Z', targetStock: 4,
+      errorMessage: 'INVENTORY_SYNC_RESULT_UNKNOWN: provider accepted, local persistence unconfirmed, private' };
+    let historyReads = 0;
+    await page.route('**/api/v1/inventory-sync/tasks**', (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      const url = new URL(route.request().url());
+      if (url.pathname.endsWith('/review')) return route.fulfill({ json: ok(task) });
+      const history = url.searchParams.get('shopId') === task.shopId && url.searchParams.get('productSkuId') === task.productSkuId;
+      if (history) historyReads++;
+      const list = history ? [task, { ...task, id: 'other-listing', publicationSkuId: 'different' }, { ...task, id: 'previous' }] : [task];
+      return route.fulfill({ json: ok({ list, pagination: { page: 1, pageSize: 20, total: list.length, totalPages: 1 } }) });
+    });
+    await admin.goto('/inventory/sync-tasks?id=review');
+    const drawer = page.getByRole('dialog', { name: '库存同步' });
+    await expect(drawer).toContainText('本地提交未确认');
+    expect(historyReads).toBe(0);
+    await drawer.getByRole('button', { name: '同刊登规格的其他任务' }).click();
+    await expect(drawer.getByText('previous', { exact: true })).toBeVisible();
+    expect(historyReads).toBe(1);
+    await expect(drawer).not.toContainText('other-listing');
+    await expect(drawer).not.toContainText('private');
+    await expect(drawer.getByRole('button', { name: /重\s*试/ })).toHaveCount(0);
+    await expectNoRootOverflow(page);
+  });
+
   test('links partial dispatch to the committed batch without resubmitting', async ({ admin, page }) => {
     const batchID = 'b3fd9217-e5eb-405f-a429-da1bc846b0ed';
     await page.route('**/api/v1/inventory-sync/tasks**', (route) => route.request().method() === 'GET'

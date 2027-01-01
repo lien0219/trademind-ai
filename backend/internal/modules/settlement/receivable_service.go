@@ -200,22 +200,16 @@ func readReceivables(ctx context.Context, tx *gorm.DB, tenant int64, groups []gr
 		}
 	}
 	var entries []ReceiptEntry
-	if err := tx.Where("tenant_id=? AND reconciliation_id IN ?", tenant, ids).Order("sequence").Find(&entries).Error; err != nil {
+	entryQuery := tx.Where("tenant_id=? AND reconciliation_id IN ?", tenant, ids)
+	if len(ids) > 1 {
+		entryQuery = entryQuery.Order("reconciliation_id")
+	}
+	if err := entryQuery.Order("sequence").Find(&entries).Error; err != nil {
 		return nil, err
 	}
-	ledger := map[uuid.UUID][]ReceiptEntry{}
+	ledger := groupReceiptEntryRows(entries)
 	transactions := map[uuid.UUID][]Transaction{}
 	local := map[uuid.UUID][]orderFact{}
-	for i := range entries {
-		e := &entries[i]
-		e.CreatedAt, e.UpdatedAt = e.CreatedAt.UTC(), e.UpdatedAt.UTC()
-		if len(ids) > 1 {
-			ledger[e.ReconciliationID] = append(ledger[e.ReconciliationID], *e)
-		}
-	}
-	if len(ids) == 1 && len(entries) > 0 {
-		ledger[ids[0]] = entries
-	}
 	for _, t := range facts {
 		t.CreatedAt, t.UpdatedAt, t.SettledAt = t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.SettledAt.UTC()
 		transactions[t.ReconciliationID] = append(transactions[t.ReconciliationID], t)
@@ -238,6 +232,22 @@ func readReceivables(ctx context.Context, tx *gorm.DB, tenant int64, groups []gr
 		rows = append(rows, receivableFor(row, transactions[g.ID], evidence, ledger[g.ID], now))
 	}
 	return rows, nil
+}
+
+// Rows are ordered by reconciliation_id, sequence. Appending to one
+// ledger must never overwrite the next group's evidence.
+func groupReceiptEntryRows(entries []ReceiptEntry) map[uuid.UUID][]ReceiptEntry {
+	ledger := make(map[uuid.UUID][]ReceiptEntry)
+	start := 0
+	for i := range entries {
+		e := &entries[i]
+		e.CreatedAt, e.UpdatedAt = e.CreatedAt.UTC(), e.UpdatedAt.UTC()
+		if i+1 == len(entries) || entries[i+1].ReconciliationID != e.ReconciliationID {
+			ledger[e.ReconciliationID] = entries[start : i+1 : i+1]
+			start = i + 1
+		}
+	}
+	return ledger
 }
 
 func (s *Service) Receivables(ctx context.Context, tenant int64, scope Scope, q ReceivableQuery) (*ReceivableReport, error) {

@@ -806,7 +806,11 @@ func (h *Handler) BatchSyncProduct(c *gin.Context) {
 		// the next task exists, so keep a reference to the last committed row.
 		var committed *committedSyncError
 		if len(list) > 0 && !errors.As(err, &committed) {
-			err = &committedSyncError{message: committedTaskMessage(list[len(list)-1].ID, err), cause: err}
+			msg := fmt.Sprintf("inventory task %s committed, refresh task list", list[len(list)-1].ID)
+			if SyncNeedsReview(err.Error()) {
+				msg = blockedByUnknown + ": " + msg
+			}
+			err = &committedSyncError{message: msg, cause: err}
 		}
 		if mapInventoryEnqueueErr(c, err) {
 			return

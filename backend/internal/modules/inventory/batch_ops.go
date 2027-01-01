@@ -348,14 +348,6 @@ func trimBatchInputSummary(body CreateInventorySyncBatchBody) map[string]any {
 }
 
 func (s *Service) batchToDTO(ctx context.Context, b *InventorySyncBatch, shopLabel string, recent []TaskDTO) InventorySyncBatchDTO {
-	var input any
-	if len(b.Input) > 0 {
-		_ = json.Unmarshal(b.Input, &input)
-	}
-	var output any
-	if len(b.Output) > 0 {
-		_ = json.Unmarshal(b.Output, &output)
-	}
 	pl := strings.TrimSpace(strings.ToLower(b.Platform))
 	return InventorySyncBatchDTO{
 		ID:            b.ID,
@@ -373,8 +365,8 @@ func (s *Service) batchToDTO(ctx context.Context, b *InventorySyncBatch, shopLab
 		FailedCount:   b.FailedCount,
 		SkippedCount:  b.SkippedCount,
 		SkippedReason: b.SkippedReason,
-		Input:         input,
-		Output:        output,
+		Input:         syncPayload(b.Input),
+		Output:        syncPayload(b.Output),
 		CreatedBy:     b.CreatedBy,
 		StartedAt:     b.StartedAt,
 		FinishedAt:    b.FinishedAt,
@@ -799,6 +791,16 @@ func (s *Service) readBatch(ctx context.Context, tenantID int64, id uuid.UUID, r
 		if err := scopeSyncBatches(tx, tenantID, allowed).First(&b, "id=?", id).Error; err != nil {
 			return nil, err
 		}
+		active := b.Status == BatchStatusPending || b.Status == BatchStatusRunning
+		if active {
+			if b.SkippedCount < 0 {
+				return nil, fmt.Errorf("inventory: invalid batch skip count")
+			}
+			if err := recountBatchTasks(tx, &b); err != nil {
+				return nil, err
+			}
+			setBatchStatus(&b)
+		}
 		shopLabel := ""
 		if b.ShopID != nil {
 			if err := tx.Table("shops").Select("shop_name").Where("tenant_id=? AND id=? AND deleted_at IS NULL", tenantID, *b.ShopID).Scan(&shopLabel).Error; err != nil {
@@ -816,6 +818,13 @@ func (s *Service) readBatch(ctx context.Context, tenantID int64, id uuid.UUID, r
 			}
 		}
 		out := s.batchToDTO(ctx, &b, shopLabel, recent)
+		if active {
+			if output, ok := out.Output.(map[string]any); ok {
+				for key, value := range batchProgress(&b) {
+					output[key] = value
+				}
+			}
+		}
 		return &out, nil
 	})
 }

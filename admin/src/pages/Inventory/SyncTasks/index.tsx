@@ -6,7 +6,7 @@ import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { type ActionType, type ProColumns, type ProFormInstance } from '@ant-design/pro-components';
 import { TmPageContainer, TechnicalDetails, TaskJsonBlock, TmProTable as ProTable } from '@/components/ui';
-import { Button, Drawer, Space, Tag, Typography, message } from 'antd';
+import { Button, Drawer, Space, Spin, Tag, Typography, message } from 'antd';
 import { confirmFailureTaskRetry } from '@/constants/sensitiveActions';
 import { formatDateTime } from '@/utils/formatTime';
 import dayjs from 'dayjs';
@@ -49,6 +49,51 @@ function tagFromStatus(raw: string) {
 
 const BATCH_RETRY_LIMIT = 100;
 
+// Page the authorized shop/SKU query on demand. A page with no matching
+// listing does not establish that an earlier attempt has been resolved.
+function ListingHistory({ task, onOpen }: { task: InventorySyncTaskDTO; onOpen: (id: string) => void }) {
+  const [page, setPage] = useState(0);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof queryInventorySyncTasks>>>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!page) return;
+    let active = true;
+    setFailed(false);
+    setResult(undefined);
+    void queryInventorySyncTasks({ shopId: task.shopId, productSkuId: task.productSkuId, page, pageSize: 20 })
+      .then((data) => { if (active) setResult(data); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [page, task.shopId, task.productSkuId]);
+
+  const rows = result?.list.filter((row) => row.id !== task.id && row.shopId === task.shopId &&
+    row.productSkuId === task.productSkuId && row.publicationSkuId === task.publicationSkuId);
+  return (
+    <Space direction="vertical" style={{ width: '100%' }}>
+      <Button type="link" style={{ padding: 0, whiteSpace: 'normal', height: 'auto' }}
+        aria-expanded={!!page} onClick={() => setPage(page ? 0 : 1)}>{tr('同刊登规格的其他任务')}</Button>
+      {!!page && (failed ? <Typography.Text type="danger">{tr('加载失败')}</Typography.Text> : !result ? <Spin size="small" /> : (
+        <>
+          {rows?.length ? rows.map((row) => (
+            <div key={row.id}>
+              <Typography.Link onClick={() => onOpen(row.id)}>{row.id}</Typography.Link>
+              <div>{tagFromStatus(row.status)} {formatDateTime(row.createdAt)} · {tr('目标库存：')} {row.targetStock}</div>
+              {row.errorMessage && <Typography.Text type="warning">{inventorySyncError(row.errorMessage)}</Typography.Text>}
+            </div>
+          )) : <Typography.Text type="secondary">{tr('当前页没有其他同刊登任务')}</Typography.Text>}
+          <Space wrap>
+            {trFormat('店铺规格任务第 {value0} 页', { value0: page })}
+            <Space>
+              <Button size="small" disabled={page === 1} onClick={() => setPage(page - 1)}>{tr('上一页')}</Button>
+              <Button size="small" disabled={page * 20 >= result.pagination.total} onClick={() => setPage(page + 1)}>{tr('下一页')}</Button>
+            </Space>
+          </Space>
+        </>
+      ))}
+    </Space>
+  );
+}
+
 export default function InventorySyncTasksPage() {
   const { user } = usePermission();
   return <Workspace key={permissionScopeKey(user)} />;
@@ -69,57 +114,45 @@ function Workspace() {
   const locked = useRef(false);
   const [retrying, setRetrying] = useState(false);
   useEffect(() => () => { ++generation.current; }, []);
-  const [tablePage, setTablePage] = useState(1);
-  const [tablePageSize, setTablePageSize] = useState(20);
+  const [tablePage, setTablePage] = useState(() => parsePositiveInt(urlState.page, 1));
+  const [tablePageSize, setTablePageSize] = useState(() => parsePositiveInt(urlState.pageSize, 20));
 
   const batchIdFromUrl = urlState.batchId;
   const taskIdFromUrl = urlState.id;
   const skuIdFromUrl = urlState.productSkuId;
   const statusFromUrl = urlState.status || urlState.syncStatus;
+  // Only submitted URL filters drive the list. Drawer navigation must not
+  // refetch it, and browser history must replace stale ProTable values.
+  const listFilters = useMemo(() => ({
+    batchId: batchIdFromUrl,
+    status: statusFromUrl,
+    productSkuId: skuIdFromUrl,
+    platform: urlState.platform,
+    shopId: urlState.shopId,
+  }), [batchIdFromUrl, statusFromUrl, skuIdFromUrl, urlState.platform, urlState.shopId]);
 
   const [detailRevision, setDetailRevision] = useState(0);
-  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailFailed, setDetailFailed] = useState(false);
   const [detail, setDetail] = useState<InventorySyncTaskDTO | null>(null);
   const [failedSelectedIds, setFailedSelectedIds] = useState<string[]>([]);
 
   useEffect(() => {
     setTablePage(parsePositiveInt(urlState.page, 1));
     setTablePageSize(parsePositiveInt(urlState.pageSize, 20));
-    formRef.current?.setFieldsValue?.({
-      batchId: batchIdFromUrl,
-      status: statusFromUrl,
-      productSkuId: skuIdFromUrl,
-      platform: urlState.platform,
-      shopId: urlState.shopId,
-      keyword: urlState.keyword,
-    });
-  }, [
-    batchIdFromUrl,
-    skuIdFromUrl,
-    statusFromUrl,
-    urlState.keyword,
-    urlState.page,
-    urlState.pageSize,
-    urlState.platform,
-    urlState.shopId,
-  ]);
-
-  useEffect(() => {
-    if (!batchIdFromUrl && !statusFromUrl && !skuIdFromUrl) return;
-    actionRef.current?.reload?.();
-  }, [batchIdFromUrl, skuIdFromUrl, statusFromUrl]);
+    formRef.current?.setFieldsValue?.(listFilters);
+  }, [listFilters, urlState.page, urlState.pageSize]);
 
   useEffect(() => {
     let active = true;
     setDetail(null);
-    setDetailOpen(false);
+    setDetailFailed(false);
     if (taskIdFromUrl) {
       void getInventorySyncTask(taskIdFromUrl).then((data) => {
         if (!active) return;
-        setDetail(data);
-        setDetailOpen(true);
+        if (data?.id === taskIdFromUrl) setDetail(data);
+        else setDetailFailed(true);
       }).catch(() => {
-        if (active) message.error(tr('加载失败'));
+        if (active) setDetailFailed(true);
       });
     }
     return () => { active = false; };
@@ -128,7 +161,6 @@ function Workspace() {
   const openTaskDetail = (taskId: string) => setUrlState({ drawer: 'task', id: taskId });
 
   const closeTaskDetail = () => {
-    setDetailOpen(false);
     setDetail(null);
     setUrlState({ drawer: undefined, id: undefined }, { replace: true });
   };
@@ -271,7 +303,9 @@ function Workspace() {
         width: 240,
         ellipsis: false,
         search: false,
-        render: (_, r) => inventorySyncError(r.errorMessage),
+        render: (_, r) => isUnconfirmed(r.errorMessage)
+          ? <Typography.Text type="warning">{inventorySyncError(r.errorMessage)}</Typography.Text>
+          : inventorySyncError(r.errorMessage),
       },
       {
         title: tr("操作"),
@@ -312,11 +346,24 @@ function Workspace() {
         actionRef={actionRef}
         formRef={formRef}
         columns={columns}
+        params={listFilters}
         search={{ labelWidth: 'auto', defaultCollapsed: false }}
+        onSubmit={(values) => {
+          const field = (key: keyof typeof listFilters) => (values[key] as string | undefined)?.trim() || undefined;
+          setTablePage(1);
+          setUrlState({
+            page: undefined,
+            batchId: field('batchId'),
+            productSkuId: field('productSkuId'),
+            platform: field('platform'),
+            shopId: field('shopId'),
+            status: field('status'),
+            syncStatus: field('status'),
+          }, { replace: true });
+        }}
         onReset={() => {
           setTablePage(1);
           setTablePageSize(20);
-          closeTaskDetail();
           clearUrlState(SYNC_TASK_QUERY_KEYS, { replace: true });
         }}
         pagination={{
@@ -360,40 +407,14 @@ function Workspace() {
         request={async (params) => {
           const sequence = ++generation.current;
           setFailedSelectedIds([]);
-          const bid =
-            typeof params.batchId === 'string' && params.batchId.trim()
-              ? params.batchId.trim()
-              : batchIdFromUrl;
           const qp = {
+            ...listFilters,
             page: params.current ?? tablePage,
             pageSize: params.pageSize ?? tablePageSize,
-            batchId: bid,
-            shopId: (params.shopId as string | undefined)?.trim(),
             productId: (params.productId as string | undefined)?.trim(),
-            productSkuId:
-              (params.productSkuId as string | undefined)?.trim() || skuIdFromUrl,
-            platform: (params.platform as string | undefined)?.trim(),
-            status:
-              (params.status as string | undefined)?.trim() || statusFromUrl,
             start: typeof params.start === 'string' ? params.start : undefined,
             end: typeof params.end === 'string' ? params.end : undefined,
           };
-          setUrlState(
-            {
-              page: Number(qp.page) > 1 ? qp.page : undefined,
-              pageSize: Number(qp.pageSize) !== 20 ? qp.pageSize : undefined,
-              batchId: qp.batchId,
-              shopId: qp.shopId,
-              productSkuId: qp.productSkuId,
-              platform: qp.platform,
-              status: qp.status,
-              syncStatus: qp.status,
-              source: urlState.source,
-              drawer: urlState.drawer,
-              id: urlState.id,
-            },
-            { replace: true },
-          );
           try {
             const res = await queryInventorySyncTasks(qp);
             if (sequence !== generation.current) return { data: [], success: false, total: 0 };
@@ -407,16 +428,27 @@ function Workspace() {
 
       <Drawer
         width="min(560px, 100vw)"
-        title={detail ? `${tr("库存同步")} ${detail.id}` : tr("详情")}
-        open={detailOpen}
+        title={tr('库存同步')}
+        open={!!taskIdFromUrl}
         destroyOnHidden
         onClose={closeTaskDetail}
       >
-        {detail && (
+        {detailFailed && <Typography.Text type="danger">{tr('加载失败')}</Typography.Text>}
+        {!detailFailed && !detail && <Spin />}
+        {detail && detail.id === taskIdFromUrl && (
           <Space direction="vertical" style={{ width: '100%', overflowWrap: 'anywhere' }} size="middle">
             <div>
               <Typography.Text strong>{tr("状态：")}</Typography.Text> {tagFromStatus(detail.status)}
+              {isUnconfirmed(detail.errorMessage) && <Tag color="warning">{tr('不可重试')}</Tag>}
+              {detail.errorMessage && (
+                <div style={{ marginTop: 8 }}>{inventorySyncError(detail.errorMessage)}</div>
+              )}
             </div>
+            <Space wrap size="middle" style={{ width: '100%', justifyContent: 'space-between' }}>
+              <div>{tr('创建时间')}<br />{formatDateTime(detail.createdAt)}</div>
+              <div>{tr('开始')}<br />{detail.startedAt ? formatDateTime(detail.startedAt) : '—'}</div>
+              <div>{tr('结束')}<br />{detail.finishedAt ? formatDateTime(detail.finishedAt) : '—'}</div>
+            </Space>
             <Typography.Paragraph style={{ marginBottom: 0 }}>
               <Typography.Text strong>{tr("店铺：")}</Typography.Text> {detail.shopName || detail.shopId}{' '}
               <Typography.Text type="secondary">({detail.platform})</Typography.Text>
@@ -443,11 +475,9 @@ function Workspace() {
                 <Typography.Text strong>{tr('刊登规格 ID')}</Typography.Text> {detail.publicationSkuId}
               </Typography.Paragraph>
             )}
-            {detail.errorMessage ? (
-              <Typography.Paragraph>
-                <Typography.Text strong>{tr("失败原因：")}</Typography.Text> {inventorySyncError(detail.errorMessage)}
-              </Typography.Paragraph>
-            ) : null}
+            {detail.shopId && detail.productSkuId && detail.publicationSkuId && (
+              <ListingHistory key={detail.id} task={detail} onOpen={openTaskDetail} />
+            )}
             <TechnicalDetails>
               <TaskJsonBlock title={tr("任务输入")} value={inventoryDiagnostics(detail.input)} />
               <TaskJsonBlock title={tr("任务输出")} value={inventoryDiagnostics(detail.output)} last />

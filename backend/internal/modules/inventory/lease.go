@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"log/slog"
@@ -11,6 +12,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/tasklease"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/taskqueue"
 	"gorm.io/gorm"
 	"gorm.io/gorm/clause"
 )
@@ -105,9 +107,20 @@ func (s *Service) finishInventorySyncTask(ctx context.Context, task *InventorySy
 	}
 	var terminal *InventorySyncBatch
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Claim and retry lock the listing before the task. Wait in that
+		// order here too, then evaluate expiry after the wait.
+		if apply != nil && task.PublicationSKUID != nil {
+			var ids []uuid.UUID
+			if err := tx.Table("product_publication_skus").Clauses(clause.Locking{Strength: "UPDATE"}).
+				Where("id=?", *task.PublicationSKUID).Pluck("id", &ids).Error; err != nil {
+				return err
+			}
+		}
 		now := time.Now().UTC()
 		updates["locked_by"], updates["locked_until"], updates["updated_at"] = nil, nil, now
-		r := tx.Model(&InventorySyncTask{}).Where("id=? AND tenant_id=? AND status=? AND locked_by=? AND execution_id=? AND lock_version=? AND locked_until>=?", task.ID, task.TenantID, StatusRunning, workerID, claim.ExecutionID.String(), claim.LeaseVersion, now).Updates(updates)
+		r := tx.Model(&InventorySyncTask{}).Where("id=? AND tenant_id=? AND status=? AND locked_by=? AND execution_id=? AND lock_version=? AND locked_until>=?", task.ID, task.TenantID, StatusRunning, workerID, claim.ExecutionID.String(), claim.LeaseVersion, now).
+			Where("target_stock=? AND shop_id=? AND product_id=?", task.TargetStock, task.ShopID, task.ProductID).
+			Where(map[string]any{"publication_id": task.PublicationID, "publication_sku_id": task.PublicationSKUID, "product_sku_id": task.ProductSKUID, "batch_id": task.BatchID}).Updates(updates)
 		if r.Error != nil {
 			return r.Error
 		}
@@ -177,7 +190,7 @@ func (s *Service) recoverRunning(ctx context.Context, id uuid.UUID, cutoff *time
 		return fmt.Errorf("inventory: no db")
 	}
 	var t InventorySyncTask
-	if err := s.DB.WithContext(ctx).First(&t, "id=?", id).Error; err != nil {
+	if err := s.DB.WithContext(ctx).Select("id,tenant_id,batch_id,lock_version,created_by,status").First(&t, "id=?", id).Error; err != nil {
 		return err
 	}
 	if t.Status != StatusRunning {
@@ -194,35 +207,96 @@ func (s *Service) RecoverLegacyRunning(ctx context.Context, id uuid.UUID, cutoff
 	return s.recoverRunning(ctx, id, &cutoff)
 }
 
+func (s *Service) pendingReservations(ctx context.Context) (int64, map[uuid.UUID]bool, error) {
+	if s.Redis == nil || s.Redis.Client == nil {
+		return 0, nil, ErrRedisQueueUnavailable
+	}
+	probe, cancel := context.WithTimeout(ctx, 2*time.Second)
+	defer cancel()
+	queue := s.normalizedQueueName()
+	depth, err := s.Redis.LLen(probe, queue).Result()
+	if err != nil || depth > 0 {
+		return depth, nil, err
+	}
+	// BRPOPLPUSH empties the ready list before the worker obtains a DB
+	// lease. Protect the task even for a legacy, unversioned reservation.
+	messages, err := taskqueue.ReservedPayloads(probe, s.Redis.Client, queue)
+	if err != nil {
+		return 0, nil, err
+	}
+	reserved := make(map[uuid.UUID]bool, len(messages))
+	for _, raw := range messages {
+		var msg QueueMessage
+		if json.Unmarshal([]byte(raw), &msg) == nil {
+			if id, err := uuid.Parse(strings.TrimSpace(msg.TaskID)); err == nil {
+				reserved[id] = true
+			}
+		}
+	}
+	// A concurrent consumer shutdown can return reservations to ready.
+	depth, err = s.Redis.LLen(probe, queue).Result()
+	return depth, reserved, err
+}
+
 // RecoverPending uses the existing, opt-in reaper. A stale queue delivery
 // is harmless after this transition. There is no automatic provider replay.
 func (s *Service) RecoverPending(ctx context.Context, cutoff time.Time) error {
+	ctx, cancel := context.WithTimeout(ctx, 10*time.Second)
+	defer cancel()
+	const pageSize = 50
+	candidates := func() *gorm.DB {
+		return s.DB.WithContext(ctx).Select("id,tenant_id,batch_id,lock_version,created_by,updated_at").
+			Where("status=? AND updated_at<?", StatusPending, cutoff).Order("updated_at,id")
+	}
 	var rows []InventorySyncTask
-	if err := s.DB.WithContext(ctx).Select("id,tenant_id,batch_id,lock_version,created_by").Where("status=? AND updated_at<?", StatusPending, cutoff).Order("updated_at,id").Limit(50).Find(&rows).Error; err != nil {
+	if err := candidates().Limit(pageSize).Find(&rows).Error; err != nil {
 		return err
 	}
+	var reserved map[uuid.UUID]bool
 	if len(rows) > 0 && s.QueueEnabled {
-		// Age alone cannot distinguish a lost delivery from slow consumers.
-		// Do not scan or mutate the Redis list to search for task IDs.
-		if s.Redis == nil || s.Redis.Client == nil {
-			return ErrRedisQueueUnavailable
-		}
-		probe, cancel := context.WithTimeout(ctx, 2*time.Second)
-		depth, err := s.Redis.LLen(probe, s.normalizedQueueName()).Result()
-		cancel()
+		depth, inFlight, err := s.pendingReservations(ctx)
+		oldest := rows[0]
+		log := slog.With("tenantId", oldest.TenantID, "oldestTaskId", oldest.ID, "batchId", oldest.BatchID,
+			"version", oldest.LockVersion, "updatedAt", oldest.UpdatedAt, "candidates", len(rows))
 		if err != nil {
-			return fmt.Errorf("inventory: queue depth unavailable: %w", err)
+			log.WarnContext(ctx, "inventory_sync_pending_probe_incomplete")
+			return fmt.Errorf("inventory: queue probe incomplete: %w", err)
 		}
 		if depth > 0 {
-			slog.WarnContext(ctx, "inventory_sync_pending_backlog", "ready", depth, "oldestTaskId", rows[0].ID, "candidates", len(rows))
+			log.WarnContext(ctx, "inventory_sync_pending_backlog", "ready", depth)
 			return nil
+		}
+		reserved = inFlight
+		// A full first page of live reservations must not starve unrelated
+		// tenants. Look ahead by at most the bounded reservation count.
+		if len(rows) == pageSize && len(reserved) > 0 {
+			last := rows[len(rows)-1]
+			var more []InventorySyncTask
+			if err := candidates().Where("(updated_at,id) > (?,?)", last.UpdatedAt, last.ID).
+				Limit(len(reserved)).Find(&more).Error; err != nil {
+				return err
+			}
+			rows = append(rows, more...)
 		}
 	}
 	var failures error
+	var reported bool
+	var attempts int
 	for _, t := range rows {
 		if err := ctx.Err(); err != nil {
 			return errors.Join(failures, err)
 		}
+		if reserved[t.ID] {
+			if !reported {
+				slog.WarnContext(ctx, "inventory_sync_pending_reserved", "tenantId", t.TenantID, "taskId", t.ID, "batchId", t.BatchID, "version", t.LockVersion)
+				reported = true
+			}
+			continue
+		}
+		if attempts == pageSize {
+			break
+		}
+		attempts++
 		if _, err := s.failUnclaimed(ctx, t, "inventory dispatch expired before worker claim", &cutoff); err != nil {
 			failures = errors.Join(failures, fmt.Errorf("inventory pending task %s: %w", t.ID, err))
 		}

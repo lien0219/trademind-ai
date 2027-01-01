@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"strings"
@@ -220,27 +221,23 @@ func (s *Service) enqueueOrRunInventoryTask(ctx context.Context, t InventorySync
 	if err == nil {
 		return nil
 	}
-	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-	defer stop()
-	changed, saveErr := s.failUnclaimed(cleanup, t, reason, nil)
-	slog.WarnContext(cleanup, "inventory_sync_dispatch_unconfirmed", "taskId", t.ID, "batchId", t.BatchID, "version", t.LockVersion, "unclaimed", changed, "cleanupFailed", saveErr != nil)
-	if saveErr != nil {
-		return &committedSyncError{message: fmt.Sprintf("inventory task %s dispatch and status unconfirmed", t.ID), cause: saveErr}
-	}
-	if SyncNeedsReview(err.Error()) {
-		message := committedTaskMessage(t.ID, err)
-		if err == errListingUncertain {
-			message = fmt.Sprintf("%s: inventory task %s committed, refresh task list", blockedByUnknown, t.ID)
+	// The worker has already handled the rejection or attempted to record
+	// an unknown outcome. Never downgrade it to an ordinary queue failure.
+	if !s.QueueEnabled && (errors.Is(err, errListingUncertain) || SyncNeedsReview(err.Error())) {
+		message := fmt.Sprintf("inventory task %s committed, refresh task list", t.ID)
+		if errors.Is(err, errListingUncertain) || !SyncResultUnknown(err.Error()) {
+			message = blockedByUnknown + ": " + message
+		} else {
+			message = UnknownInventoryResult + ": " + message
 		}
 		return &committedSyncError{message: message, cause: err}
 	}
-	return &committedSyncError{message: fmt.Sprintf("inventory task %s dispatch not confirmed, check task status", t.ID), cause: err}
-}
-
-func committedTaskMessage(id uuid.UUID, err error) string {
-	message := fmt.Sprintf("inventory task %s committed, refresh task list", id)
-	if SyncNeedsReview(err.Error()) {
-		return UnknownInventoryResult + ": " + message
+	cleanup, stop := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer stop()
+	changed, saveErr := s.failUnclaimed(cleanup, t, reason, nil)
+	slog.WarnContext(cleanup, "inventory_sync_dispatch_unconfirmed", "tenantId", t.TenantID, "taskId", t.ID, "batchId", t.BatchID, "version", t.LockVersion, "unclaimed", changed, "cleanupFailed", saveErr != nil)
+	if saveErr != nil {
+		return &committedSyncError{message: fmt.Sprintf("inventory task %s dispatch and status unconfirmed", t.ID), cause: saveErr}
 	}
-	return message
+	return &committedSyncError{message: fmt.Sprintf("inventory task %s dispatch not confirmed, check task status", t.ID), cause: err}
 }

@@ -267,7 +267,21 @@ func TestInventoryCompetingBatchRetriesDispatchOnce(t *testing.T) {
 	require.NoError(t, svc.RecoverPending(ctx, cutoff))
 	require.NoError(t, f.db.First(&moved, "id=?", task.ID).Error)
 	require.Equal(t, inventory.StatusPending, moved.Status)
-	require.NoError(t, client.RPop(ctx, queue).Err())
+	// An empty ready list is not evidence of non-delivery. Reserve the
+	// actual versioned message without claiming the database task.
+	const consumer = "test-reserved"
+	t.Cleanup(func() {
+		require.NoError(t, client.Del(context.Background(), taskqueue.ConsumerProcessingQueue(queue, consumer)).Err())
+	})
+	payload, err := taskqueue.Reserve(ctx, client, queue, consumer, time.Second)
+	require.NoError(t, err)
+	require.Zero(t, client.LLen(ctx, queue).Val())
+	require.NoError(t, svc.RecoverPending(ctx, cutoff))
+	var reserved inventory.InventorySyncTask
+	require.NoError(t, f.db.First(&reserved, "id=?", task.ID).Error)
+	require.Equal(t, inventory.StatusPending, reserved.Status)
+	require.Equal(t, moved.LockVersion, reserved.LockVersion)
+	require.NoError(t, taskqueue.Ack(ctx, client, queue, consumer, payload))
 	require.NoError(t, svc.RecoverPending(ctx, cutoff))
 	var expired inventory.InventorySyncTask
 	require.NoError(t, f.db.First(&expired, "id=?", task.ID).Error)

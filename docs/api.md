@@ -915,8 +915,8 @@ L3 只代表上述 `save_as_platform_draft` 能力；不包含正式发布、上
 | `GET` | `/api/v1/inventory/alerts` | 库存预警按租户、授权店铺和平台过滤。`alertType=low_or_out` 为低库存与缺货并集。显式未授权或非法店铺返回 403。 |
 | `GET` | `/api/v1/inventory/effects` | 订单库存扣减/回滚影响（扣减记录页数据源）。 |
 | `GET` | `/api/v1/inventory/logs` | 本地库存变更流水。 |
-| `GET` | `/api/v1/inventory-sync/tasks` | 库存同步任务列表。 |
-| `GET` | `/api/v1/inventory-sync/tasks/:id` | 任务详情。 |
+| `GET` | `/api/v1/inventory-sync/tasks` | 库存同步任务列表。核对历史时按 `shopId` 与 `productSkuId` 分页，客户端逐页匹配返回的 `publicationSkuId`。 |
+| `GET` | `/api/v1/inventory-sync/tasks/:id` | 任务详情。按当前租户及店铺权限重新读取，历史输入输出中的敏感字段脱敏。 |
 | `POST` | `/api/v1/inventory-sync/tasks/:id/retry` | 仅认领可重试的失败任务，保留原批次。 |
 | `POST` | `/api/v1/inventory-sync/batches/:id/retry-failed` | 仅处理原批次的失败任务。含未知结果时整组拒绝，可另选已明确失败的任务。 |
 | `POST` | `/api/v1/inventory-sync/batches/retry-failed-tasks` | `taskIds` 最多 100 项，认领和移入新批次在同一事务中。 |
@@ -929,6 +929,8 @@ L3 只代表上述 `save_as_platform_draft` 能力；不包含正式发布、上
 `scopeDigest` 为 64 位小写十六进制摘要。它绑定租户、操作者、可写店铺、筛选条件、生效阈值、完整规格范围、预警线和刊登关联信息，分页参数不参与。提交沿用相同筛选，规格 ID 和预警类型按集合比较。服务端独立校验权限、重算范围和确认条件。摘要失效时返回 HTTP 400，重新预览并确认。滚动升级期间新旧实例的摘要可能不同。写请求超时先查预警线及操作日志，不自动重发。详情见[库存中心](INVENTORY_CENTER_DESIGN.md#预警线和同步确认)。
 
 兼容旧客户端省略摘要，此时没有跨请求变化校验。旧后端可能忽略新请求字段，须先更新全部后端实例，再发布 Admin。回滚先撤回新版 Admin，再回退后端。无需数据库迁移。
+
+运行中批次详情在同一快照内按成员状态核对计数，不修改数据库。平台已受理而本地提交未确认时按结果未知处理。批次调度错误可同时包含核对提示、已提交批次标识和确认数量。调度未确认与平台结果未知须分开处理，禁止依据错误文本自动发起写请求。
 
 创建或重试已提交后，部分调度失败仍可能返回错误。按返回的任务 ID 或批次 ID 刷新，核对执行、未领取、失败与跳过项。按规格逐项提交的入口若中途失败，还要按商品和店铺核对先前已提交项。`pending` 不保证消息已入队，已确认调度数也不能当作平台成功数。`errorMessage` 以 `INVENTORY_SYNC_RESULT_UNKNOWN` 开头的失败任务均须先核对。后缀 `not sent, previous result unresolved` 表示本次未发送，需查此前同刊登任务。两类均禁止重试。既有 HTTP 请求和状态枚举不变。详见[核对顺序](TASK_RELIABILITY_DESIGN.md#诊断与计数)。
 

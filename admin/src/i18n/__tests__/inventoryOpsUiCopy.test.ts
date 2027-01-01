@@ -1,4 +1,5 @@
-import { inventoryDiagnostics, inventorySkipSummary, inventorySyncError, isUnconfirmed } from '../../utils/inventorySyncResult';
+import { renderToStaticMarkup } from 'react-dom/server';
+import { inventoryDiagnostics, inventoryDispatchWarning, inventorySkipSummary, inventorySyncError, isUnconfirmed } from '../../utils/inventorySyncResult';
 import { describe, expect, it } from 'vitest';
 import { execFileSync } from 'node:child_process';
 import { hasTranslation, supportedLanguages, translateMessage } from '../dictionaries';
@@ -30,6 +31,15 @@ describe('Inventory and Ops UI copy', () => {
     expect(inventorySyncError(blocked + ': inventory task ' + id + ' committed, refresh task list')).toBe(inventorySyncError(blocked));
     expect(inventorySyncError(blocked)).not.toBe(inventorySyncError('INVENTORY_SYNC_RESULT_UNKNOWN: timeout'));
     expect(inventorySyncError('inventory provider rejected request: private')).not.toContain('private');
+    const unknown = 'INVENTORY_SYNC_RESULT_UNKNOWN: provider accepted, local persistence unconfirmed';
+    expect(inventorySyncError(unknown)).not.toBe(inventorySyncError('inventory dispatch not confirmed'));
+    const warning = renderToStaticMarkup(inventoryDispatchWarning(
+      'INVENTORY_SYNC_RESULT_UNKNOWN: inventory batch ' + id + ' committed, dispatched 1/2, private',
+    ));
+    expect(warning).toContain('batchId=' + id);
+    expect(warning).toContain('1/2');
+    expect(warning).toContain(inventorySyncError('INVENTORY_SYNC_RESULT_UNKNOWN'));
+    expect(warning).not.toContain('private');
   });
 
   it('keeps migrated fallback labels available in all target locales', () => {

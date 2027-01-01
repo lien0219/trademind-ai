@@ -14,6 +14,17 @@ import (
 	"gorm.io/gorm"
 )
 
+func TestPayableEntryGroupsDoNotShareAppendCapacity(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	entries := []PayableEntry{{PurchaseOrderID: a, Sequence: 1}, {PurchaseOrderID: a, Sequence: 2}, {PurchaseOrderID: b, Sequence: 1}}
+	grouped := groupPayableEntryRows(entries)
+	require.Len(t, grouped[a], 2)
+	require.Same(t, &entries[1], &grouped[a][1])
+	grouped[a] = append(grouped[a], PayableEntry{PurchaseOrderID: a, Sequence: 3})
+	require.Equal(t, b, grouped[b][0].PurchaseOrderID)
+	require.Empty(t, groupPayableEntryRows(nil))
+}
+
 func TestPayableReconciliationAndReversal(t *testing.T) {
 	fx := newReceivedPurchaseFixture(t, 5)
 	ctx, orderID, actor := t.Context(), fx.Order.ID, uuid.New()
