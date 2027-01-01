@@ -15,6 +15,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/modules/admin"
 	"github.com/trademind-ai/trademind/backend/internal/modules/files"
+	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/model"
@@ -38,7 +39,7 @@ func newSKUWriteHTTPFixture(t *testing.T) *skuWriteHTTPFixture {
 	require.NoError(t, err)
 	sqlDB.SetMaxOpenConns(1)
 	t.Cleanup(func() { require.NoError(t, sqlDB.Close()) })
-	require.NoError(t, db.AutoMigrate(&admin.AdminUser{}, &Product{}, &ProductSKU{}))
+	require.NoError(t, db.AutoMigrate(&admin.AdminUser{}, &admin.UserStorePermission{}, &shop.Shop{}, &Product{}, &ProductSKU{}))
 
 	productRow := Product{TenantID: 1, Source: "manual", Title: "Tenant one product", Status: StatusDraft}
 	require.NoError(t, db.Create(&productRow).Error)
@@ -212,10 +213,14 @@ func TestSKUWriteRoutesPreserveConcurrentInventoryProjection(t *testing.T) {
 		if projectionUpdated || tx.Statement.Table != "product_skus" {
 			return
 		}
-		projectionUpdated = true
-		if err := tx.Exec("UPDATE product_skus SET stock = ? WHERE id = ?", 11, fixture.sku.ID).Error; err != nil {
-			tx.AddError(err)
+		// Keep the same transaction but isolate the injected SQL from the
+		// outer UPDATE's model and RETURNING destination.
+		result := tx.Session(&gorm.Session{NewDB: true}).Exec("UPDATE product_skus SET stock = ? WHERE id = ?", 11, fixture.sku.ID)
+		if result.Error != nil {
+			tx.AddError(result.Error)
+			return
 		}
+		projectionUpdated = result.RowsAffected == 1
 	}))
 	t.Cleanup(func() {
 		require.NoError(t, fixture.db.Callback().Update().Remove(callbackName))
@@ -240,9 +245,18 @@ func TestSKUWriteRoutesPreserveConcurrentInventoryProjection(t *testing.T) {
 	projectionUpdated = false
 	recorder, envelope = performSKUWriteRequest(t, router, http.MethodPut, path+"/stock-settings", `{"warningStock":8,"safetyStock":2}`)
 	require.Equal(t, http.StatusOK, recorder.Code)
+	require.Equal(t, response.CodeOK, envelope.Code)
 	require.True(t, projectionUpdated)
 	data, ok = envelope.Data.(map[string]any)
 	require.True(t, ok)
 	require.Equal(t, float64(11), data["stock"])
 	require.Equal(t, StockStatusNormal, data["stockStatus"], "use the stock at update time, not a previous read")
+
+	var saved ProductSKU
+	require.NoError(t, fixture.db.First(&saved, "id = ?", fixture.sku.ID).Error)
+	require.NotNil(t, saved.Stock)
+	require.Equal(t, 11, *saved.Stock)
+	require.Equal(t, 8, saved.WarningStock)
+	require.Equal(t, 2, saved.SafetyStock)
+	require.Equal(t, StockStatusNormal, saved.StockStatus)
 }
