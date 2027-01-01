@@ -9,12 +9,10 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	platformp "github.com/trademind-ai/trademind/backend/internal/providers/platform"
-	"gorm.io/datatypes"
 	"gorm.io/gorm"
 )
 
@@ -368,14 +366,17 @@ func (s *Service) listTasks(ctx context.Context, tenant int64, allowed []uuid.UU
 
 // Retry requests operate on the exact failed attempt selected by the user.
 // Never move a concurrent winner's task to another batch, even if it failed again.
-const retryColumns = "id, tenant_id, shop_id, platform, status, batch_id, updated_at"
+const retryColumns = "id, tenant_id, shop_id, platform, status, batch_id, updated_at, lock_version, error_message, publication_sku_id, created_by"
 
 func claimSyncRetry(tx *gorm.DB, task InventorySyncTask, next *InventorySyncBatch) error {
+	if SyncResultUnknown(task.ErrorMessage) {
+		return fmt.Errorf("%s: verify platform stock", UnknownInventoryResult)
+	}
 	if task.Status != StatusFailed {
 		return fmt.Errorf("only failed tasks can be retried")
 	}
 	q := tx.Model(&InventorySyncTask{}).
-		Where("tenant_id=? AND id=? AND shop_id=? AND status=? AND updated_at=?", task.TenantID, task.ID, task.ShopID, StatusFailed, task.UpdatedAt)
+		Where("tenant_id=? AND id=? AND shop_id=? AND status=? AND updated_at=? AND lock_version=?", task.TenantID, task.ID, task.ShopID, StatusFailed, task.UpdatedAt, task.LockVersion)
 	if task.BatchID == nil {
 		q = q.Where("batch_id IS NULL")
 	} else {
@@ -383,7 +384,16 @@ func claimSyncRetry(tx *gorm.DB, task InventorySyncTask, next *InventorySyncBatc
 	}
 	updates := map[string]any{
 		"status": StatusPending, "error_message": "", "started_at": nil, "finished_at": nil,
-		"output": datatypes.JSON(nil), "locked_by": nil, "locked_until": nil, "updated_at": time.Now().UTC(),
+		"lock_version": gorm.Expr("lock_version + 1"), "heartbeat_at": nil, "execution_id": nil, "locked_by": nil, "locked_until": nil, "updated_at": time.Now().UTC(),
+	}
+	if task.ErrorMessage != "" {
+		// Keep original provider output verbatim. For failures without output
+		// retain a bounded diagnostic, never a second copy of a provider body.
+		evidence, err := json.Marshal(map[string]any{"previousFailure": classifyInventoryError(task.ErrorMessage), "previousVersion": task.LockVersion, "previousBatchId": task.BatchID})
+		if err != nil {
+			return err
+		}
+		updates["output"] = gorm.Expr("COALESCE(output, ?)", string(evidence))
 	}
 	if next != nil {
 		updates["batch_id"], updates["batch_no"] = next.ID, next.BatchNo
@@ -396,19 +406,6 @@ func claimSyncRetry(tx *gorm.DB, task InventorySyncTask, next *InventorySyncBatc
 		return fmt.Errorf("inventory task state changed")
 	}
 	return nil
-}
-
-// Dispatch only after the claim commits. An inline provider must never run
-// inside a transaction that can still roll back.
-func (s *Service) dispatchSyncRetry(ctx context.Context, task InventorySyncTask, admin *uuid.UUID) error {
-	if s.OpLog != nil {
-		_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
-			TenantID: task.TenantID, AdminUserID: admin,
-			Action: "inventory.sync.retry", Resource: "inventory_sync_task", ResourceID: task.ID.String(),
-			Status: "success", Message: fmt.Sprintf("taskId=%s shopId=%s platform=%s", task.ID, task.ShopID, task.Platform),
-		})
-	}
-	return s.enqueueOrRunInventoryTask(ctx, task.ID)
 }
 
 // RetryInventorySyncTask resets a failed task to pending and enqueues / runs inline.
@@ -430,10 +427,7 @@ func (s *Service) RetryInventorySyncTask(c *gin.Context, taskID uuid.UUID, admin
 	if err := scopeSyncTasks(s.DB.WithContext(ctx), tid, allowed).Select(retryColumns).First(&found, "id=?", taskID).Error; err != nil {
 		return nil, err
 	}
-	if err := claimSyncRetry(s.DB.WithContext(ctx), found, nil); err != nil {
-		return nil, err
-	}
-	if err := s.dispatchSyncRetry(ctx, found, admin); err != nil {
+	if err := s.retryInventoryGroup(ctx, []InventorySyncTask{found}, nil, false, admin); err != nil {
 		return nil, err
 	}
 	out, err := s.readTask(ctx, tid, taskID, allowed)

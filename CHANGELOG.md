@@ -4,6 +4,10 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- Guard inventory retries and worker completion by attempt. Report partial dispatch, refresh both batches when tasks move, and require review of uncertain platform writes.
+- Commit order deduction claims with stock movements, protect reservations and damaged stock, and validate receipt and payment evidence on replay.
+- Recheck threshold selections at confirmation, share classification windows across failure counts and pages, and index translations once on demand.
+
 - Keep inventory sync actions within selected listings and writable shops. Check access to every task before exposing or retrying an entire batch.
 - Count filtered failures across all source pages and fetch order exception details after pagination. Discard stale dashboard and drawer results when access changes.
 - Verify receipt and payment evidence, reversal references and per-currency cash-flow trends. Preserve valid historical credits and incomplete amounts.

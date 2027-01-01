@@ -32,7 +32,7 @@
 | 订单扣减 | `inventory-deduct:{orderId}:{orderItemId}:{skuId}` |
 | 订单回滚 | `inventory-restore:{orderId}:{orderItemId}:{skuId}` |
 | 手工调整 | `inventory-adjust:{skuId}:{changeLogId}` 或时间戳批次号 |
-| 平台推送 | `inventory-push:{shopId}:{skuId}:{stockVersion}` |
+| 平台同步流水 | `inventory_sync:{taskId}:{leaseVersion}` |
 
 唯一约束保证 Worker 重试、API 重复提交不会产生第二条台账。
 
@@ -42,7 +42,7 @@
 
 1. 按订单行遍历，SKU 行级 `SELECT FOR UPDATE`。
 2. 检查 `order_inventory_effects` 是否已有 `success`。
-3. 库存不足 → 写 `failed` effect，不部分扣减（可配置负库存策略）。
+3. 默认按在手扣除残次和其他订单预占后的数量校验。库存不足记录失败，要求所有行成功的履约事务整体回滚。保留现有负库存策略。
 4. 成功 → `inventory_change_logs` + 更新 `product_skus.stock` + `success` effect。
 
 订单同步完成后可选自动扣减；失败进入订单异常工作台 `inventory_deduct_failed`。
@@ -66,7 +66,7 @@
 
 ## 平台推送副作用
 
-`ProcessQueuedTask` 成功/失败后 `appendChange` 写台账；Douyin 等指标经 `douyinmetrics` 计数。
+平台请求在数据库事务外执行。成功时同一事务核对租约和绑定更新时间，再写入刊登库存、同步流水和批次计数。已确认失败只有在有镜像库存依据时才写零差值失败流水。结果未知时不构造同步成功流水，详见[恢复说明](TASK_RELIABILITY_DESIGN.md#库存同步的提交与恢复)。
 
 ## 与订单同步的边界
 

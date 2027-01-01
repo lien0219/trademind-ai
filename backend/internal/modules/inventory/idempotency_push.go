@@ -51,8 +51,14 @@ func (s *Service) acquireInventoryPush(ctx context.Context, platform string, sho
 	case idempotency.DecisionInProgress:
 		return nil, res, fmt.Errorf("%s", errInventoryPushInProgress)
 	case idempotency.DecisionKeyConflict, idempotency.DecisionPermanentFailure:
+		if rec == nil && err != nil {
+			return nil, nil, err
+		}
 		return nil, res, fmt.Errorf("INVENTORY_PUSH_KEY_CONFLICT")
-	case idempotency.DecisionAcquired, idempotency.DecisionRetryAllowed:
+	case idempotency.DecisionRetryAllowed:
+		// A record past TTL is not a newly acquired processing lease.
+		return nil, nil, err
+	case idempotency.DecisionAcquired:
 		if rec == nil && res != nil {
 			rec = res.Record
 		}
@@ -76,11 +82,4 @@ func (s *Service) completeInventoryPush(ctx context.Context, job *pushAcquire, t
 		ResourceType:    "inventory_sync_task",
 		ResourceID:      taskID.String(),
 	})
-}
-
-func (s *Service) failInventoryPush(ctx context.Context, job *pushAcquire, code string, retryable bool) {
-	if s == nil || s.Idempotency == nil || job == nil {
-		return
-	}
-	_ = s.Idempotency.Fail(ctx, job.RecordID, job.Owner, code, retryable)
 }

@@ -110,8 +110,8 @@ func RenewHeartbeat(ctx context.Context, db *gorm.DB, table, runningStatus strin
 	now := time.Now().UTC()
 	until := now.Add(lease)
 	res := db.WithContext(ctx).Table(table).
-		Where(`id = ? AND status = ? AND locked_by = ? AND execution_id = ? AND lock_version = ?`,
-			taskID, runningStatus, workerID, executionID.String(), leaseVersion).
+		Where(`id = ? AND status = ? AND locked_by = ? AND execution_id = ? AND lock_version = ? AND locked_until >= ?`,
+			taskID, runningStatus, workerID, executionID.String(), leaseVersion, now).
 		Updates(map[string]any{
 			"locked_until": &until,
 			"heartbeat_at": &now,

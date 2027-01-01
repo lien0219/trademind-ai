@@ -337,7 +337,9 @@ func (s *Service) RecordReceipt(ctx context.Context, tenant int64, scope Scope, 
 			return found.Error
 		}
 		if found.RowsAffected != 0 {
-			if !prior.valid() || prior.CommandHash != receiptDigest(tenant, id, actor, in, prior.Basis, prior.Net) {
+			// The v1 command digest does not cover the stored order, sequence or time.
+			if prior.OrderID == uuid.Nil || prior.Sequence < 1 || prior.CreatedAt.IsZero() || prior.CreatedAt.After(s.now()) ||
+				!prior.valid() || prior.CommandHash != receiptDigest(tenant, id, actor, in, prior.Basis, prior.Net) {
 				return ErrConflict
 			}
 			result = prior

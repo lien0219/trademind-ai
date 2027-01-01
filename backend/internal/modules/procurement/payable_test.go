@@ -248,3 +248,18 @@ func TestPayableV1EncodingUnchanged(t *testing.T) {
 	changed.OccurredOn = "2026-01-01"
 	require.NotEqual(t, payableHash("basis", nil, []PayableEntry{old}), payableHash("basis", nil, []PayableEntry{changed}))
 }
+
+func TestPayableReplayRejectsDamagedEvidenceOutsideRequestHash(t *testing.T) {
+	fx := newReceivedPurchaseFixture(t, 5)
+	ctx := t.Context()
+	row, err := fx.Service.Payable(ctx, 1, fx.Order.ID)
+	require.NoError(t, err)
+	actor := uuid.New()
+	cmd := PayableCommand{Kind: "confirm", Currency: "CNY", AmountMinor: "0", DueDate: "2030-01-01", Reference: "OPEN-01", ExpectedVersion: row.Version, IdempotencyKey: "payable-open-test"}
+	audit := func(*gorm.DB, *PayableEntry) error { return nil }
+	original, err := fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
+	require.NoError(t, err)
+	require.NoError(t, fx.Service.DB.Model(original).UpdateColumn("supplier_id", uuid.New()).Error)
+	_, err = fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+}

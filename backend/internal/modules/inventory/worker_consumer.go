@@ -26,7 +26,6 @@ func StartWorker(ctx context.Context, wg *sync.WaitGroup, log *slog.Logger, svc 
 		queueName = "inventory:sync:tasks"
 	}
 	concurrency = normalizeConcurrency(concurrency)
-	SetInventorySyncWorkersRunning(true)
 
 	group, err := taskqueue.RegisterConsumerGroup(ctx, svc.Redis.Client, queueName)
 	if err != nil {
@@ -44,6 +43,7 @@ func StartWorker(ctx context.Context, wg *sync.WaitGroup, log *slog.Logger, svc 
 	go func() {
 		defer wg.Done()
 		slots.Wait()
+		SetInventorySyncWorkersRunning(false)
 		if err := group.Stop(context.Background()); err != nil && log != nil {
 			log.Warn("inventory_sync_consumer_group_stop_failed", "error", err)
 		}
@@ -57,6 +57,7 @@ func StartWorker(ctx context.Context, wg *sync.WaitGroup, log *slog.Logger, svc 
 			}
 			continue
 		}
+		SetInventorySyncWorkersRunning(true)
 		slots.Add(1)
 		wg.Add(1)
 		go func(slot int, consumer *taskqueue.ConsumerSlot) {
@@ -94,7 +95,7 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 
 		payload, err := taskqueue.Reserve(ctx, svc.Redis.Client, queueName, consumerID, 5*time.Second)
 		if err != nil {
-			if ctx.Err() != nil {
+			if !waitInventoryQueue(ctx) {
 				return
 			}
 			continue
@@ -105,10 +106,13 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 			}
 		}
 		requeue := func(cause error) {
+			if !waitInventoryQueue(ctx) {
+				return
+			}
 			if err := taskqueue.Requeue(ctx, svc.Redis.Client, queueName, consumerID, payload); err != nil && log != nil {
-				log.Error("inventory_sync_worker_requeue_failed", "worker", slot, "cause", cause, "error", err)
+				log.Error("inventory_sync_worker_requeue_failed", "worker", slot, "category", classifyInventoryError(cause.Error()))
 			} else if log != nil {
-				log.Warn("inventory_sync_worker_requeued", "worker", slot, "cause", cause)
+				log.Warn("inventory_sync_worker_requeued", "worker", slot, "category", classifyInventoryError(cause.Error()))
 			}
 		}
 
@@ -139,9 +143,9 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 			requeue(errors.New("database unavailable"))
 			continue
 		}
+		var probe InventorySyncTask
 		{
-			var probe InventorySyncTask
-			if err := svc.DB.WithContext(jobCtx).Select("platform, shop_id, tenant_id").First(&probe, "id = ?", tid).Error; err != nil {
+			if err := svc.DB.WithContext(jobCtx).Select("id, platform, shop_id, tenant_id, status, batch_id, lock_version, created_by, execution_id").First(&probe, "id = ?", tid).Error; err != nil {
 				if log != nil {
 					log.Warn("inventory_sync_worker_tenant_missing", "worker", slot, "taskId", tid.String(), "error", err)
 				}
@@ -152,12 +156,17 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 				}
 				continue
 			}
+			// Older retry messages had no version and retained the preceding execution ID.
+			if probe.Status != StatusPending || probe.LockVersion != msg.Version && !(msg.Version == 0 && probe.ExecutionID != nil) {
+				ack()
+				continue
+			}
 			plat = strings.TrimSpace(strings.ToLower(probe.Platform))
 			shopID = probe.ShopID
 			wctx, _, terr := tasktenant.BeginWorker(jobCtx, svc.DB, probe.TenantID, shopID, "inventory_sync")
 			if terr != nil {
 				if tasktenant.IsPermanentWorkerScopeError(terr) {
-					if err := tasktenant.RejectUnstartedTask(jobCtx, svc.DB.Model(&InventorySyncTask{}).Where("id = ? AND tenant_id = ?", tid, probe.TenantID), terr, nil); err != nil {
+					if _, err := svc.failUnclaimed(jobCtx, probe, tasktenant.WrapError(terr), nil); err != nil {
 						if log != nil {
 							log.Error("inventory_sync_worker_rejection_failed", "taskId", tid.String(), "error", err)
 						}
@@ -176,26 +185,30 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 			jobCtx = wctx
 		}
 		deferRate, rerr := svc.InventoryRateDefer(jobCtx, plat)
-		if rerr == nil && deferRate && svc.Redis != nil && svc.Redis.Client != nil {
-			deferCount := svc.inventoryRateDeferCount(jobCtx, tid)
-			if deferCount >= 5 {
+		if rerr != nil || deferRate {
+			var deferCount int64
+			if rerr == nil {
+				deferCount, rerr = svc.inventoryRateDeferral(jobCtx, tid, probe.LockVersion)
+			}
+			if rerr != nil || deferCount > 5 {
+				reason := "inventory sync deferred too many times due to rate limit"
+				if rerr != nil {
+					reason = "inventory sync rate limit check unavailable"
+				}
 				if log != nil {
 					log.Warn("inventory_sync_rate_limit_give_up", "worker", slot, "taskId", tid.String(), "platform", plat)
 				}
-				if err := svc.markInventoryRateDeferFailed(jobCtx, tid, "inventory sync deferred too many times due to rate limit"); err != nil {
+				if _, err := svc.failUnclaimed(jobCtx, probe, reason, nil); err != nil {
 					requeue(err)
 				} else {
 					ack()
 				}
 				continue
 			}
-			svc.inventoryRateDeferIncr(jobCtx, tid)
-			timer := time.NewTimer(2 * time.Second)
+			timer := time.NewTimer(time.Second)
 			select {
 			case <-ctx.Done():
-				if !timer.Stop() {
-					<-timer.C
-				}
+				timer.Stop()
 				return
 			case <-timer.C:
 			}
@@ -206,18 +219,18 @@ func runInventorySyncWorker(ctx context.Context, log *slog.Logger, svc *Service,
 			continue
 		}
 
-		processErr := svc.ProcessQueuedTask(jobCtx, tid, workerLeaseID)
+		processErr := svc.processInventoryAttempt(jobCtx, tid, workerLeaseID, &probe.LockVersion)
 		if processErr != nil {
 			if log != nil {
-				log.Warn("inventory_sync_worker_task_error", "worker", slot, "taskId", tid.String(), "error", processErr)
+				log.Warn("inventory_sync_worker_task_error", "worker", slot, "taskId", tid.String(), "category", classifyInventoryError(processErr.Error()))
 			}
 		}
 		var state InventorySyncTask
-		if qerr := svc.DB.WithContext(jobCtx).Select("status").First(&state, "id = ?", tid).Error; qerr != nil {
+		if qerr := svc.DB.WithContext(jobCtx).Select("status, lock_version").First(&state, "id = ?", tid).Error; qerr != nil {
 			requeue(qerr)
 			continue
 		}
-		if state.Status == StatusPending || state.Status == StatusRunning {
+		if state.Status == StatusPending && state.LockVersion == probe.LockVersion {
 			if processErr == nil {
 				processErr = errors.New("inventory sync task claim is still active")
 			}
@@ -236,4 +249,17 @@ func normalizeConcurrency(n int) int {
 		return 32
 	}
 	return n
+}
+
+// Back off on queue or pre-claim storage failures. Shutdown leaves reserved
+// messages to the existing consumer recovery protocol.
+func waitInventoryQueue(ctx context.Context) bool {
+	timer := time.NewTimer(time.Second)
+	defer timer.Stop()
+	select {
+	case <-ctx.Done():
+		return false
+	case <-timer.C:
+		return true
+	}
 }

@@ -3,12 +3,14 @@ package inventory
 import (
 	"context"
 	"fmt"
-	"log/slog"
+	"strings"
 	"time"
 
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/tasklease"
+	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func (s *Service) inventoryLeaseTTL() time.Duration {
@@ -18,22 +20,38 @@ func (s *Service) inventoryLeaseTTL() time.Duration {
 	return 120 * time.Second
 }
 
-func (s *Service) tryClaimInventorySyncTask(ctx context.Context, taskID uuid.UUID, workerID string, lease time.Duration) (*InventorySyncTask, *tasklease.ClaimResult, bool, error) {
-	if s == nil || s.DB == nil {
-		return nil, nil, false, fmt.Errorf("inventory: no db")
-	}
-	claim, ok, err := tasklease.TryClaim(ctx, s.DB, InventorySyncTask{}.TableName(), StatusPending, StatusRunning, taskID, workerID, lease)
-	if err != nil {
-		return nil, nil, false, err
-	}
-	if !ok {
-		return nil, nil, false, nil
-	}
+// A failed attempt with unknown external outcome requires manual reconciliation.
+// Never let a retry route interpret it as a confirmed platform rejection.
+const UnknownInventoryResult = "INVENTORY_SYNC_RESULT_UNKNOWN"
+
+func SyncResultUnknown(message string) bool {
+	return strings.HasPrefix(message, UnknownInventoryResult)
+}
+
+func (s *Service) tryClaimInventorySyncTask(ctx context.Context, taskID uuid.UUID, workerID string, lease time.Duration, version *int) (*InventorySyncTask, *tasklease.ClaimResult, bool, error) {
 	var task InventorySyncTask
-	if err := s.DB.WithContext(ctx).First(&task, "id = ?", taskID).Error; err != nil {
-		return nil, nil, false, err
-	}
-	return &task, &claim, true, nil
+	var claim tasklease.ClaimResult
+	var ok bool
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		q := tx.Clauses(clause.Locking{Strength: "UPDATE"}).Where("id=? AND status=?", taskID, StatusPending)
+		if version != nil {
+			q = q.Where("lock_version=?", *version)
+		}
+		row := q.Limit(1).Find(&task)
+		if row.Error != nil || row.RowsAffected == 0 {
+			return row.Error
+		}
+		var err error
+		claim, ok, err = tasklease.TryClaim(ctx, tx, task.TableName(), StatusPending, StatusRunning, taskID, workerID, lease)
+		if err != nil || !ok {
+			return err
+		}
+		if task.BatchID != nil {
+			_, err = reconcileInventorySyncBatch(tx, task.TenantID, *task.BatchID, StatusPending, StatusRunning)
+		}
+		return err
+	})
+	return &task, &claim, ok && err == nil, err
 }
 
 func (s *Service) startInventoryLeaseRenewal(ctx context.Context, taskID uuid.UUID, workerID string, claim *tasklease.ClaimResult, leaseTTL time.Duration) (stop func()) {
@@ -50,132 +68,114 @@ func (s *Service) validateInventoryLease(ctx context.Context, taskID uuid.UUID, 
 	return tasklease.ValidateLease(ctx, s.DB, InventorySyncTask{}.TableName(), StatusRunning, taskID, workerID, claim.ExecutionID, claim.LeaseVersion)
 }
 
-func (s *Service) finishInventorySyncTask(ctx context.Context, taskID uuid.UUID, workerID string, claim *tasklease.ClaimResult, updates map[string]any) error {
-	if err := s.validateInventoryLease(ctx, taskID, workerID, claim); err != nil {
-		slog.Warn("inventory_sync_lease_lost_on_finish", "taskId", taskID.String(), "workerId", workerID, "error", err.Error())
-		return err
-	}
-	now := time.Now().UTC()
-	updates["locked_by"] = nil
-	updates["locked_until"] = nil
-	updates["updated_at"] = now
-	res := s.DB.WithContext(ctx).Model(&InventorySyncTask{}).
-		Where("id = ? AND locked_by = ? AND execution_id = ? AND lock_version = ?",
-			taskID, workerID, claim.ExecutionID.String(), claim.LeaseVersion).
-		Updates(updates)
-	if res.Error != nil {
-		return res.Error
-	}
-	if res.RowsAffected == 0 {
+// The guarded update is the first write. Mirror, ledger and counters commit
+// with it or roll back together. Provider I/O never runs in this transaction.
+func (s *Service) finishInventorySyncTask(ctx context.Context, task *InventorySyncTask, workerID string, claim *tasklease.ClaimResult, updates map[string]any, apply func(*gorm.DB) error) error {
+	if claim == nil {
 		return tasklease.ErrLeaseLost
 	}
-	return nil
-}
-
-func (s *Service) handleInventoryPanic(parent context.Context, taskID uuid.UUID, workerID string, panicVal any) {
-	if s == nil || s.DB == nil {
-		return
-	}
-	ctx := parent
-	if ctx == nil {
-		ctx = context.Background()
-	}
-	var cur InventorySyncTask
-	if err := s.DB.WithContext(ctx).First(&cur, "id = ?", taskID).Error; err != nil {
-		return
-	}
-	if cur.Status != StatusRunning || cur.LockedBy == nil || *cur.LockedBy != workerID {
-		return
-	}
-	msg := fmt.Sprintf("inventory sync worker panic: %v", panicVal)
-	fin := time.Now().UTC()
-	_ = s.DB.WithContext(ctx).Model(&InventorySyncTask{}).Where("id = ?", taskID).
-		Updates(map[string]any{
-			"status":        StatusFailed,
-			"error_message": msg,
-			"finished_at":   &fin,
-			"locked_by":     nil,
-			"locked_until":  nil,
-			"updated_at":    fin,
-		}).Error
-	if s.OpLog != nil {
-		_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
-			AdminUserID: cur.CreatedBy,
-			Action:      "inventory.sync.failed",
-			Resource:    "inventory_sync_task",
-			ResourceID:  taskID.String(),
-			Status:      "failed",
-			Message:     fmt.Sprintf("taskId=%s panic recovery", taskID.String()),
-		})
-	}
-	s.maybeReconcileInventoryBatch(ctx, cur.BatchID)
-}
-
-// RecoverLeaseExpired marks overdue running inventory tasks failed for human retry.
-func (s *Service) RecoverLeaseExpired(ctx context.Context, taskID uuid.UUID) error {
-	if s == nil || s.DB == nil {
-		return fmt.Errorf("inventory: no db")
-	}
-	now := time.Now().UTC()
-	var task InventorySyncTask
-	if err := s.DB.WithContext(ctx).First(&task, "id = ?", taskID).Error; err != nil {
-		return err
-	}
-	if task.Status != StatusRunning || task.LockedUntil == nil || !task.LockedUntil.Before(now) {
+	var terminal *InventorySyncBatch
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		now := time.Now().UTC()
+		updates["locked_by"], updates["locked_until"], updates["updated_at"] = nil, nil, now
+		r := tx.Model(&InventorySyncTask{}).Where("id=? AND tenant_id=? AND status=? AND locked_by=? AND execution_id=? AND lock_version=? AND locked_until>=?", task.ID, task.TenantID, StatusRunning, workerID, claim.ExecutionID.String(), claim.LeaseVersion, now).Updates(updates)
+		if r.Error != nil {
+			return r.Error
+		}
+		if r.RowsAffected != 1 {
+			return tasklease.ErrLeaseLost
+		}
+		if apply != nil {
+			if err := apply(tx); err != nil {
+				return err
+			}
+		}
+		if task.BatchID != nil {
+			var err error
+			terminal, err = reconcileInventorySyncBatch(tx, task.TenantID, *task.BatchID, StatusRunning, updates["status"].(string))
+			return err
+		}
 		return nil
+	})
+	if err == nil {
+		s.logTerminalBatch(ctx, terminal)
 	}
-	fin := now
-	_ = s.DB.WithContext(ctx).Model(&InventorySyncTask{}).Where("id = ?", taskID).
-		Updates(map[string]any{
-			"status":        StatusFailed,
-			"error_message": "worker lease expired",
-			"finished_at":   &fin,
-			"locked_by":     nil,
-			"locked_until":  nil,
-			"updated_at":    fin,
-		}).Error
-	bid := task.BatchID
-	if s.OpLog != nil {
-		_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
-			AdminUserID: task.CreatedBy,
-			Action:      "inventory.sync.failed",
-			Resource:    "inventory_sync_task",
-			ResourceID:  taskID.String(),
-			Status:      "failed",
-			Message:     fmt.Sprintf("taskId=%s lease_expired shopId=%s", taskID.String(), task.ShopID.String()),
-		})
-	}
-	s.maybeReconcileInventoryBatch(ctx, bid)
-	return nil
+	return err
 }
 
-// RecoverLegacyRunning fails stuck inventory rows lacking lease metadata.
-func (s *Service) RecoverLegacyRunning(ctx context.Context, taskID uuid.UUID, legacyCutoff time.Time) error {
+func (s *Service) failUnclaimed(ctx context.Context, task InventorySyncTask, msg string, cutoff *time.Time) (bool, error) {
+	return s.recoverAttempt(ctx, task, StatusPending, msg, cutoff)
+}
+
+func (s *Service) recoverAttempt(ctx context.Context, t InventorySyncTask, from, msg string, cutoff *time.Time) (bool, error) {
+	var terminal *InventorySyncBatch
+	var changed bool
+	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		now := time.Now().UTC()
+		q := tx.Model(&InventorySyncTask{}).Where("id=? AND tenant_id=? AND status=? AND lock_version=?", t.ID, t.TenantID, from, t.LockVersion)
+		if cutoff != nil {
+			q = q.Where("updated_at < ?", *cutoff)
+		}
+		if from == StatusRunning {
+			if cutoff == nil {
+				q = q.Where("locked_until < ?", now)
+			} else {
+				q = q.Where("(locked_by IS NULL OR locked_until IS NULL)")
+			}
+		}
+		r := q.Updates(map[string]any{"status": StatusFailed, "error_message": msg, "finished_at": now, "locked_by": nil, "locked_until": nil, "updated_at": now})
+		if r.Error != nil || r.RowsAffected == 0 {
+			return r.Error
+		}
+		changed = true
+		if t.BatchID != nil {
+			var err error
+			terminal, err = reconcileInventorySyncBatch(tx, t.TenantID, *t.BatchID, from, StatusFailed)
+			return err
+		}
+		return nil
+	})
+	if err != nil || !changed {
+		return false, err
+	}
+	s.logTerminalBatch(ctx, terminal)
+	s.syncAudit(ctx, operationlog.WriteOpts{TenantID: t.TenantID, AdminUserID: t.CreatedBy, Action: "inventory.sync.failed", Resource: "inventory_sync_task", ResourceID: t.ID.String(), Status: "failed", Message: msg})
+	return true, nil
+}
+
+func (s *Service) recoverRunning(ctx context.Context, id uuid.UUID, cutoff *time.Time) error {
 	if s == nil || s.DB == nil {
 		return fmt.Errorf("inventory: no db")
 	}
-	var task InventorySyncTask
-	if err := s.DB.WithContext(ctx).First(&task, "id = ?", taskID).Error; err != nil {
+	var t InventorySyncTask
+	if err := s.DB.WithContext(ctx).First(&t, "id=?", id).Error; err != nil {
 		return err
 	}
-	if task.Status != StatusRunning {
+	if t.Status != StatusRunning {
 		return nil
 	}
-	if task.LockedBy != nil && task.LockedUntil != nil {
-		return nil
+	_, err := s.recoverAttempt(ctx, t, StatusRunning, UnknownInventoryResult+": worker lease expired, verify platform stock", cutoff)
+	return err
+}
+
+func (s *Service) RecoverLeaseExpired(ctx context.Context, id uuid.UUID) error {
+	return s.recoverRunning(ctx, id, nil)
+}
+func (s *Service) RecoverLegacyRunning(ctx context.Context, id uuid.UUID, cutoff time.Time) error {
+	return s.recoverRunning(ctx, id, &cutoff)
+}
+
+// RecoverPending uses the existing, opt-in reaper. A stale queue delivery
+// is harmless after this transition. There is no automatic provider replay.
+func (s *Service) RecoverPending(ctx context.Context, cutoff time.Time) error {
+	var rows []InventorySyncTask
+	if err := s.DB.WithContext(ctx).Select("id,tenant_id,batch_id,lock_version,created_by").Where("status=? AND updated_at<?", StatusPending, cutoff).Order("updated_at,id").Limit(50).Find(&rows).Error; err != nil {
+		return err
 	}
-	if !task.UpdatedAt.Before(legacyCutoff) {
-		return nil
+	for _, t := range rows {
+		if _, err := s.failUnclaimed(ctx, t, "inventory dispatch expired before worker claim", &cutoff); err != nil {
+			return err
+		}
 	}
-	fin := time.Now().UTC()
-	_ = s.DB.WithContext(ctx).Model(&InventorySyncTask{}).Where("id = ?", taskID).
-		Updates(map[string]any{
-			"status":        StatusFailed,
-			"error_message": "legacy running inventory_sync_task recovered (no lease)",
-			"finished_at":   &fin,
-			"locked_by":     nil,
-			"locked_until":  nil,
-			"updated_at":    fin,
-		}).Error
 	return nil
 }

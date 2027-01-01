@@ -1,4 +1,6 @@
 import { permissionScopeKey, hasShopWriteScope } from '@/utils/shopActionAccess';
+import { apiErrorReason } from '@/services/request';
+import { inventoryDispatchWarning, inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
 import { usePermission } from '@/hooks/usePermission';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
@@ -58,7 +60,7 @@ export default function InventorySyncTasksPage() {
 
 function Workspace() {
   const { user, canWriteInventory, readonly } = usePermission();
-  const canRetry = (row: InventorySyncTaskDTO) => row.status === 'failed' && canWriteInventory && !readonly && hasShopWriteScope(user, row.shopId);
+  const canRetry = (row: InventorySyncTaskDTO) => row.status === 'failed' && !isUnconfirmed(row.errorMessage) && canWriteInventory && !readonly && hasShopWriteScope(user, row.shopId);
   const language = useLanguage();
   const emptyLocale = useListEmptyLocale('inventorySyncTasks', { permissionScoped: true });
   const { state: urlState, setState: setUrlState, clearState: clearUrlState } =
@@ -67,6 +69,10 @@ function Workspace() {
     );
   const actionRef = useRef<ActionType>();
   const formRef = useRef<ProFormInstance>();
+  const generation = useRef(0);
+  const locked = useRef(false);
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => () => { ++generation.current; }, []);
   const [tablePage, setTablePage] = useState(1);
   const [tablePageSize, setTablePageSize] = useState(20);
 
@@ -128,6 +134,30 @@ function Workspace() {
     setDetailOpen(false);
     setDetail(null);
     setUrlState({ drawer: undefined, id: undefined }, { replace: true });
+  };
+
+  const confirmRetry = (ids: string[], batch: boolean) => {
+    const sequence = generation.current;
+    confirmFailureTaskRetry(ids.length, async () => {
+      if (sequence !== generation.current || locked.current) return;
+      locked.current = true;
+      setRetrying(true);
+      try {
+        const result = batch ? await retryInventorySyncTasksBatch(ids) : await retryInventorySyncTask(ids[0]);
+        if (sequence !== generation.current) return;
+        message.success(batch ? trFormat("已创建批次 {value0}", { value0: result.batchNo ?? result.id }) : tr("已提交重试"));
+      } catch (e) {
+        if (sequence === generation.current) message.warning(inventoryDispatchWarning(apiErrorReason(e)), 8);
+      } finally {
+        locked.current = false;
+        setRetrying(false);
+        if (sequence === generation.current) {
+          ++generation.current;
+          setFailedSelectedIds([]);
+          actionRef.current?.reload();
+        }
+      }
+    });
   };
 
   const columns: ProColumns<InventorySyncTaskDTO>[] = useMemo(
@@ -242,7 +272,7 @@ function Workspace() {
         dataIndex: 'errorMessage',
         ellipsis: true,
         search: false,
-        render: (_, r) => r.errorMessage || '—',
+        render: (_, r) => inventorySyncError(r.errorMessage),
       },
       {
         title: tr("操作"),
@@ -262,13 +292,8 @@ function Workspace() {
                 type="link"
                 size="small"
                 style={{ padding: 0 }}
-                onClick={() =>
-                  confirmFailureTaskRetry(1, async () => {
-                    await retryInventorySyncTask(r.id);
-                    message.success(tr("已提交重试"));
-                    actionRef.current?.reload();
-                  })
-                }
+                disabled={retrying}
+                onClick={() => confirmRetry([r.id], false)}
               >
                 {tr("重试")}
               </Button>
@@ -277,7 +302,7 @@ function Workspace() {
         ),
       },
     ],
-    [language, user, canWriteInventory, readonly],
+    [language, user, canWriteInventory, readonly, retrying],
   );
 
   return (
@@ -328,7 +353,7 @@ function Workspace() {
           selectedRowKeys: failedSelectedIds,
           onChange: (keys) => setFailedSelectedIds(keys.map(String)),
           getCheckboxProps: (record) => ({
-            disabled: !canRetry(record),
+            disabled: retrying || !canRetry(record),
           }),
         }}
         tableAlertRender={false}
@@ -336,29 +361,20 @@ function Workspace() {
         toolBarRender={() => !canWriteInventory || readonly ? [] : [
           <Button
             key="batch-retry"
-            disabled={failedSelectedIds.length === 0}
+            disabled={retrying || failedSelectedIds.length === 0}
             onClick={() => {
               if (failedSelectedIds.length > BATCH_RETRY_LIMIT) {
                 message.warning(trFormat("单次最多选择 {value0} 条失败任务", { value0: BATCH_RETRY_LIMIT }));
                 return;
               }
-              confirmFailureTaskRetry(failedSelectedIds.length, async () => {
-                try {
-                  const batch = await retryInventorySyncTasksBatch(failedSelectedIds);
-                  message.success(trFormat("已创建批次 {value0}", { value0: batch.batchNo }));
-                  setFailedSelectedIds([]);
-                  actionRef.current?.reload();
-                } catch (e: unknown) {
-                  message.error((e as Error)?.message || tr('批量重试失败'));
-                  throw e;
-                }
-              });
+              confirmRetry(failedSelectedIds, true);
             }}
           >
             {trFormat("批量重试失败（最多 {value0} 条）", { value0: BATCH_RETRY_LIMIT })}
           </Button>,
         ]}
         request={async (params) => {
+          const sequence = ++generation.current;
           setFailedSelectedIds([]);
           const bid =
             typeof params.batchId === 'string' && params.batchId.trim()
@@ -406,6 +422,7 @@ function Workspace() {
             start: qp.start,
             end: qp.end,
           });
+          if (sequence !== generation.current) return { data: [], success: false, total: 0 };
           return { data: res.list, total: res.pagination.total, success: true };
         }}
       />
@@ -440,7 +457,7 @@ function Workspace() {
             </Typography.Paragraph>
             {detail.errorMessage ? (
               <Typography.Paragraph>
-                <Typography.Text strong>{tr("失败原因：")}</Typography.Text> {detail.errorMessage}
+                <Typography.Text strong>{tr("失败原因：")}</Typography.Text> {inventorySyncError(detail.errorMessage)}
               </Typography.Paragraph>
             ) : null}
             <TechnicalDetails>

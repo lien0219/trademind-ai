@@ -23,6 +23,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 func adminFromGin(c *gin.Context) *uuid.UUID {
@@ -259,13 +260,19 @@ func (s *Service) GetFailureDetail(c *gin.Context, taskTypeRaw string, id uuid.U
 		}
 	case TaskTypeInventorySync:
 		var row inventory.InventorySyncTask
-		if err := s.DB.WithContext(ctx).First(&row, "id = ?", id).Error; err == nil {
-			out.Extra["targetStock"] = row.TargetStock
-			out.Extra["productId"] = row.ProductID.String()
+		if err := s.DB.WithContext(ctx).Where("id=? AND tenant_id=? AND shop_id=? AND lock_version=? AND status=?", id, tenantID, base.ShopID, base.LeaseVersion, base.Status).First(&row).Error; err != nil {
+			return nil, err
+		}
+		out.Extra["targetStock"] = row.TargetStock
+		out.Extra["productId"] = row.ProductID.String()
+		if row.BatchID != nil {
+			out.Extra["batchId"] = row.BatchID.String()
+		}
+		if !base.UnknownResult && row.Status != inventory.StatusPending && row.Status != inventory.StatusRunning {
 			mergeRecoveryExtra(out.Extra, row.Output)
-			if row.ProductSKUID != nil {
-				out.Extra["productSkuId"] = row.ProductSKUID.String()
-			}
+		}
+		if row.ProductSKUID != nil {
+			out.Extra["productSkuId"] = row.ProductSKUID.String()
 		}
 	case TaskTypeAIText:
 		var row aiproducttext.AIProductTextItem
@@ -285,12 +292,12 @@ func (s *Service) GetFailureDetail(c *gin.Context, taskTypeRaw string, id uuid.U
 	return out, nil
 }
 
-func (s *Service) deleteFailureMarks(ctx context.Context, tenantID int64, taskType, sourceID string) error {
+func (s *Service) deleteFailureMarks(ctx context.Context, tenantID int64, taskType, sourceID string, before time.Time) error {
 	if s == nil || s.DB == nil {
 		return fmt.Errorf("taskcenter: no db")
 	}
 	return s.DB.WithContext(ctx).
-		Where("tenant_id = ? AND task_type = ? AND source_id = ?", tenantID, taskType, sourceID).
+		Where("tenant_id = ? AND task_type = ? AND source_id = ? AND updated_at <= ?", tenantID, taskType, sourceID, before).
 		Delete(&TaskFailureMark{}).Error
 }
 
@@ -309,30 +316,12 @@ func upsertFailureMarkTx(tx *gorm.DB, tenantID int64, taskType, sourceID, source
 	}
 	remark = truncateRunes(strings.TrimSpace(remark), 2000)
 	now := time.Now().UTC()
-	var cur TaskFailureMark
-	err := tx.
-		Where("tenant_id = ? AND task_type = ? AND source_id = ? AND mark_type = ?", tenantID, taskType, sourceID, markType).
-		First(&cur).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		m := TaskFailureMark{
-			TenantID:    tenantID,
-			TaskType:    taskType,
-			SourceID:    sourceID,
-			SourceTable: sourceTable,
-			MarkType:    markType,
-			Remark:      remark,
-			CreatedBy:   admin,
-		}
-		m.CreatedAt = now
-		m.UpdatedAt = now
-		return tx.Create(&m).Error
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Model(&TaskFailureMark{}).
-		Where("id = ?", cur.ID).
-		Updates(map[string]any{"remark": remark, "updated_at": now, "created_by": admin}).Error
+	m := TaskFailureMark{TenantID: tenantID, TaskType: taskType, SourceID: sourceID, SourceTable: sourceTable, MarkType: markType, Remark: remark, CreatedBy: admin}
+	m.CreatedAt, m.UpdatedAt = now, now
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "task_type"}, {Name: "source_id"}, {Name: "mark_type"}},
+		DoUpdates: clause.AssignmentColumns([]string{"remark", "updated_at", "created_by"}),
+	}).Create(&m).Error
 }
 
 // RetryFailure dispatches retry to owning module then clears marks and writes audit.
@@ -349,7 +338,8 @@ func (s *Service) RetryFailure(c *gin.Context, taskTypeRaw string, id uuid.UUID)
 		return err
 	}
 	admin := adminFromGin(c)
-	base, err := s.unifiedOne(c.Request.Context(), tenantID, taskType, id, time.Now().UTC())
+	requestedAt := time.Now().UTC()
+	base, err := s.unifiedOne(c.Request.Context(), tenantID, taskType, id, requestedAt)
 	if err != nil {
 		return err
 	}
@@ -428,7 +418,7 @@ func (s *Service) RetryFailure(c *gin.Context, taskTypeRaw string, id uuid.UUID)
 	if execErr != nil {
 		return execErr
 	}
-	if err := s.deleteFailureMarks(c.Request.Context(), tenantID, taskType, id.String()); err != nil {
+	if err := s.deleteFailureMarks(c.Request.Context(), tenantID, taskType, id.String(), requestedAt); err != nil {
 		return err
 	}
 	completedAudit := auditOpts
@@ -447,6 +437,7 @@ func (s *Service) BatchRetryFailure(c *gin.Context, req BatchRetryRequest) Batch
 		}
 		return out
 	}
+	seen := make(map[string]bool, len(req.Items))
 	for _, it := range req.Items {
 		id, err := uuid.Parse(strings.TrimSpace(it.ID))
 		if err != nil {
@@ -460,6 +451,13 @@ func (s *Service) BatchRetryFailure(c *gin.Context, req BatchRetryRequest) Batch
 			out.FailedCount++
 			continue
 		}
+		key := tt + "/" + id.String()
+		if seen[key] {
+			out.Results = append(out.Results, BatchRetryOneResult{TaskType: tt, ID: id.String(), OK: false, Error: "duplicate task in retry request"})
+			out.FailedCount++
+			continue
+		}
+		seen[key] = true
 		if err := s.RetryFailure(c, tt, id); err != nil {
 			out.Results = append(out.Results, BatchRetryOneResult{TaskType: tt, ID: id.String(), OK: false, Error: err.Error()})
 			out.FailedCount++

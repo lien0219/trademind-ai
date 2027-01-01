@@ -8,7 +8,8 @@ import (
 
 // QueueMessage is Redis LIST payload for workers.
 type QueueMessage struct {
-	TaskID string `json:"taskId"`
+	TaskID  string `json:"taskId"`
+	Version int    `json:"version,omitempty"`
 }
 
 // AdjustStockBody POST /products/:id/skus/:skuId/adjust-stock

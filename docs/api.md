@@ -205,6 +205,10 @@ AI 批次、商品图片批次与图片任务的读取需要 `product.view`，�
 
 金额字段均为整数最小货币单位。`400` 表示字段或租户资源无效，`404` 表示资源在当前租户不可见，`409` 表示 revision、状态、超收/超退、库存不足、库存账差异、职责分离或幂等冲突。采购工作台位于采购菜单下，库存账迁移与对账位于库存菜单下；这些 API 不触发真实平台库存同步，也不包含供应商退款或财务结算。
 
+### 收付登记的重复请求
+
+超时后可用相同身份、原幂等键和完全相同的命令核对原登记结果。修改金额、实际发生日、单据、版本或冲正对象应视作不同命令。重复请求核对原摘要、流水身份、序号与时间，应付另核对供应商、依据摘要格式和退货金额。保留既有摘要和原币整数精度。冲正追加凭据，原始流水和历史预测快照保持不变。凭据冲突时先刷新核对，禁止自动补录。
+
 ### 统一应付工作台
 
 `GET /api/v1/procurement/payables` 仅接受非零租户，按可选 `supplierId`、`warehouseId`（非零 UUID）缩小范围。仅查询本企业 `received` 和 `closed` 单据，按单复用下节台账口径。未知参数、重复字段、非法 ID 或模式返回 400，权限不足 403。候选超过 2000 单返回 413，不能以部分结果替代全量。只读可重复读事务按 100 单分批读取，超时 12 秒。无付款、审批、修改库存或自动重试行为。
@@ -913,10 +917,16 @@ L3 只代表上述 `save_as_platform_draft` 能力；不包含正式发布、上
 | `GET` | `/api/v1/inventory/logs` | 本地库存变更流水。 |
 | `GET` | `/api/v1/inventory-sync/tasks` | 库存同步任务列表。 |
 | `GET` | `/api/v1/inventory-sync/tasks/:id` | 任务详情。 |
-| `POST` | `/api/v1/inventory-sync/tasks/:id/retry` | 重试 failed 任务。 |
+| `POST` | `/api/v1/inventory-sync/tasks/:id/retry` | 仅认领可重试的失败任务，保留原批次。 |
+| `POST` | `/api/v1/inventory-sync/batches/:id/retry-failed` | 仅处理原批次的失败任务。含未知结果时整组拒绝，可另选已明确失败的任务。 |
+| `POST` | `/api/v1/inventory-sync/batches/retry-failed-tasks` | `taskIds` 最多 100 项，认领和移入新批次在同一事务中。 |
+| `POST` | `/api/v1/inventory/stock-settings/batch-preview` | 按可操作范围返回数量与样本，每页最多 100 个规格。 |
+| `POST` | `/api/v1/inventory/stock-settings/batch-update` | 复查授权和筛选。固定 `productSkuIds` 必须全部匹配，动态条件在提交时重新计算，沿用 `confirm`、`confirmAll`、`confirmLarge`。 |
 | `POST` | `/api/v1/inventory-sync/batches` | 批量库存同步（默认低并发）。 |
 
-Provider 调用官方 `sku.syncStock`（`incremental=false` 全量更新）；受 `inventory_sync_enabled` 开关控制（默认关闭）。缺失平台 SKU ID 或 `bindStatus=unmatched/failed` 返回 `DOUYIN_SKU_BINDING_REQUIRED`；`bindStatus=ambiguous` 返回 `DOUYIN_SKU_BINDING_AMBIGUOUS`；绑定冲突返回 `DOUYIN_SKU_BINDING_CONFLICT`；不猜测同步。库存同步前须全部 SKU 处于可同步绑定状态（bound / skipped 且已有 `external_sku_id`）。
+批次创建或重试已提交后，部分调度失败仍可能返回错误。请按任务 ID 或批次 ID 刷新，确认已执行、未领取、失败与跳过项。`pending` 不保证消息已入队。`errorMessage` 以 `INVENTORY_SYNC_RESULT_UNKNOWN` 开头的失败任务须先核对平台。既有 HTTP 请求和状态枚举不变。
+
+抖店 Provider 调用官方 `sku.syncStock`（`incremental=false` 全量更新）；受 `inventory_sync_enabled` 开关控制（默认关闭）。缺失平台 SKU ID 或 `bindStatus=unmatched/failed` 返回 `DOUYIN_SKU_BINDING_REQUIRED`；`bindStatus=ambiguous` 返回 `DOUYIN_SKU_BINDING_AMBIGUOUS`；绑定冲突返回 `DOUYIN_SKU_BINDING_CONFLICT`；不猜测同步。库存同步前须全部 SKU 处于可同步绑定状态（bound / skipped 且已有 `external_sku_id`）。
 
 ### P9 Inventory Sync Backend API（Batch 5）
 

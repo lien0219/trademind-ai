@@ -72,6 +72,7 @@ func TestValidateLeaseStaleWorker(t *testing.T) {
 	time.Sleep(80 * time.Millisecond)
 	err = tasklease.ValidateLease(ctx, db, "lease_test_tasks", "running", id, "worker-a", claimA.ExecutionID, claimA.LeaseVersion)
 	require.ErrorIs(t, err, tasklease.ErrLeaseLost)
+	require.ErrorIs(t, tasklease.RenewHeartbeat(ctx, db, "lease_test_tasks", "running", id, "worker-a", claimA.ExecutionID, claimA.LeaseVersion, time.Minute), tasklease.ErrLeaseLost)
 }
 
 type leaseRetryTask struct {

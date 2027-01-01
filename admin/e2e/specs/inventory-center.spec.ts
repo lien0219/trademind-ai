@@ -3,6 +3,7 @@ import { ok } from '../mocks/envelope';
 import { expectHeaderContentAligned, expectNoRootOverflow } from '../utils/assertions';
 
 const viewports = [
+  { width: 1920, height: 1080 },
   { width: 1440, height: 900 },
   { width: 1280, height: 800 },
   { width: 1024, height: 768 },
@@ -82,5 +83,103 @@ test.describe('@smoke warehouse-aware inventory center', () => {
     await expect(alert).toContainText('仓库服务暂不可用');
     await expect(page.getByText('E2E 库存中心商品')).toBeVisible();
     await expectNoRootOverflow(page);
+  });
+});
+
+test.describe('@smoke inventory submission safety', () => {
+  test('cancels without writing and rechecks a same-size selection before applying', async ({ admin, page }) => {
+    let sku = 'blue';
+    admin.writeGuard.allow({
+      operation: 'threshold-preview', method: 'POST', path: /^\/api\/v1\/inventory\/stock-settings\/batch-preview$/,
+      response: () => ok({ matchedCount: 1, page: 1, pageSize: 100, totalPages: 1,
+        sampleSkus: [{ productId: 'e2e-product-1', productSkuId: sku }] }),
+    });
+    admin.writeGuard.allow({
+      operation: 'threshold-write', method: 'POST', path: /^\/api\/v1\/inventory\/stock-settings\/batch-update$/,
+      response: ok({ matchedCount: 1, updatedCount: 1 }),
+    });
+    await admin.goto('/inventory/alerts');
+    await page.getByRole('button', { name: '批量设置预警线' }).click();
+    const editor = page.getByRole('dialog', { name: '批量设置预警线' });
+    const apply = editor.getByRole('button', { name: /^应\s*用$/ });
+    const confirm = page.getByRole('dialog', { name: '确认仅修改预警线？' });
+    await apply.click();
+    await confirm.getByRole('button', { name: /取\s*消/ }).click();
+    await expect(confirm).toBeHidden();
+    await admin.writeGuard.expectRequestCount('threshold-write', 0);
+    await apply.click();
+    sku = 'red';
+    await confirm.getByRole('button', { name: '确认应用' }).click();
+    await expect(confirm).toBeHidden();
+    await expect(apply).toBeDisabled();
+    await admin.writeGuard.expectRequestCount('threshold-write', 0);
+    await editor.getByRole('button', { name: '刷新匹配数' }).click();
+    await apply.click();
+    await confirm.getByRole('button', { name: '确认应用' }).click();
+    await expect(editor).toBeHidden();
+    await admin.writeGuard.expectRequestCount('threshold-write', 1);
+    const previews = admin.writeGuard.calls('threshold-preview');
+    const body = admin.writeGuard.calls('threshold-write')[0].postDataJSON;
+    expect(body).toEqual({ onlyPublished: false, includeNormal: false, warningStock: 10, safetyStock: 2,
+      confirm: true, confirmLarge: false, confirmAll: false });
+    expect(previews.at(-1)?.postDataJSON).toEqual(previews[0].postDataJSON);
+    await expectNoRootOverflow(page);
+  });
+
+  test('excludes uncertain inventory results from selected retries', async ({ admin, page }) => {
+    await page.route('**/api/v1/inventory-sync/tasks**', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: ok({ list: ['failed', 'uncertain'].map((id) => ({
+        id, productId: 'product', platform: 'mock', shopId: 'shop', status: 'failed', targetStock: 3,
+        taskType: 'inventory_sync', mode: 'manual', skuCode: id, createdAt: '2026-08-22T01:00:00Z',
+        errorMessage: id === 'failed' ? 'confirmed rejection' : 'INVENTORY_SYNC_RESULT_UNKNOWN: timeout',
+      })), pagination: { page: 1, pageSize: 20, total: 2, totalPages: 1 } }) })
+      : route.fallback());
+    admin.writeGuard.allow({
+      operation: 'selected-retry', method: 'POST', path: /^\/api\/v1\/inventory-sync\/batches\/retry-failed-tasks$/,
+      response: ok({ id: 'next', batchNo: 'E2E-02' }),
+    });
+    await admin.goto('/inventory/sync-tasks');
+    await expect(page.getByRole('row').filter({ hasText: '结果未知' }).getByRole('checkbox')).toBeDisabled();
+    await page.getByRole('row').filter({ hasText: 'confirmed rejection' }).getByRole('checkbox').check();
+    const retry = page.getByRole('button', { name: /批量重试失败/ });
+    const confirm = page.getByRole('dialog', { name: '重试失败任务', exact: true });
+    await retry.click();
+    await confirm.getByRole('button', { name: /取\s*消/ }).click();
+    await expect(confirm).toBeHidden();
+    await admin.writeGuard.expectRequestCount('selected-retry', 0);
+    await retry.click();
+    await confirm.getByRole('button', { name: '确认执行' }).click();
+    await expect(confirm).toBeHidden();
+    await admin.writeGuard.expectRequestCount('selected-retry', 1);
+    expect(admin.writeGuard.calls('selected-retry')[0].postDataJSON).toEqual({ taskIds: ['failed'] });
+    await expectNoRootOverflow(page);
+  });
+
+  test('links partial dispatch to the committed batch without resubmitting', async ({ admin, page }) => {
+    const batchID = 'b3fd9217-e5eb-405f-a429-da1bc846b0ed';
+    await page.route('**/api/v1/inventory-sync/tasks**', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: ok({ list: ['blue', 'red'].map((id) => ({
+        id, productId: 'product', platform: 'mock', shopId: 'shop', status: 'failed', targetStock: 3,
+        taskType: 'inventory_sync', mode: 'manual', skuCode: id, createdAt: '2026-08-22T01:00:00Z',
+        errorMessage: 'confirmed ' + id,
+      })), pagination: { page: 1, pageSize: 20, total: 2, totalPages: 1 } }) })
+      : route.fallback());
+    admin.writeGuard.allow({
+      operation: 'partial-retry', method: 'POST', path: /^\/api\/v1\/inventory-sync\/batches\/retry-failed-tasks$/,
+      status: 400,
+      response: { code: 40001, message: 'inventory batch ' + batchID + ' committed, dispatched 1/2, check task results before retry: transport error', data: null },
+    });
+    admin.consoleGuard.allowError(/Failed to load resource: the server responded with a status of 400/);
+    await admin.goto('/inventory/sync-tasks');
+    for (const id of ['blue', 'red']) {
+      await page.getByRole('row').filter({ hasText: 'confirmed ' + id }).getByRole('checkbox').check();
+    }
+    await page.getByRole('button', { name: /批量重试失败/ }).click();
+    await page.getByRole('dialog', { name: '重试失败任务', exact: true }).getByRole('button', { name: '确认执行' }).click();
+    const warning = page.getByText(/批次已提交，已确认调度 1\/2 项/);
+    await expect(warning).toBeVisible();
+    await expect(warning.getByRole('link', { name: '查看任务' })).toHaveAttribute('href', '/inventory/sync-tasks?batchId=' + batchID);
+    await expect(page.getByRole('button', { name: /批量重试失败/ })).toBeDisabled();
+    await admin.writeGuard.expectRequestCount('partial-retry', 1);
   });
 });

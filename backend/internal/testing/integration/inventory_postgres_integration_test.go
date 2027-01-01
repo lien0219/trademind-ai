@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"strings"
 	"sync"
 	"testing"
@@ -363,6 +364,45 @@ func TestOrderInventoryReservationSerializesConcurrentOrders(t *testing.T) {
 	var reserveMovements int64
 	require.NoError(t, db.Model(&inventory.InventoryMovement{}).Where("product_sku_id = ? AND movement_type = ?", sku.ID, inventory.MovementOrderReserve).Count(&reserveMovements).Error)
 	require.EqualValues(t, 1, reserveMovements)
+	var reservation inventory.OrderInventoryEffect
+	require.NoError(t, db.Where("tenant_id=? AND product_sku_id=? AND effect_type=? AND status=?", tenantID, sku.ID, inventory.EffectTypeReserve, inventory.InventoryEffectSuccess).First(&reservation).Error)
+	for _, restore := range []bool{false, true} {
+		gate := make(chan struct{})
+		applied := make(chan int, 2)
+		failures := make(chan error, 2)
+		for range 2 {
+			go func() {
+				<-gate
+				if restore {
+					row, err := service.RestoreInventoryForOrder(t.Context(), reservation.OrderID, inventory.OrderInventoryOptions{TenantID: &tenantID})
+					failures <- err
+					if err == nil {
+						applied <- row.LinesSynced
+					}
+				} else {
+					row, err := service.DeductInventoryForOrder(t.Context(), reservation.OrderID, inventory.OrderInventoryOptions{TenantID: &tenantID, ForceDeduct: true})
+					failures <- err
+					if err == nil {
+						applied <- row.LinesSynced
+					}
+				}
+			}()
+		}
+		close(gate)
+		a, b := <-failures, <-failures
+		require.NoError(t, a)
+		require.NoError(t, b)
+		require.Equal(t, 1, (<-applied)+(<-applied))
+		require.NoError(t, db.First(&balance, "id=?", balance.ID).Error)
+		require.NoError(t, db.First(&reloaded, "id=?", sku.ID).Error)
+		require.Zero(t, balance.Reserved)
+		require.Equal(t, balance.OnHand, *reloaded.Stock)
+		if restore {
+			require.Equal(t, 5, balance.OnHand)
+		} else {
+			require.Equal(t, 1, balance.OnHand)
+		}
+	}
 }
 
 func TestOrderWarehouseAllocationRejectsConcurrentStaleCandidate(t *testing.T) {
@@ -506,6 +546,7 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 			})
 		}
 	}
+	history[0].ErrorMessage = inventory.UnknownInventoryResult + ": provider response unconfirmed"
 	require.NoError(t, db.CreateInBatches(&history, 100).Error)
 	for _, table := range []string{"shops", "product_publications", "product_publication_skus", "inventory_sync_tasks"} {
 		require.NoError(t, db.Exec("ANALYZE "+table).Error)
@@ -555,7 +596,10 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 		}
 		explain(q, []string{"local_stock", "stock_mismatch", "sync_failures"}[i], 1, required, excluded)
 	}
+	queries, record = nil, true
 	result, err = svc.ReadAlertSummary(t.Context(), inventory.AlertSummaryQuery{TenantID: tenant, ShopIDs: ids})
+	record = false
+	require.Len(t, queries, 6, "two 128-store windows perform three aggregate reads each")
 	require.NoError(t, err)
 	require.Equal(t, 2, result.Batches)
 	require.EqualValues(t, 258, result.Low.Total)
@@ -594,6 +638,7 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	require.NoError(t, err)
 	require.Equal(t, n, page.Total)
 	require.Equal(t, n, page.Summary.TotalFailed)
+	require.Equal(t, n-1, page.Summary.RetryableCount, "unconfirmed inventory outcomes must not be retried")
 	require.Len(t, page.List, 20)
 	require.EqualValues(t, 505, page.Summary.ByType[taskcenter.TaskTypeOrderSync])
 	p.Keyword = "mock"
@@ -602,6 +647,7 @@ func TestInventoryPostgresDashboardAggregatePlans(t *testing.T) {
 	first, err := tasks.ListFailures(t.Context(), p)
 	require.NoError(t, err)
 	require.Equal(t, n, first.Total)
+	require.Equal(t, page.Summary.RetryableCount, first.Summary.RetryableCount, "SQL grouping must agree with classified windows")
 	require.NotEmpty(t, first.NextCursor)
 	p.Cursor = first.NextCursor
 	second, err := tasks.ListFailures(t.Context(), p)
@@ -693,14 +739,17 @@ func seedDashboardDrafts(t *testing.T, db *gorm.DB, tenant int64) {
 func checkDashboardPlan(t *testing.T, raw []byte, name string, rows int, required, excluded []string) {
 	t.Helper()
 	type node struct {
-		Type     string  `json:"Node Type"`
-		Relation string  `json:"Relation Name"`
-		Rows     float64 `json:"Actual Rows"`
-		Loops    float64 `json:"Actual Loops"`
-		Reads    int     `json:"Shared Read Blocks"`
-		Hits     int     `json:"Shared Hit Blocks"`
-		Temp     int     `json:"Temp Written Blocks"`
-		Plans    []node
+		Removed   float64 `json:"Rows Removed by Filter"`
+		SortSpace int     `json:"Sort Space Used"`
+		TempRead  int     `json:"Temp Read Blocks"`
+		Type      string  `json:"Node Type"`
+		Relation  string  `json:"Relation Name"`
+		Rows      float64 `json:"Actual Rows"`
+		Loops     float64 `json:"Actual Loops"`
+		Reads     int     `json:"Shared Read Blocks"`
+		Hits      int     `json:"Shared Hit Blocks"`
+		Temp      int     `json:"Temp Written Blocks"`
+		Plans     []node
 	}
 	var plans []struct {
 		Plan    node
@@ -712,15 +761,25 @@ func checkDashboardPlan(t *testing.T, raw []byte, name string, rows int, require
 	require.EqualValues(t, rows, root.Rows, name)
 	relations := map[string]bool{}
 	var scanned float64
-	var sorts int
+	var sorts, sortKB, scans, indexScans, seqScans int
+	var loops, removed float64
 	var visit func(node)
 	visit = func(n node) {
 		if n.Relation != "" {
 			relations[n.Relation] = true
+			scans++
+			if strings.Contains(n.Type, "Index") {
+				indexScans++
+			} else if strings.Contains(n.Type, "Seq Scan") {
+				seqScans++
+			}
+			loops += n.Loops
+			removed += n.Removed * n.Loops
 			scanned += n.Rows * n.Loops
 		}
 		if n.Type == "Sort" || n.Type == "Incremental Sort" {
 			sorts++
+			sortKB += n.SortSpace
 		}
 		for _, child := range n.Plans {
 			visit(child)
@@ -734,5 +793,17 @@ func checkDashboardPlan(t *testing.T, raw []byte, name string, rows int, require
 	for _, relation := range excluded {
 		require.False(t, relations[relation], "%s unexpectedly used %s", name, relation)
 	}
-	t.Logf("dashboard aggregate %s relation rows x loops %.0f sorts %d shared hits %d reads %d temp written %d elapsed_ms %.3f", name, scanned, sorts, root.Hits, root.Reads, root.Temp, plans[0].Elapsed)
+	line := fmt.Sprintf("dashboard aggregate %s scans %d loops %.0f rows x loops %.0f filtered %.0f sorts %d sort_KB %d shared hits %d reads %d temp read %d written %d elapsed_ms %.3f", name, scans, loops, scanned, removed, sorts, sortKB, root.Hits, root.Reads, root.TempRead, root.Temp, plans[0].Elapsed)
+	line += fmt.Sprintf(" seq_scans %d index_scans %d", seqScans, indexScans)
+	t.Log(line)
+	// go test suppresses successful logs. Publish only fixed labels and numeric
+	// synthetic counters. Do not enable verbose SQL or dump parameter values.
+	if path := os.Getenv("GITHUB_STEP_SUMMARY"); path != "" && os.Getenv("GITHUB_ACTIONS") == "true" {
+		file, err := os.OpenFile(path, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0600)
+		require.NoError(t, err)
+		_, err = fmt.Fprintf(file, "- %s / %s\n", t.Name(), line)
+		closeErr := file.Close()
+		require.NoError(t, err)
+		require.NoError(t, closeErr)
+	}
 }

@@ -1,3 +1,4 @@
+import { inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
 import { permissionScopeKey, hasShopWriteScope } from '@/utils/shopActionAccess';
 import { usePermission } from '@/hooks/usePermission';
 import { PERMISSIONS } from '@/utils/permission';
@@ -102,7 +103,7 @@ function exceptionDetailContent(row: OrderExceptionRow) {
         </Descriptions.Item>
         <Descriptions.Item label={tr("处理状态")}>{row.status || '—'}</Descriptions.Item>
         <Descriptions.Item label={tr("订单编号")}>{row.orderNo || row.orderId || '—'}</Descriptions.Item>
-        <Descriptions.Item label={tr("错误说明")}>{row.errorMessage || '—'}</Descriptions.Item>
+        <Descriptions.Item label={tr("错误说明")}>{inventorySyncError(row.errorMessage)}</Descriptions.Item>
         <Descriptions.Item label={tr("建议操作")}>{row.suggestedAction || '—'}</Descriptions.Item>
       </Descriptions>
       <TechnicalDetails>
@@ -154,6 +155,8 @@ function Workspace() {
   const { user, can, readonly, canWriteOrders, canWriteInventory, canRetryTasks } = usePermission();
   const writable = (row: OrderExceptionRow) => !readonly && hasShopWriteScope(user, row.shopId);
   const listSequence = useRef(0);
+  const retryingInventory = useRef(false);
+  useEffect(() => () => { ++listSequence.current; }, []);
   const language = useLanguage();
   const emptyLocale = useListEmptyLocale('orderExceptions', { permissionScoped: true });
   const actionRef = useRef<ActionType>();
@@ -422,12 +425,14 @@ function Workspace() {
       {
         title: tr("错误信息"),
         dataIndex: 'errorMessage',
+        render: (_, row) => inventorySyncError(row.errorMessage),
         search: false,
         ellipsis: true,
       },
       {
         title: tr("建议动作"),
         dataIndex: 'suggestedAction',
+        render: (_, row) => isUnconfirmed(row.errorMessage) ? inventorySyncError(row.errorMessage) : row.suggestedAction,
         search: false,
         ellipsis: true,
       },
@@ -500,16 +505,21 @@ function Workspace() {
                   <a>{tr("重试扣库存")}</a>
                 </Popconfirm>
               )}
-            {canWriteInventory && writable(r) && r.exceptionType === 'inventory_sync_failed' && (
+            {canWriteInventory && writable(r) && r.exceptionType === 'inventory_sync_failed' && !isUnconfirmed(r.errorMessage) && (
               <Popconfirm
                 title={tr("重试该库存同步任务？")}
                 onConfirm={async () => {
+                  if (retryingInventory.current) return;
+                  retryingInventory.current = true;
+                  const sequence = listSequence.current;
                   try {
                     await postOrderExceptionRetryInventorySync(r.sourceType, r.sourceId);
-                    message.success(tr("已重试入队"));
-                    reload();
-                  } catch (e: unknown) {
-                    message.error(tr((e as Error)?.message || tr('失败')));
+                    if (sequence === listSequence.current) message.success(tr('已提交重试'));
+                  } catch {
+                    if (sequence === listSequence.current) message.warning(tr('请先核对同步任务，部分任务可能已提交。'));
+                  } finally {
+                    retryingInventory.current = false;
+                    if (sequence === listSequence.current) reload();
                   }
                 }}
               >

@@ -426,23 +426,35 @@ func (s *Service) ListFailures(ctx context.Context, p ListFailureParams) (ListFa
 		scoped := *s
 		scoped.DB = tx
 		now := time.Now().UTC()
-		summary, err := scoped.summarize(ctx, p, now)
+		var stream map[string]bool
+		if !p.UseCursor && !(p.dashboardFailures() && offset > 0) {
+			stream = make(map[string]bool)
+		}
+		summary, err := scoped.summarizeSources(ctx, p, now, stream)
 		if err != nil {
 			return zero, err
 		}
 		out := ListFailuresResult{List: []UnifiedTaskDTO{}, Limit: pageSize, Summary: summary}
-		for _, n := range summary.ByType {
-			out.Total += n
-		}
-		if out.Total <= int64(offset) {
-			return out, nil
+		if len(stream) == 0 {
+			for _, n := range summary.ByType {
+				out.Total += n
+			}
+			if out.Total <= int64(offset) {
+				return out, nil
+			}
 		}
 		if p.dashboardFailures() && offset > 0 {
 			out.List, err = scoped.failedPage(ctx, p, offset)
 			out.HasMore = int64(offset+pageSize) < out.Total
 		} else {
 			var cursors map[string]TaskSourceCursor
-			out.List, cursors, out.HasMore, err = scoped.mergeTaskSources(ctx, p, mergeCur, offset, now, summary.ByType)
+			out.List, cursors, out.HasMore, err = scoped.mergeTaskSources(ctx, p, mergeCur, offset, now, &out.Summary, stream)
+			if len(stream) > 0 {
+				for _, n := range out.Summary.ByType {
+					out.Total += n
+				}
+				out.HasMore = int64(offset+pageSize) < out.Total
+			}
 			if err == nil && p.UseCursor {
 				out.NextCursor, err = buildNextMergeCursor(out.HasMore, p.TenantID, shopScopeHash, filterFingerprint, cursors, types)
 			}
@@ -450,7 +462,7 @@ func (s *Service) ListFailures(ctx context.Context, p ListFailureParams) (ListFa
 		if err != nil {
 			return zero, err
 		}
-		if !p.UseCursor && int64(len(out.List)) != min(int64(pageSize), out.Total-int64(offset)) {
+		if !p.UseCursor && int64(len(out.List)) != max(0, min(int64(pageSize), out.Total-int64(offset))) {
 			return zero, fmt.Errorf("taskcenter: inconsistent failure page")
 		}
 		if err := scoped.attachAlertStatuses(ctx, out.List); err != nil {

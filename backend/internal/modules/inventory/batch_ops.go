@@ -5,18 +5,19 @@ import (
 	"encoding/json"
 	"fmt"
 	"log/slog"
+	"slices"
 	"strconv"
 	"strings"
 	"time"
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	platformp "github.com/trademind-ai/trademind/backend/internal/providers/platform"
 	"gorm.io/datatypes"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
 
 const inventoryRetryBatchMaxTasks = 100
@@ -137,30 +138,29 @@ func (s *Service) inventoryBatchMaxTasks(ctx context.Context) int {
 	return max
 }
 
-func (s *Service) nextInventoryBatchNo(ctx context.Context) (string, error) {
-	if s == nil || s.DB == nil {
-		return "", fmt.Errorf("inventory: no db")
+// Serialize daily sequence allocation in the same transaction as the INSERT.
+// The existing unique constraint remains the final authority.
+func createSyncBatch(tx *gorm.DB, batch *InventorySyncBatch) error {
+	prefix := "INV" + time.Now().UTC().Format("20060102")
+	if tx.Dialector.Name() == "postgres" {
+		if err := tx.Exec("SELECT pg_advisory_xact_lock(hashtext(?))", "inventory_sync_batches:"+prefix).Error; err != nil {
+			return err
+		}
 	}
-	prefix := fmt.Sprintf("INV%s", time.Now().UTC().Format("20060102"))
 	var last string
-	err := s.DB.WithContext(ctx).Model(&InventorySyncBatch{}).
-		Select("batch_no").
-		Where("batch_no LIKE ?", prefix+"%").
-		Order("batch_no DESC").
-		Limit(1).
-		Scan(&last).Error
-	if err != nil {
-		return "", err
+	if err := tx.Model(&InventorySyncBatch{}).Select("batch_no").Where("batch_no LIKE ?", prefix+"%").Order("LENGTH(batch_no) DESC, batch_no DESC").Limit(1).Scan(&last).Error; err != nil {
+		return err
 	}
-	if strings.TrimSpace(last) == "" {
-		return prefix + fmt.Sprintf("%04d", 1), nil
+	n := 0
+	if last != "" {
+		var err error
+		n, err = strconv.Atoi(strings.TrimPrefix(last, prefix))
+		if err != nil || n < 0 {
+			return fmt.Errorf("inventory: invalid batch sequence")
+		}
 	}
-	suf := strings.TrimPrefix(strings.TrimSpace(last), prefix)
-	n, err := strconv.Atoi(suf)
-	if err != nil || n < 1 {
-		return prefix + fmt.Sprintf("%04d", 1), nil
-	}
-	return prefix + fmt.Sprintf("%04d", n+1), nil
+	batch.BatchNo = fmt.Sprintf("%s%04d", prefix, n+1)
+	return tx.Create(batch).Error
 }
 
 func appendSkippedReason(dst []string, reason string, limit int) []string {
@@ -347,123 +347,6 @@ func trimBatchInputSummary(body CreateInventorySyncBatchBody) map[string]any {
 	return platformp.TrimRawMap(m, 24, 120)
 }
 
-func (s *Service) maybeReconcileInventoryBatch(ctx context.Context, bid *uuid.UUID) {
-	if bid == nil || *bid == uuid.Nil {
-		return
-	}
-	s.reconcileInventorySyncBatch(ctx, *bid)
-}
-
-func (s *Service) reconcileInventorySyncBatch(ctx context.Context, batchID uuid.UUID) {
-	if s == nil || s.DB == nil {
-		return
-	}
-	var prev InventorySyncBatch
-	_ = s.DB.WithContext(ctx).First(&prev, "id = ?", batchID).Error
-
-	var prevTerminal bool
-	switch strings.TrimSpace(prev.Status) {
-	case BatchStatusRunning, BatchStatusPending:
-		prevTerminal = false
-	default:
-		prevTerminal = true
-	}
-
-	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		var batch InventorySyncBatch
-		if err := tx.First(&batch, "id = ?", batchID).Error; err != nil {
-			return err
-		}
-		var rows []struct {
-			Status string
-			N      int64
-		}
-		if err := tx.Model(&InventorySyncTask{}).
-			Select("status, COUNT(*) AS n").
-			Where("batch_id = ? AND tenant_id = ?", batchID, batch.TenantID).
-			Group("status").
-			Scan(&rows).Error; err != nil {
-			return err
-		}
-		var pend, run, succ, fail int64
-		for _, r := range rows {
-			switch strings.TrimSpace(r.Status) {
-			case StatusPending:
-				pend += r.N
-			case StatusRunning:
-				run += r.N
-			case StatusSuccess:
-				succ += r.N
-			case StatusFailed:
-				fail += r.N
-			}
-		}
-		st := deriveInventorySyncBatchStatus(int(pend), int(run), int(succ), int(fail))
-		now := time.Now().UTC()
-		updates := map[string]any{
-			"pending_count": int(pend),
-			"running_count": int(run),
-			"success_count": int(succ),
-			"failed_count":  int(fail),
-			"status":        st,
-			"updated_at":    now,
-		}
-		if batch.StartedAt == nil && int(run+succ+fail) > 0 {
-			updates["started_at"] = now
-		}
-		if st == BatchStatusRunning {
-			updates["finished_at"] = nil
-		} else if batch.FinishedAt == nil {
-			tfin := now
-			updates["finished_at"] = &tfin
-		}
-		sumOut := platformp.TrimRawMap(map[string]any{
-			"pending": int(pend),
-			"running": int(run),
-			"success": int(succ),
-			"failed":  int(fail),
-			"status":  st,
-		}, 16, 80)
-		outB, _ := json.Marshal(sumOut)
-		updates["output"] = datatypes.JSON(outB)
-
-		return tx.Model(&InventorySyncBatch{}).Where("id = ?", batchID).Updates(updates).Error
-	})
-	if err != nil || s.OpLog == nil {
-		return
-	}
-
-	var cur InventorySyncBatch
-	if err := s.DB.WithContext(ctx).First(&cur, "id = ?", batchID).Error; err != nil {
-		return
-	}
-	newTerminal := cur.Status != BatchStatusRunning && cur.Status != BatchStatusPending
-	if newTerminal && !prevTerminal {
-		action := "inventory.sync_batch.success"
-		st := strings.TrimSpace(cur.Status)
-		switch st {
-		case BatchStatusPartialSuccess:
-			action = "inventory.sync_batch.partial_success"
-		case BatchStatusFailed:
-			action = "inventory.sync_batch.failed"
-		case BatchStatusSuccess:
-			action = "inventory.sync_batch.success"
-		default:
-			action = "inventory.sync_batch.success"
-		}
-		msg := fmt.Sprintf("batchId=%s batchNo=%s status=%s created=%d skipped=%d ok=%d fail=%d",
-			cur.ID.String(), cur.BatchNo, st, cur.TotalCount, cur.SkippedCount, cur.SuccessCount, cur.FailedCount)
-		_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
-			AdminUserID: cur.CreatedBy,
-			Action:      action,
-			Resource:    "inventory_sync_batch",
-			ResourceID:  cur.ID.String(),
-			Status:      "success",
-			Message:     clampStr(msg, 520),
-		})
-	}
-}
-
 func (s *Service) batchToDTO(ctx context.Context, b *InventorySyncBatch, shopLabel string, recent []TaskDTO) InventorySyncBatchDTO {
 	var input any
 	if len(b.Input) > 0 {
@@ -499,6 +382,66 @@ func (s *Service) batchToDTO(ctx context.Context, b *InventorySyncBatch, shopLab
 		UpdatedAt:     b.UpdatedAt,
 		RecentTasks:   recent,
 	}
+}
+
+// Lock only binding rows in a deterministic order. Eligibility checks can be
+// slow and are deliberately outside this transaction. Recheck the selected
+// listings, local projection and in-flight conflicts after waiting for locks.
+func (s *Service) lockBatchBindings(ctx context.Context, tx *gorm.DB, tenant int64, body CreateInventorySyncBatchBody, expected map[uuid.UUID]batchCandScan, previous map[uuid.UUID]latestTaskScan) error {
+	if len(expected) == 0 {
+		return nil
+	}
+	ids := make([]uuid.UUID, 0, len(expected))
+	body.PublicationSKUIDs = nil
+	for id := range expected {
+		ids = append(ids, id)
+		body.PublicationSKUIDs = append(body.PublicationSKUIDs, id.String())
+	}
+	var locked []uuid.UUID
+	if err := tx.Table("product_publication_skus").Clauses(clause.Locking{Strength: "UPDATE"}).Where("id IN ?", repository.UUIDSet(tx, ids)).Order("id").Pluck("id", &locked).Error; err != nil {
+		return err
+	}
+	scoped := *s
+	scoped.DB = tx
+	rows, err := scoped.queryInventoryBatchCandidates(ctx, tenant, body)
+	if err != nil {
+		return err
+	}
+	if len(locked) != len(expected) || len(rows) != len(expected) {
+		return fmt.Errorf("inventory: listing selection changed")
+	}
+	for _, c := range rows {
+		prev, ok := expected[c.PublicationSKUID]
+		if !ok || c.ProductSKUID == nil || prev.ProductSKUID == nil || *c.ProductSKUID != *prev.ProductSKUID || prev.ProductID != c.ProductID || prev.ShopID != c.ShopID || prev.PublicationID != c.PublicationID || prev.ExternalProductID != c.ExternalProductID || prev.ExternalSKUID != c.ExternalSKUID || prev.PlatformRaw != c.PlatformRaw || (prev.LocalStock == nil) != (c.LocalStock == nil) || localStockFromScan(c) != localStockFromScan(prev) ||
+			body.OnlyAlerts && (c.WarningStock != prev.WarningStock || c.SafetyStock != prev.SafetyStock || (prev.PlatformStock == nil) != (c.PlatformStock == nil) || derefStock(c.PlatformStock) != derefStock(prev.PlatformStock)) {
+			return fmt.Errorf("inventory: listing or stock changed, refresh selection")
+		}
+	}
+	if body.OnlyAlerts {
+		latest, err := scoped.latestAlertTasks(ctx, tenant, ids)
+		if err != nil {
+			return err
+		}
+		for _, id := range ids {
+			before, after := previous[id], latest[id]
+			if SyncResultUnknown(after.ErrorMessage) {
+				return fmt.Errorf("%s: verify platform stock", UnknownInventoryResult)
+			}
+			if before.TaskID != after.TaskID || before.Status != after.Status {
+				return fmt.Errorf("inventory: latest sync changed, refresh alerts")
+			}
+		}
+	}
+	if !body.Force {
+		conflicts, err := scoped.blockingPublicationSKUSet(ctx, tenant, ids)
+		if err != nil {
+			return err
+		}
+		if len(conflicts) != 0 {
+			return fmt.Errorf("inventory: listing already scheduled, refresh selection")
+		}
+	}
+	return nil
 }
 
 // CreateInventorySyncBatch creates batch rows + tasks (≤ configured max).
@@ -564,6 +507,9 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 		localStock := derefStock(c.LocalStock)
 
 		if body.OnlyAlerts {
+			if SyncResultUnknown(latestMap[c.PublicationSKUID].ErrorMessage) {
+				return nil, fmt.Errorf("%s: verify platform stock before creating an alert batch", UnknownInventoryResult)
+			}
 			if !publicationSKUMatchesAlerts(localStock, c.WarningStock, c.SafetyStock, c.PlatformStock,
 				pol.PlatformStockMismatchThresh, pol.AlertPlatformStockMismatch || len(body.AlertTypes) > 0, latestMap[c.PublicationSKUID], alertTypes) {
 				skipReasons = appendSkippedReason(skipReasons, "alert_filter_no_match", 12)
@@ -639,11 +585,6 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 		return nil, fmt.Errorf("too many inventory sync tasks in one batch (max %d)", maxTasks)
 	}
 
-	batchNo, err := s.nextInventoryBatchNo(ctx)
-	if err != nil {
-		return nil, err
-	}
-
 	inputSumm := trimBatchInputSummary(body)
 	inputJSON, _ := json.Marshal(inputSumm)
 	skippedN := len(cands) - len(toCreate)
@@ -651,7 +592,6 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 
 	batchRow := InventorySyncBatch{
 		TenantID:      tenantID,
-		BatchNo:       batchNo,
 		Source:        body.Source,
 		Status:        BatchStatusRunning,
 		Platform:      strings.TrimSpace(strings.ToLower(body.Platform)),
@@ -680,12 +620,21 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 
 	optCopy := platformp.TrimRawMap(body.Options, 12, 200)
 
-	var createdTaskIDs []uuid.UUID
+	expected := make(map[uuid.UUID]batchCandScan, len(toCreate))
+	for _, p := range toCreate {
+		expected[p.scan.PublicationSKUID] = p.scan
+	}
+	var created []InventorySyncTask
+	var terminal *InventorySyncBatch
 	err = s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&batchRow).Error; err != nil {
+		if err := createSyncBatch(tx, &batchRow); err != nil {
+			return err
+		}
+		if err := s.lockBatchBindings(ctx, tx, tenantID, body, expected, latestMap); err != nil {
 			return err
 		}
 		bid := batchRow.ID
+		batchNo := batchRow.BatchNo
 		for _, p := range toCreate {
 			c := p.scan
 			pl := strings.TrimSpace(strings.ToLower(c.PlatformRaw))
@@ -710,38 +659,21 @@ func (s *Service) CreateInventorySyncBatch(ctx context.Context, tenantID int64, 
 				Input:            taskInputSnap(ModeBatch, target, pskuID, c.ProductSKUID, pubID, c.ShopID, optCopy, &bid, batchNo),
 				CreatedBy:        admin,
 			}
-			if err := tx.Create(&task).Error; err != nil {
-				return err
-			}
-			createdTaskIDs = append(createdTaskIDs, task.ID)
+			created = append(created, task)
 		}
-		return nil
+		if len(created) == 0 {
+			terminal, err = reconcileInventorySyncBatch(tx, tenantID, bid, "", "")
+			return err
+		}
+		return tx.CreateInBatches(&created, 100).Error
 	})
 	if err != nil {
 		return nil, err
 	}
-	for _, tid := range createdTaskIDs {
-		if err := s.enqueueOrRunInventoryTask(ctx, tid); err != nil {
-			return nil, err
-		}
+	s.logTerminalBatch(ctx, terminal)
+	if err := s.dispatchInventoryBatch(ctx, batchRow, created, admin, false); err != nil {
+		return nil, err
 	}
-
-	if s.OpLog != nil {
-		plShort := strings.TrimSpace(strings.ToLower(body.Platform))
-		shopShort := strings.TrimSpace(body.ShopID)
-		msg := fmt.Sprintf("batchId=%s batchNo=%s source=%s created=%d skipped=%d platform=%s shopId=%s",
-			batchRow.ID.String(), batchRow.BatchNo, batchRow.Source, len(toCreate), skippedN, plShort, shopShort)
-		_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
-			AdminUserID: admin,
-			Action:      "inventory.sync_batch.create",
-			Resource:    "inventory_sync_batch",
-			ResourceID:  batchRow.ID.String(),
-			Status:      "success",
-			Message:     clampStr(msg, 520),
-		})
-	}
-
-	s.reconcileInventorySyncBatch(ctx, batchRow.ID)
 	var refreshed InventorySyncBatch
 	if err := s.DB.WithContext(ctx).First(&refreshed, "id = ? AND tenant_id=?", batchRow.ID, tenantID).Error; err != nil {
 		// Creation has already committed. Do not report an empty batch ID or
@@ -904,15 +836,15 @@ func (s *Service) retryBatch(ctx context.Context, tenantID int64, batchID uuid.U
 		return nil, fmt.Errorf("inventory: no db")
 	}
 	var tasks []InventorySyncTask
-	var batchCount int64
-	if err := scopeSyncBatches(s.DB.WithContext(ctx), tenantID, allowed).Where("id = ?", batchID).Count(&batchCount).Error; err != nil {
+	var batch InventorySyncBatch
+	if err := scopeSyncBatches(s.DB.WithContext(ctx), tenantID, allowed).Select("id, tenant_id, skipped_count").First(&batch, "id = ?", batchID).Error; err != nil {
 		return nil, err
-	}
-	if batchCount == 0 {
-		return nil, gorm.ErrRecordNotFound
 	}
 	if err := scopeSyncTasks(s.DB.WithContext(ctx), tenantID, allowed).Where("batch_id = ? AND status = ?", batchID, StatusFailed).Select(retryColumns).Order("id").Limit(5001).Find(&tasks).Error; err != nil {
 		return nil, err
+	}
+	if slices.ContainsFunc(tasks, func(t InventorySyncTask) bool { return SyncResultUnknown(t.ErrorMessage) }) {
+		return nil, fmt.Errorf("%s: verify platform stock, select confirmed failures individually", UnknownInventoryResult)
 	}
 	if len(tasks) == 0 {
 		return nil, fmt.Errorf("no failed tasks in this batch")
@@ -920,26 +852,9 @@ func (s *Service) retryBatch(ctx context.Context, tenantID int64, batchID uuid.U
 	if len(tasks) > 5000 {
 		return nil, fmt.Errorf("inventory: too many retry tasks")
 	}
-	for _, task := range tasks {
-		if err := claimSyncRetry(s.DB.WithContext(ctx), task, nil); err != nil {
-			return nil, err
-		}
-		if err := s.dispatchSyncRetry(ctx, task, admin); err != nil {
-			return nil, err
-		}
+	if err := s.retryInventoryGroup(ctx, tasks, &batch, false, admin); err != nil {
+		return nil, err
 	}
-	if s.OpLog != nil {
-		msg := fmt.Sprintf("batchId=%s retriedFailed=%d", batchID.String(), len(tasks))
-		_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
-			AdminUserID: admin,
-			Action:      "inventory.sync_batch.retry_failed",
-			Resource:    "inventory_sync_batch",
-			ResourceID:  batchID.String(),
-			Status:      "success",
-			Message:     clampStr(msg, 520),
-		})
-	}
-	s.reconcileInventorySyncBatch(ctx, batchID)
 	return s.readBatch(ctx, tenantID, batchID, 20, allowed)
 }
 
@@ -970,10 +885,6 @@ func (s *Service) retrySelected(ctx context.Context, tenantID int64, taskIDs []u
 			return nil, fmt.Errorf("task %s is not failed", t.ID.String())
 		}
 	}
-	batchNo, err := s.nextInventoryBatchNo(ctx)
-	if err != nil {
-		return nil, err
-	}
 	inputSumm := platformp.TrimRawMap(map[string]any{
 		"source":       BatchSourceFailedRetry,
 		"taskIdsCount": len(taskIDs),
@@ -982,7 +893,6 @@ func (s *Service) retrySelected(ctx context.Context, tenantID int64, taskIDs []u
 
 	batchRow := InventorySyncBatch{
 		TenantID:     tenantID,
-		BatchNo:      batchNo,
 		Source:       BatchSourceFailedRetry,
 		Status:       BatchStatusRunning,
 		TotalCount:   len(taskIDs),
@@ -990,40 +900,8 @@ func (s *Service) retrySelected(ctx context.Context, tenantID int64, taskIDs []u
 		Input:        datatypes.JSON(inputJSON),
 		CreatedBy:    admin,
 	}
-	// If the first attempt already changed, roll the empty batch back. Keep
-	// later tasks failed until each can be handed to the existing dispatcher.
-	if err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		if err := tx.Create(&batchRow).Error; err != nil {
-			return err
-		}
-		return claimSyncRetry(tx, tasks[0], &batchRow)
-	}); err != nil {
+	if err := s.retryInventoryGroup(ctx, tasks, &batchRow, true, admin); err != nil {
 		return nil, err
 	}
-	bid := batchRow.ID
-	for i, task := range tasks {
-		if i > 0 {
-			if err := claimSyncRetry(s.DB.WithContext(ctx), task, &batchRow); err != nil {
-				s.reconcileInventorySyncBatch(ctx, bid)
-				return nil, err
-			}
-		}
-		if err := s.dispatchSyncRetry(ctx, task, admin); err != nil {
-			s.reconcileInventorySyncBatch(ctx, bid)
-			return nil, err
-		}
-	}
-	if s.OpLog != nil {
-		msg := fmt.Sprintf("batchId=%s batchNo=%s retryTasks=%d", bid.String(), batchNo, len(taskIDs))
-		_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
-			AdminUserID: admin,
-			Action:      "inventory.sync_batch.retry_failed",
-			Resource:    "inventory_sync_batch",
-			ResourceID:  bid.String(),
-			Status:      "success",
-			Message:     clampStr(msg, 520),
-		})
-	}
-	s.reconcileInventorySyncBatch(ctx, bid)
-	return s.readBatch(ctx, tenantID, bid, 20, allowed)
+	return s.readBatch(ctx, tenantID, batchRow.ID, 20, allowed)
 }

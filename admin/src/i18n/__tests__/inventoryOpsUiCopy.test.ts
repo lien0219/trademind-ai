@@ -19,6 +19,11 @@ describe('Inventory and Ops UI copy', () => {
 
   it('keeps migrated fallback labels available in all target locales', () => {
     const sources = [
+      '批次已提交，已确认调度 {value0}/{value1} 项。请先核对任务结果。',
+      '请先核对同步任务，部分任务可能已提交。',
+      '筛选范围按提交时的数据确定，匹配的规格可能变化。',
+      '已更新 {value0} 个规格的预警线',
+      '结果未知，请先核对外部系统',
       '调整库存',
       '预警线',
       '计算中…',

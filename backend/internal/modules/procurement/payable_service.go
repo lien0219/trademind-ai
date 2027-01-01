@@ -244,7 +244,10 @@ func (s *Service) RecordPayable(ctx context.Context, tenantID int64, id, actor u
 			return result.Error
 		}
 		if result.RowsAffected > 0 {
-			if !prior.validCommand() || prior.RequestHash != hash || prior.PurchaseOrderID != id || prior.ActorID != actor {
+			// Preserve the historical command hash. Check facts outside that
+			// digest without comparing the old balance to today's returns.
+			if prior.ID == uuid.Nil || prior.SupplierID != po.SupplierID || prior.Sequence < 1 || prior.CreatedAt.IsZero() || prior.CreatedAt.After(time.Now().UTC()) ||
+				!versionPattern.MatchString(prior.BasisHash) || prior.ReturnedMinor < 0 || !prior.validCommand() || prior.RequestHash != hash || prior.PurchaseOrderID != id || prior.ActorID != actor {
 				return ErrIdempotencyConflict
 			}
 			out = prior

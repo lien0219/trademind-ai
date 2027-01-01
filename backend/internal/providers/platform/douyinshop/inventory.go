@@ -101,6 +101,9 @@ func mapInventorySyncError(err error) error {
 	}
 	var de *Error
 	if AsError(err, &de) {
+		if de.UnknownResult {
+			return de
+		}
 		switch de.Code {
 		case CodeDouyinAuthExpired, CodeDouyinStoreNotAuthorized:
 			return de

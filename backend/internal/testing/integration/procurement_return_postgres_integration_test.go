@@ -177,6 +177,26 @@ func TestPurchaseReturnPostgresSerializesReturnAllocation(t *testing.T) {
 		require.Equal(t, productRow.ID, *register.Orders[0].ProductID)
 		require.Equal(t, "150", register.Orders[0].Payments[account.Entries[1].CreatedAt.UTC().Format("2006-01")])
 		require.Len(t, account.Entries, 2)
+		reversal := procurement.PayableCommand{Kind: "reverse", Currency: "CNY", Reference: "REVERSE-PG", AmountMinor: "150", ExpectedVersion: account.Version, Reverses: &account.Entries[1].ID, IdempotencyKey: "payable-reverse-pg"}
+		gate := make(chan struct{})
+		for range 2 {
+			go func() {
+				<-gate
+				_, err := service.RecordPayable(ctx, tenantID, orderRow.ID, actor, reversal, audit)
+				results <- err
+			}()
+		}
+		close(gate)
+		first, second := <-results, <-results
+		require.NoError(t, first)
+		require.NoError(t, second)
+		corrected, err := service.Payable(ctx, tenantID, orderRow.ID)
+		require.NoError(t, err)
+		require.Len(t, corrected.Entries, 3)
+		require.EqualValues(t, 200, *corrected.Outstanding)
+		reversal.AmountMinor = "149"
+		_, err = service.RecordPayable(ctx, tenantID, orderRow.ID, actor, reversal, audit)
+		require.ErrorIs(t, err, procurement.ErrIdempotencyConflict)
 	})
 
 }

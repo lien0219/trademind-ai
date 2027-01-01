@@ -9,6 +9,7 @@ import (
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/modules/customerchat"
+	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/ordersync"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
@@ -83,7 +84,15 @@ func TestSummaryCountsMarksOnlyForAuthorizedShops(t *testing.T) {
 	require.False(t, list.HasMore)
 	p.NormalizedStatus = ""
 	p.Keyword = "test"
+	windows := 0
+	require.NoError(t, db.Callback().Query().After("gorm:query").Register("test:count_order_windows", func(tx *gorm.DB) {
+		if tx.Statement.Table == "order_sync_tasks" {
+			windows++
+		}
+	}))
 	page, err := svc.ListFailures(t.Context(), p)
+	require.NoError(t, db.Callback().Query().Remove("test:count_order_windows"))
+	require.Equal(t, 4, windows, "classification and page must share the same 128-row windows")
 	require.NoError(t, err)
 	require.EqualValues(t, 503, page.Total)
 	require.Len(t, page.List, 3)
@@ -95,6 +104,13 @@ func TestSummaryCountsMarksOnlyForAuthorizedShops(t *testing.T) {
 	again, err := svc.Summary(t.Context(), p)
 	require.NoError(t, err)
 	require.Equal(t, page.Summary, again)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	_, err = svc.ListFailures(cancelled, p)
+	require.ErrorIs(t, err, context.Canceled)
+	pool, err := db.DB()
+	require.NoError(t, err)
+	require.Zero(t, pool.Stats().InUse)
 	p.Keyword = tasks[4].ID.String()
 	p.Status = NormFailed
 	p.Page = 1
@@ -152,4 +168,14 @@ func TestDashboardFailureLabelsAndCustomerEventsStayInScope(t *testing.T) {
 	require.Len(t, page.List, 1)
 	require.Equal(t, p.TenantID, page.List[0].TenantID)
 	require.Equal(t, stores[0].String(), page.List[0].ShopID)
+}
+
+func TestUnknownInventoryFailureNeedsReview(t *testing.T) {
+	row := inventory.InventorySyncTask{TenantID: 9, Status: inventory.StatusFailed, ErrorMessage: inventory.UnknownInventoryResult + ": interrupted"}
+	dto := mapInventorySyncTask(&row, nil, nil, markSet{}, time.Now())
+	applyClassification(&dto)
+	require.True(t, dto.UnknownResult)
+	require.True(t, dto.ManualReviewRequired)
+	require.False(t, dto.Retryable)
+	require.False(t, dto.SafeRetry)
 }

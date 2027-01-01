@@ -290,3 +290,17 @@ func TestReceiptV1EncodingUnchanged(t *testing.T) {
 	changed.OccurredOn = "2026-01-01"
 	require.NotEqual(t, receiptDigest("basis", []ReceiptEntry{old}), receiptDigest("basis", []ReceiptEntry{changed}))
 }
+
+func TestReceiptReplayRejectsMissingOrderEvidence(t *testing.T) {
+	svc, row := newReceivable(t)
+	actor := uuid.New()
+	cmd := ReceiptCommand{Kind: "confirm", ShopID: row.ShopID, Currency: "CNY", AmountMinor: "0", DueDate: "2030-01-01", RefundTreatment: "none", Reference: "OPEN-01", IdempotencyKey: "receipt-open-test", ExpectedVersion: row.Version}
+	write := func() (*ReceiptEntry, error) {
+		return svc.RecordReceipt(t.Context(), 41, Scope{}, row.ID, actor, cmd, func(*gorm.DB, *ReceiptEntry) error { return nil })
+	}
+	first, err := write()
+	require.NoError(t, err)
+	require.NoError(t, svc.DB.Model(first).UpdateColumn("order_id", uuid.Nil).Error)
+	_, err = write()
+	require.ErrorIs(t, err, ErrConflict)
+}

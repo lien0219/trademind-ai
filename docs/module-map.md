@@ -73,6 +73,14 @@
 | 开源治理 | `README.md`、`README.en.md`、`docs/README.md`、`CHANGELOG.md`、`.github/*` |
 | AI 工作流 / Agent 规则 | `AGENTS.md`、`docs/ai-workflow.md`、`docs/ai-coding-rules.md`、`docs/README.md`、`docs/cursor-rules-usage.md`、`.cursorrules`、`.cursor/rules/README.md`、必要时新增或更新 `.cursor/rules/*.mdc`、`CONTRIBUTING.md`、PR 模板 |
 
+## 库存失败排查入口
+
+| 现象 | 核对顺序与回归 |
+| --- | --- |
+| 认领冲突、入队超时、批次计数变化 | 从 `inventory/queries.go`、`batch_ops.go` 到 `batch_progress.go`、`service.go`，按任务 ID、旧/新批次 ID 和版本核对。回归见 `alerts_list_test.go`、`sync_worker_retry_postgres_test.go`。 |
+| Worker 失联、外部结果未知 | 查 `inventory/worker_consumer.go`、`lease.go`、`run_worker.go`、`pkg/tasklease`、`taskreaper/reaper.go`，再对照 `taskcenter/{mapper,summary,merge}.go` 和 Admin `utils/inventorySyncResult.ts`。先核对外部执行证据。 |
+| 预警线变更或重复扣减 | 查 `inventory/stock_settings_batch.go`、`alert_scope.go`、`order_inventory.go`、`idempotency_deduct.go`。回归见 `inventory-center.spec.ts`、`warehouse-ledger.spec.ts`、`order_inventory_test.go` 和 `inventory_postgres_integration_test.go`。 |
+
 ## 前后端联动
 
 后端 API 或 DTO 变化时，必须检查：

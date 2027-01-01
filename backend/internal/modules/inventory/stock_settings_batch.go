@@ -72,6 +72,7 @@ func parseStockSettingsFilter(body StockSettingsBatchPreviewBody) (stockSettings
 		}
 		f.AlertTypes = append(f.AlertTypes, t)
 	}
+	seen := map[uuid.UUID]bool{}
 	for _, raw := range body.ProductSKUIDs {
 		u, err := uuid.Parse(strings.TrimSpace(raw))
 		if err != nil {
@@ -80,7 +81,10 @@ func parseStockSettingsFilter(body StockSettingsBatchPreviewBody) (stockSettings
 		if u == uuid.Nil {
 			return f, fmt.Errorf("invalid productSkuIds entry")
 		}
-		f.ProductSKUIDs = append(f.ProductSKUIDs, u)
+		if !seen[u] {
+			f.ProductSKUIDs = append(f.ProductSKUIDs, u)
+			seen[u] = true
+		}
 	}
 	return f, nil
 }
@@ -295,6 +299,9 @@ func (s *Service) BatchUpdateStockSettings(ctx context.Context, tenantID int64, 
 		if err := tx.Raw("SELECT COUNT(*) FROM (?) matched", keys).Scan(&matched).Error; err != nil {
 			return err
 		}
+		if len(f.ProductSKUIDs) > 0 && matched != int64(len(f.ProductSKUIDs)) {
+			return fmt.Errorf("inventory: selected SKU scope changed, refresh the preview")
+		}
 		if matched == 0 {
 			return fmt.Errorf("没有匹配的 SKU，请调整筛选条件")
 		}
@@ -327,7 +334,7 @@ func (s *Service) BatchUpdateStockSettings(ctx context.Context, tenantID int64, 
 	sample := truncateUUIDList(ids, 5)
 	opMsg := summary + " sampleSkuIds=" + sample
 	if s.OpLog != nil {
-		_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
+		s.syncAudit(ctx, operationlog.WriteOpts{TenantID: tenantID,
 			AdminUserID: admin,
 			Action:      "inventory.stock_alert.batch_update",
 			Resource:    "product_sku",

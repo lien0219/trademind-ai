@@ -1,5 +1,6 @@
 /** Customer, alert, and operation-task copy used by the migrated Admin pages. */
 export const customerTaskCenterTranslations: Record<string, [string, string, string, string, string]> = {
+  "已提交 {value0}，失败 {value1}": ["Submitted {value0}, failed {value1}", "送信済み {value0} 件、失敗 {value1} 件", "已提交 {value0}，失敗 {value1}", "제출 {value0}건, 실패 {value1}건", "ส่งแล้ว {value0} รายการ ล้มเหลว {value1} รายการ"],
   "同步到新的低风险客户文本消息后，系统可能通过平台接口自动向买家发送 AI 回复。退款、赔付、投诉等风险内容仍转人工。": ["After syncing a new low-risk customer message, the system may send an AI reply to the buyer through the platform API. Refunds, compensation, complaints, and other risky content still require human handling.", "新しい低リスクの顧客メッセージを同期すると、プラットフォーム API を通じて AI の返信が購入者に自動送信される場合があります。返金、補償、苦情などのリスクがある内容は引き続き担当者が対応します。", "同步新的低風險客戶訊息後，系統可能透過平台 API 自動向買家傳送 AI 回覆。退款、賠償、申訴等風險內容仍會轉由人工處理。", "새로운 저위험 고객 메시지를 동기화한 후 플랫폼 API를 통해 AI 답변이 구매자에게 자동 전송될 수 있습니다. 환불, 보상, 불만 등 위험한 내용은 계속 사람이 처리합니다.", "หลังซิงค์ข้อความลูกค้าแบบความเสี่ยงต่ำ ระบบอาจส่งคำตอบจาก AI ไปยังผู้ซื้อผ่าน API ของแพลตฟอร์ม ส่วนเนื้อหาที่มีความเสี่ยง เช่น การคืนเงิน การชดเชย และข้อร้องเรียน ยังคงให้เจ้าหน้าที่ดำเนินการ"],
   "买家可见回复": ["Reply visible to the buyer", "購入者に表示される返信", "買家可見回覆", "구매자에게 표시되는 답변", "คำตอบที่ผู้ซื้อเห็น"],
   "AI 调用费用": ["AI usage cost", "AI 利用料金", "AI 呼叫費用", "AI 호출 비용", "ค่าใช้จ่ายการเรียกใช้ AI"],

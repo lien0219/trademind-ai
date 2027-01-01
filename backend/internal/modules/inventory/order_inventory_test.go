@@ -8,6 +8,8 @@ import (
 
 	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/trademind-ai/trademind/backend/internal/modules/idempotency"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/settings"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehouse"
@@ -501,4 +503,66 @@ func TestGlobalOrderInventoryEffectsAreTenantScoped(t *testing.T) {
 	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].OrderID != fx.order.ID || page.Items[0].WarehouseID == nil {
 		t.Fatalf("unexpected tenant-scoped effects page: %#v", page)
 	}
+}
+
+func TestOrderCompensationUsesCommittedQuantity(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	ctx := t.Context()
+	require.NoError(t, fx.db.AutoMigrate(&idempotency.Record{}))
+	pool, err := fx.db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	fx.service.Idempotency = &idempotency.Service{DB: fx.db}
+	failure := errors.New("reject fulfillment")
+	opts := OrderInventoryOptions{ForceDeduct: true, AfterApply: func(*gorm.DB, string) error { return failure }}
+	summary, err := fx.service.DeductInventoryForOrder(ctx, fx.order.ID, opts)
+	require.ErrorIs(t, err, failure)
+	require.Zero(t, summary.LinesSynced)
+	var n int64
+	require.NoError(t, fx.db.Model(&idempotency.Record{}).Count(&n).Error)
+	require.Zero(t, n)
+	opts.AfterApply = nil
+	_, err = fx.service.DeductInventoryForOrder(ctx, fx.order.ID, opts)
+	require.NoError(t, err)
+	replayed, err := fx.service.DeductInventoryForOrder(ctx, fx.order.ID, opts)
+	require.NoError(t, err)
+	require.Zero(t, replayed.LinesSynced)
+	require.Equal(t, 1, replayed.LinesSkipped)
+	require.NoError(t, fx.db.Model(fx.line).Update("quantity", 9).Error)
+	_, err = fx.service.DeductInventoryForOrder(ctx, fx.order.ID, opts)
+	require.ErrorContains(t, err, "INVENTORY_DEDUCT_KEY_CONFLICT")
+	for _, expected := range []int{1, 0} {
+		restored, err := fx.service.RestoreInventoryForOrder(ctx, fx.order.ID, OrderInventoryOptions{})
+		require.NoError(t, err)
+		require.Equal(t, expected, restored.LinesSynced)
+	}
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 10, b.OnHand)
+	require.Equal(t, 10, *sku.Stock)
+	facts, err := fx.service.SummarizeOrderInventoryEffects(ctx, fx.order.ID)
+	require.NoError(t, err)
+	require.True(t, facts.FullyRestored)
+	for _, invalid := range []map[string]any{
+		{"warehouse_id": uuid.New()},
+		{"warehouse_id": fx.warehouse.ID, "tenant_id": 99},
+	} {
+		require.NoError(t, fx.db.Model(&OrderInventoryEffect{}).Where("order_id=? AND effect_type=?", fx.order.ID, EffectTypeRestore).Updates(invalid).Error)
+		facts, err = fx.service.SummarizeOrderInventoryEffects(ctx, fx.order.ID)
+		require.NoError(t, err)
+		require.False(t, facts.FullyRestored)
+		open, err := fx.service.HasUncompensatedOrderInventory(ctx, fx.order.ID)
+		require.NoError(t, err)
+		require.True(t, open)
+	}
+}
+
+func TestOrderDirectDeductProtectsOtherReservationsAndDamagedStock(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	require.NoError(t, fx.db.Create(&WarehouseStockBalance{TenantID: 41, WarehouseID: fx.warehouse.ID, ProductSKUID: fx.sku.ID, OnHand: 10, Reserved: 6, Damaged: 2, Version: 1}).Error)
+	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.ErrorIs(t, err, ErrInsufficientSKUStock)
+	balance, sku := fx.reloadStock(t)
+	require.Equal(t, 2, balance.Available())
+	require.Equal(t, 10, *sku.Stock)
 }

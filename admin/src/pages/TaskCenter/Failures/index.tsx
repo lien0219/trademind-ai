@@ -173,6 +173,10 @@ function Workspace() {
     (!row.shopId || hasShopWriteScope(user, row.shopId));
   const listSequence = useRef(0);
   const detailSequence = useRef(0);
+  const retryLock = useRef(false);
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => () => { ++listSequence.current; ++detailSequence.current; }, []);
+  const canRetry = (row: UnifiedTaskDTO) => canAct(row) && row.retryable && !row.unknownResult && !row.manualReviewRequired;
   const language = useLanguage();
   const emptyLocale = useListEmptyLocale('taskFailures');
   const location = useLocation();
@@ -492,6 +496,7 @@ function Workspace() {
       {
         title: tr("建议动作"),
         dataIndex: 'suggestedAction',
+        render: (_, row) => row.unknownResult ? tr('结果未知，请先核对外部系统') : row.suggestedAction,
         width: 160,
         search: false,
         ellipsis: true,
@@ -499,6 +504,7 @@ function Workspace() {
       {
         title: tr("错误摘要"),
         dataIndex: 'errorMessage',
+        render: (_, row) => row.unknownResult ? tr('需要先人工确认') : row.errorMessage,
         ellipsis: true,
         search: false,
         width: 180,
@@ -549,8 +555,8 @@ function Workspace() {
             <Button
               size="small"
               type="link"
-              disabled={!canAct(r) || !r.retryable}
-              onClick={() => confirmRetry(r)}
+              disabled={retrying || !canRetry(r)}
+              onClick={() => confirmRetry([r])}
             >
               {tr("重试")}
             </Button>
@@ -585,11 +591,19 @@ function Workspace() {
         ),
       },
     ],
-    [failureCatOpts, keywordFieldProps, user, canRetryTasks, readonly],
+    [failureCatOpts, keywordFieldProps, user, canRetryTasks, readonly, retrying, language],
   );
 
+  // A static confirm can outlive the workspace that opened it.
+  function confirmForCurrentList(options: Parameters<typeof Modal.confirm>[0]) {
+    const sequence = listSequence.current;
+    return Modal.confirm({ ...options, onOk: () => {
+      if (sequence === listSequence.current) return options.onOk?.();
+    } });
+  }
+
   async function doGenerateAlert(row: UnifiedTaskDTO) {
-    Modal.confirm({
+    confirmForCurrentList({
       title: tr("为该失败任务手动生成站内告警（可覆盖告警状态）"),
       onOk: async () => {
         try {
@@ -607,17 +621,46 @@ function Workspace() {
     setUrlState({ drawer: 'failure', id: row.id, detailTaskType: row.taskType, jumpId: undefined });
   }
 
-  function confirmRetry(row: UnifiedTaskDTO) {
-    confirmFailureTaskRetry(1, async () => {
-      await retryTaskFailure(row.taskType, row.id);
-      message.success(tr("已提交重试"));
-      actionRef.current?.reload?.();
+  function confirmRetry(rows: UnifiedTaskDTO[], batch = false, inDrawer = false) {
+    const sequence = listSequence.current;
+    const drawer = detailSequence.current;
+    const current = () => sequence === listSequence.current && (!inDrawer || drawer === detailSequence.current);
+    if (!rows.length || !rows.every(canRetry) || retryLock.current) return;
+    confirmFailureTaskRetry(rows.length, async () => {
+      if (!current() || retryLock.current) return;
+      retryLock.current = true;
+      setRetrying(true);
+      try {
+        if (batch) {
+          const result = await batchRetryTaskFailures(rows.map(({ taskType, id }) => ({ taskType, id })));
+          if (current()) message.info(trFormat("已提交 {value0}，失败 {value1}", { value0: result.successCount, value1: result.failedCount }));
+        } else {
+          await retryTaskFailure(rows[0].taskType, rows[0].id);
+          if (current()) message.success(tr("已提交重试"));
+        }
+      } catch (e) {
+        if (current()) message.warning(rows.some((r) => r.taskType === 'inventory_sync')
+          ? tr('请先核对同步任务，部分任务可能已提交。') : (e as Error).message);
+      } finally {
+        retryLock.current = false;
+        setRetrying(false);
+        if (sequence === listSequence.current) {
+          ++listSequence.current;
+          setSel([]);
+          actionRef.current?.reload?.();
+        }
+        if (inDrawer && drawer === detailSequence.current) {
+          setDetailOpen(false);
+          setDetail(null);
+          setUrlState({ drawer: undefined, id: undefined, detailTaskType: undefined, jumpId: undefined }, { replace: true });
+        }
+      }
     });
   }
 
   function promptMark(kind: 'ignore' | 'handle', row: UnifiedTaskDTO) {
     let txt = '';
-    Modal.confirm({
+    confirmForCurrentList({
       title: kind === 'ignore' ? tr('忽略此失败任务（列表默认隐藏）') : tr('标记为已线下处理（列表默认隐藏）'),
       content: (
         <Input.TextArea
@@ -718,24 +761,16 @@ function Workspace() {
                   <Space wrap align="center">
                     <Typography.Text type="secondary">{tr("批量操作")}</Typography.Text>
                     <Button
-                      disabled={!batchRows.length}
+                      disabled={retrying || !batchRows.length || !batchRows.every(canRetry)}
                       type="primary"
-                      onClick={() => {
-                        confirmFailureTaskRetry(batchRows.length, async () => {
-                          const res = await batchRetryTaskFailures(
-                            batchRows.map((r) => ({ taskType: r.taskType, id: r.id })),
-                          );
-                          message.info(trFormat("成功 {value0}，失败 {value1}", { value0: res.successCount, value1: res.failedCount }));
-                          actionRef.current?.reload?.();
-                        });
-                      }}
+                      onClick={() => confirmRetry(batchRows, true)}
                     >
                       {tr("批量重试")}
                     </Button>
                     <Button
                       disabled={!batchRows.length}
                       onClick={() =>
-                        Modal.confirm({
+                        confirmForCurrentList({
                           title: trFormat("批量忽略 {value0} 条任务？", { value0: batchRows.length }),
                           onOk: async () => {
                             try {
@@ -756,7 +791,7 @@ function Workspace() {
                     <Button
                       disabled={!batchRows.length}
                       onClick={() =>
-                        Modal.confirm({
+                        confirmForCurrentList({
                           title: trFormat("批量标记已处理（{value0} 条）？", { value0: batchRows.length }),
                           onOk: async () => {
                             try {
@@ -936,7 +971,7 @@ function Workspace() {
       </Space>
 
       <Drawer
-        width={640}
+        width="min(640px, 100vw)"
         open={detailOpen}
         onClose={() => {
           setDetailOpen(false);
@@ -965,7 +1000,7 @@ function Workspace() {
             <Typography.Paragraph ellipsis={{ rows: 5, expandable: true }}>
               <Typography.Text strong>{tr("建议处理：")}</Typography.Text>
               <br />
-              {detail.suggestedAction || '—'}
+              {detail.unknownResult ? tr('需要先人工确认') : detail.suggestedAction || '—'}
             </Typography.Paragraph>
             <div>
               <Typography.Text strong>{tr("告警状态：")}</Typography.Text> {alertStatusUi(detail.alertStatus)}{' '}
@@ -1127,7 +1162,7 @@ function Workspace() {
                   type="primary"
                   loading={recovering}
                   onClick={() => {
-                    Modal.confirm({
+                    confirmForCurrentList({
                       title: tr("尝试从抖店回查恢复草稿？"),
                       content: trFormat('将通过 {value0} 确认平台侧是否已创建草稿，不会盲目重复提交 {value1}。', { value0: 'product.detail', value1: 'product.addV2' }),
                       okText: tr("尝试恢复"),
@@ -1151,20 +1186,10 @@ function Workspace() {
                   {tr("尝试恢复")}
                 </Button>
               ) : null}
-              {canAct(detail) && detail.retryable ? (
+              {canRetry(detail) ? (
                 <Button
-                  onClick={() => {
-                    confirmFailureTaskRetry(1, async () => {
-                      try {
-                        await retryTaskFailure(detail.taskType, detail.id);
-                        message.success(tr("已提交重试"));
-                        actionRef.current?.reload?.();
-                      } catch (e) {
-                        message.error((e as Error).message);
-                        throw e;
-                      }
-                    });
-                  }}
+                  disabled={retrying}
+                  onClick={() => confirmRetry([detail], false, true)}
                 >
                   {tr("重试任务")}
                 </Button>
@@ -1181,7 +1206,7 @@ function Workspace() {
               {canAct(detail) && detail.taskType ? (
                 <Button
                   onClick={() => {
-                    Modal.confirm({
+                    confirmForCurrentList({
                       title: tr("生成站内告警记录"),
                       onOk: async () => {
                         try {

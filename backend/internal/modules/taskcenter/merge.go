@@ -131,13 +131,30 @@ func (s *Service) nextMatch(ctx context.Context, b *sourceBuffer, p ListFailureP
 	}
 }
 
-func (s *Service) mergeTaskSources(ctx context.Context, p ListFailureParams, cur *TaskMergeCursorPayload, offset int, now time.Time, counts map[string]int64) ([]UnifiedTaskDTO, map[string]TaskSourceCursor, bool, error) {
+func (s *Service) mergeTaskSources(ctx context.Context, p ListFailureParams, cur *TaskMergeCursorPayload, offset int, now time.Time, summary *FailuresSummary, stream map[string]bool) ([]UnifiedTaskDTO, map[string]TaskSourceCursor, bool, error) {
 	types := taskTypesFor(p)
 	positions := initSourceCursors(types, cur)
 	buffers := map[string]*sourceBuffer{}
 	h := mergeHeap{}
+	next := func(tt string) (*UnifiedTaskDTO, error) {
+		if !stream[tt] {
+			return s.nextMatch(ctx, buffers[tt], p, now, min(taskReadBatch, offset+p.PageSize+1))
+		}
+		all := p
+		all.IncludeMarked, all.RequireIgnored, all.RequireHandled = true, false, false
+		for {
+			d, err := s.nextMatch(ctx, buffers[tt], all, now, taskReadBatch)
+			if err != nil || d == nil {
+				return nil, err
+			}
+			if summary.visible(p, d.Ignored, d.Handled, 1) {
+				summary.fillFromMerged([]UnifiedTaskDTO{*d})
+				return d, nil
+			}
+		}
+	}
 	advance := func(tt string) error {
-		d, err := s.nextMatch(ctx, buffers[tt], p, now, min(taskReadBatch, offset+p.PageSize+1))
+		d, err := next(tt)
 		if err != nil {
 			return err
 		}
@@ -153,7 +170,7 @@ func (s *Service) mergeTaskSources(ctx context.Context, p ListFailureParams, cur
 		return nil
 	}
 	for _, tt := range types {
-		if counts[tt] == 0 {
+		if !stream[tt] && summary.ByType[tt] == 0 {
 			continue
 		}
 		buffers[tt] = &sourceBuffer{next: positions[tt]}
@@ -172,6 +189,22 @@ func (s *Service) mergeTaskSources(ctx context.Context, p ListFailureParams, cur
 		positions[item.sourceID] = taskPosition(item.dto)
 		if err := advance(item.sourceID); err != nil {
 			return nil, nil, false, err
+		}
+	}
+	// Heads already in the heap were counted on read. Drain the remaining
+	// bounded windows for the exact totals without retaining additional DTOs.
+	for _, tt := range types {
+		if !stream[tt] || positions[tt].Exhausted {
+			continue
+		}
+		for {
+			d, err := next(tt)
+			if err != nil {
+				return nil, nil, false, err
+			}
+			if d == nil {
+				break
+			}
 		}
 	}
 	return out, positions, h.Len() > 0, nil

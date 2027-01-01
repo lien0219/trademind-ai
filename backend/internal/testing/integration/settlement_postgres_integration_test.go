@@ -182,6 +182,31 @@ func TestSettlementPostgresConcurrentImportConstraints(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "6300", review.Expected.In)
 		require.Nil(t, review.Delta)
+		// A lost response and two distinct reversal requests must both
+		// resolve to exactly one correcting entry, without changing the snapshot.
+		commands := []settlement.ReceiptCommand{}
+		for _, key := range []string{"reverse-pg-1", "reverse-pg-2"} {
+			commands = append(commands, settlement.ReceiptCommand{Kind: "reverse", ShopID: shopRow.ID, Currency: "CNY", AmountMinor: "3000", Reference: key, Reverses: &updated.Entries[1].ID, ExpectedVersion: updated.Version, IdempotencyKey: key})
+		}
+		gate := make(chan struct{})
+		for _, command := range commands {
+			go func() { <-gate; results <- write(command) }()
+		}
+		close(gate)
+		first, second = <-results, <-results
+		require.True(t, first == nil && errors.Is(second, settlement.ErrConflict) || second == nil && errors.Is(first, settlement.ErrConflict))
+		corrected := read()
+		require.Len(t, corrected.Entries, 3)
+		require.EqualValues(t, 9300, *corrected.Outstanding)
+		for _, cmd := range commands {
+			if cmd.IdempotencyKey == corrected.Entries[2].IdempotencyKey {
+				require.NoError(t, write(cmd))
+			}
+		}
+		require.Len(t, read().Entries, 3)
+		after, err := flow.Compare(t.Context(), scope, saved.ID, 1)
+		require.NoError(t, err)
+		require.Equal(t, review.Expected, after.Expected)
 		scope.Tenant++
 		_, err = flow.Compare(t.Context(), scope, saved.ID, 1)
 		require.Error(t, err)
