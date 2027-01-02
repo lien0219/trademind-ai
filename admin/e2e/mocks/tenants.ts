@@ -6,6 +6,14 @@ import { PERMISSIONS } from '../../src/utils/permission';
 export const E2E_TENANT_B_TOKEN = 'e2e-tenant-b-session-token';
 export const e2eSecondTenant = { id: 102, code: 'e2e-beta', name: 'E2E 第二企业', status: 'active', role: 'operator' };
 
+export const mcpFixture = {
+  canManage: true, canCreate: true, endpoint: '/api/mcp', oauth: false,
+  policy: { enabled: true, tools: ['search_products'], version: 1, rpm: 60 },
+  tools: [{ name: 'search_products', mode: 'read', description: 'Search' }],
+  clients: [{ id: 'client-1', mine: true, revision: 1, state: 'active', name: 'E2E MCP', tools: ['search_products'], expiresAt: '2099-01-01T00:00:00Z' }],
+  reviews: [], events: [],
+};
+
 export async function mockTenantSwitchReads(page: Page) {
   await mockTenantReads(page);
   await page.route('**/api/v1/auth/profile', (route) => {

@@ -24,7 +24,6 @@ import {
 } from '@/components/ui';
 import { commonStatusLabel, publishModeLabel, readinessLevelLabel } from '@/constants/copywriting';
 import { formatUserErrorMessage } from '@/constants/errorMessages';
-import { layoutTokens } from '@/constants/layoutTokens';
 import MultiPlatformPublishCenter from '@/components/MultiPlatformPublishCenter';
 import {
   localizeCollectWarningCode,
@@ -2500,7 +2499,6 @@ export default function ProductDraftDetailPage() {
   return (
     <TmPageContainer
       className="tm-product-draft-detail product-draft-detail-page"
-      contentMaxWidth={layoutTokens.dashboardMaxWidth}
       title={
         <div className="product-draft-header">
           <div className="product-draft-header__locator">

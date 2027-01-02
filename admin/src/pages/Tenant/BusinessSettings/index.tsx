@@ -262,8 +262,6 @@ export default function TenantBusinessSettingsPage() {
     } catch (e) { message.error((e as Error)?.message || tr('导入失败')); }
   };
   return <TmPageContainer title={tr("企业业务配置")}
-    contentMaxWidth={layoutTokens.settingsMaxWidth}
-    fluid={false}
     extra={<Space wrap>
       <Button onClick={exportCurrent} disabled={!snapshot}>{tr("导出配置")}</Button>
       <Button loading={exporting} disabled={exporting} onClick={() => void exportAll()}>{tr("导出全部模块")}</Button>

@@ -259,30 +259,24 @@ export default function CollectMonitorPage() {
         </Col>
       </Row>
 
-      <Row gutter={[16, 16]} style={{ marginBottom: 16 }}>
-        <Col xs={24} md={12}>
-          <Card size="small" variant="outlined" title={tr("自动重试")}>
-            <Space direction="vertical" size="small" style={{ width: '100%' }}>
-              <Space wrap>
-                <Tag color={r?.enabled ? 'success' : 'default'}>{r?.enabled ? tr("已开启") : tr("已关闭")}</Tag>
-                <Tag>{tr("默认最大次数")}{r?.maxRetries ?? '—'}</Tag>
-                <Tag>
-                  {tr("阶梯基准")}{r?.baseDelaySeconds ?? '—'}{tr("s / 上限")}{r?.maxDelaySeconds ?? '—'}s
-                </Tag>
-              </Space>
-              <Typography.Text>
-                {tr("已到点待入队：")}<strong>{r?.nextRetryDueCount ?? 0}</strong>
-                {r?.oldestRetryingSeconds != null ? (
-                  <>
-                    {' '}
-                    {tr("· 等待重试状态最久约")}<strong>{r.oldestRetryingSeconds}s</strong>
-                  </>
-                ) : null}
-              </Typography.Text>
-            </Space>
-          </Card>
-        </Col>
-      </Row>
+      <Card size="small" variant="outlined" title={tr("自动重试")} style={{ marginBottom: 16 }}>
+        <Space wrap>
+          <Tag color={r?.enabled ? 'success' : 'default'}>{r?.enabled ? tr("已开启") : tr("已关闭")}</Tag>
+          <Tag>{tr("默认最大次数")}{r?.maxRetries ?? '—'}</Tag>
+          <Tag>
+            {tr("阶梯基准")}{r?.baseDelaySeconds ?? '—'}{tr("s / 上限")}{r?.maxDelaySeconds ?? '—'}s
+          </Tag>
+          <Typography.Text>
+            {tr("已到点待入队：")}<strong>{r?.nextRetryDueCount ?? 0}</strong>
+            {r?.oldestRetryingSeconds != null ? (
+              <>
+                {' '}
+                {tr("· 等待重试状态最久约")}<strong>{r.oldestRetryingSeconds}s</strong>
+              </>
+            ) : null}
+          </Typography.Text>
+        </Space>
+      </Card>
       {q?.oldestPendingSeconds != null && (
         <ProCard title={tr("队列积压提示")} variant="outlined" style={{ marginBottom: 16 }} size="small">
           <Typography.Text>

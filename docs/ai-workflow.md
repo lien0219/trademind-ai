@@ -233,7 +233,7 @@ AI 不应把“成长”理解成在本地偷偷保存私有记忆；TradeMind �
 
 ### 布局原则（摘要）
 
-布局、横向基线、页面容器、五档视口、Modal / Drawer / Popconfirm 和写请求副作用验收以 `.agents/skills/frontend-design/SKILL.md` 为准。改动 Admin 页面时：先查是否已有 `PAGE_COPY` / 公共组件可复用，避免每页手写样式与重复术语；页面容器优先使用 `TmPageContainer`，看板类页面可按主规范使用 `layoutTokens.dashboardMaxWidth`。
+布局、横向基线、页面容器、五档视口、Modal / Drawer / Popconfirm 和写请求副作用验收以 `.agents/skills/frontend-design/SKILL.md` 为准。改动 Admin 页面时，先查是否已有 `PAGE_COPY` 或公共组件可复用。看板、列表、详情和设置页共用 `TmPageContainer` 默认左右间距。短表单在卡片内分列或限制控件宽度。
 
 首次交付前按主规范第 3.1 节自检布局、内容宽度、间距与操作区，主动修正明显视觉问题；未查看实际渲染结果时标为“视觉未验证 / 待人工验收”，不能仅凭构建或 overflow 检查宣称视觉通过。
 

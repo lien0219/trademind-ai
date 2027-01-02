@@ -7,8 +7,6 @@ export const layoutTokens = {
   pagePaddingBottom: 32,
   pageMaxWidth: 1680,
   pageMaxOuterGap: 32,
-  settingsMaxWidth: 1440,
-  dashboardMaxWidth: 1680,
   formMaxWidth: 1440,
   sectionGap: 24,
   cardGap: 16,

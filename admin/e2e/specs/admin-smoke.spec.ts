@@ -5,6 +5,7 @@ import type { Locator, Page } from "@playwright/test";
 import type { WriteRecord } from "../utils/network-guard";
 import {
   expectAccountInTopNavbar,
+  expectHeaderContentAligned,
   expectNoRootOverflow,
   expectTableFilterBarAlignedLeft,
 } from "../utils/assertions";
@@ -554,6 +555,7 @@ test.describe("@smoke Admin route smoke", () => {
   });
 
   test("@contract changes and resets only the system alert recovery preference", async ({ admin, page }) => {
+    await page.setViewportSize({ width: 2560, height: 1307 });
     await page.route("**/api/v1/auth/profile", route => route.fulfill({ json: ok({
       ...e2eUser, tenantId: 101, isRoot: true, platformOperator: true,
     }) }));
@@ -576,6 +578,7 @@ test.describe("@smoke Admin route smoke", () => {
     const select = page.getByRole("combobox", { name: "系统告警恢复通知" });
     const save = page.getByRole("button", { name: "保存设置" });
     await expect(page.getByText("沿用部署设置（关闭）", { exact: true })).toBeVisible();
+    await expectHeaderContentAligned(page);
     await select.press("Enter");
     await select.press("Escape");
     await expect(save).toBeDisabled();
@@ -643,8 +646,9 @@ test.describe("@smoke Admin route smoke", () => {
     await expect(page.getByLabel("Webhook 请求体上限（KiB）", { exact: true })).toHaveAttribute("placeholder", "默认 512");
     await expect(upload).toHaveAttribute("placeholder", "默认 10");
     await expect(save).toBeDisabled();
-    for (const width of [1920, 1440, 1280, 1024, 768, 375]) {
+    for (const width of [2560, 1920, 1440, 1280, 1024, 768, 375]) {
       await page.setViewportSize({ width, height: 900 });
+      await expectHeaderContentAligned(page);
       await expectNoRootOverflow(page);
     }
     const connections = page.locator("#limits_platform_provider_concurrency");

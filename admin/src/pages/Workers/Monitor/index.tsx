@@ -243,7 +243,7 @@ export default function WorkersMonitorPage() {
           const typeSummary = bt[k] ?? EMPTY_SUMMARY;
           const total = (typeSummary.running ?? 0) + (typeSummary.stale ?? 0) + (typeSummary.stopped ?? 0);
           return (
-            <Col xs={24} sm={12} lg={8} key={k}>
+            <Col xs={24} sm={12} xl={6} key={k}>
               <ProCard
                 variant="outlined"
                 size="small"

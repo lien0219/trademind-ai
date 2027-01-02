@@ -42,7 +42,6 @@ import { createTenantReadGuard } from '@/utils/tenantAsync';
 import type { ReactNode } from 'react';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PAGE_COPY } from '@/constants/copywriting';
-import { layoutTokens } from '@/constants/layoutTokens';
 import { PLATFORM_OPTIONS } from '@/constants/userFriendly';
 import {
   DEFAULT_QUICK_LINKS,
@@ -782,7 +781,7 @@ export default function ProductOperationsDashboardPage() {
   </nav>;
   if (view === 'products') return <ProductBoard key={session} tabs={tabs} autoRefresh={autoRefresh}
     onToggleRefresh={() => setAutoRefresh((value) => !value)} />;
-  return <TmPageContainer title={PAGE_COPY.dashboard.title} contentMaxWidth={layoutTokens.dashboardMaxWidth}>
+  return <TmPageContainer title={PAGE_COPY.dashboard.title}>
     {tabs}
     {report ? <PeriodReport key={`${session}:${report}`} period={report} /> : <OperationsQueue key={session} />}
   </TmPageContainer>;
@@ -912,7 +911,6 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
   return (
     <TmPageContainer
       title={PAGE_COPY.dashboard.title}
-      contentMaxWidth={layoutTokens.dashboardMaxWidth}
       extra={
         <OperationToolbar>
           <Button

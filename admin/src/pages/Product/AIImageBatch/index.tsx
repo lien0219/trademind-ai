@@ -169,7 +169,7 @@ export default function AIImageBatchWizardPage() {
     <TmPageContainer title={tr("批量 AI 图片处理")}>
       <Steps
         current={step}
-        style={{ marginBottom: 24, maxWidth: 900 }}
+        style={{ marginBottom: 24 }}
         items={[
           { title: tr("选择商品") },
           { title: tr("选择图片") },

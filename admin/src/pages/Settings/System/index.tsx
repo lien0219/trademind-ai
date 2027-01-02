@@ -280,7 +280,7 @@ export default function SystemSettingsPage() {
   );
 
   return (
-    <TmPageContainer title={PAGE_COPY.systemSettings.title} contentMaxWidth={1200} fluid={false}>
+    <TmPageContainer title={PAGE_COPY.systemSettings.title}>
       <Tabs items={[
         { key: 'general', label: tr('站点与告警'), children: general },
         ...(runtime?.runtimeLimits && Object.keys(runtime.runtimeLimits).length ? [{

@@ -1,9 +1,10 @@
 import type { Page } from '@playwright/test';
 import { test, expect } from '../fixtures/admin.fixture';
-import { E2E_TENANT_B_TOKEN, e2eSecondTenant, e2eShop, e2eTenant, mockTenantReads, mockTenantSwitchReads } from '../mocks/tenants';
+import { E2E_TENANT_B_TOKEN, e2eSecondTenant, e2eShop, e2eTenant, mcpFixture, mockTenantReads, mockTenantSwitchReads } from '../mocks/tenants';
 import { fail, ok } from '../mocks/envelope';
 import { AUTH_SESSION_MODE_KEY, AUTH_TOKEN_KEY } from '../../src/constants/auth';
 import { AdminPage } from '../pages/admin.page';
+import type { WriteRecord } from '../utils/network-guard';
 import { e2eUser } from '../mocks/auth';
 import { expectHeaderContentAligned, expectNoRootOverflow } from '../utils/assertions';
 import { layoutTokens } from '../../src/constants/layoutTokens';
@@ -59,7 +60,7 @@ test('@smoke switches an authorized system administrator back to tenant zero', a
   }) }));
   admin.writeGuard.allow({
     operation: 'switch-system-context', method: 'POST', path: /^\/api\/v1\/auth\/tenants\/switch$/,
-    response: (record) => {
+    response: (record: WriteRecord) => {
       expect(record.postDataJSON).toEqual({ tenantId: 0 });
       return ok({ token: systemToken });
     },
@@ -94,7 +95,7 @@ test('@smoke enters an authorized enterprise from the platform-only workspace', 
   }) }));
   admin.writeGuard.allow({
     operation: 'enter-enterprise', method: 'POST', path: /^\/api\/v1\/auth\/tenants\/switch$/,
-    response: (record) => {
+    response: (record: WriteRecord) => {
       expect(record.postDataJSON).toEqual({ tenantId: e2eTenant.id });
       return ok({ token: enterpriseToken });
     },
@@ -259,7 +260,7 @@ test('@smoke business preferences discard local edits and save once on mobile', 
     operation: 'save-business-preferences',
     method: 'PUT',
     path: /^\/api\/v1\/tenant\/settings\/general$/,
-    response: async (record) => {
+    response: async (record: WriteRecord) => {
       expect(record).toMatchObject({ method: 'PUT', path: generalSettingsPath, query: {} });
       expect(record.postDataJSON).toEqual({
         expectedVersion: 2,
@@ -397,7 +398,7 @@ test('@smoke retries platform tenant creation with the same idempotency key', as
     operation: 'create-tenant',
     method: 'POST',
     path: /^\/api\/v1\/platform\/tenants$/,
-    response: (record) => {
+    response: (record: WriteRecord) => {
       requests.push(record.postDataJSON as Record<string, unknown>);
       return requests.length === 1 ? fail('创建暂时失败', 50301) : ok(e2eTenant);
     },
@@ -466,7 +467,7 @@ test('@smoke submits per-store permissions and selected invitation expiry', asyn
     operation: 'create-invitation',
     method: 'POST',
     path: /^\/api\/v1\/tenant\/invitations$/,
-    response: (record) => {
+    response: (record: WriteRecord) => {
       invitePayload = record.postDataJSON as Record<string, unknown>;
       return ok({ invitation: { ...e2eTenant, id: 'e2e-invitation-2' }, token: 'e2e-one-time-token' });
     },
@@ -533,14 +534,6 @@ test('@smoke accepts an invitation with the one-time token and clears the sessio
 });
 
 
-const mcpFixture = {
-  canManage: true, canCreate: true, endpoint: '/api/mcp', oauth: false,
-  policy: { enabled: true, tools: ['search_products'], version: 1, rpm: 60 },
-  tools: [{ name: 'search_products', mode: 'read', description: 'Search' }],
-  clients: [{ id: 'client-1', mine: true, revision: 1, state: 'active', name: 'E2E MCP', tools: ['search_products'], expiresAt: '2099-01-01T00:00:00Z' }],
-  reviews: [], events: [],
-};
-
 for (const viewport of tenantViewports) {
   test(`@smoke MCP credentials stay inside the tenant workspace at ${viewport.width}`, async ({ admin, page }) => {
     await page.setViewportSize(viewport);
@@ -567,7 +560,7 @@ test('@smoke MCP revocation cancels without a write and confirms exactly once', 
   await page.route('**/api/v1/tenant/mcp', (route) => route.request().method() === 'GET'
     ? route.fulfill({ json: ok(mcpFixture) }) : route.fallback());
   admin.writeGuard.allow({ operation: 'mcp-revoke', method: 'POST', path: /^\/api\/v1\/tenant\/mcp\/clients\/client-1\/revoke$/,
-    response: (record) => { expect(record.postDataJSON).toEqual({}); return ok({ revoked: true }); } });
+    response: (record: WriteRecord) => { expect(record.postDataJSON).toEqual({}); return ok({ revoked: true }); } });
   await admin.goto('/tenant/mcp');
   const revoke = page.getByRole('button', { name: '撤销授权' });
   await revoke.click();

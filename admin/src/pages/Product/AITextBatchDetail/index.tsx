@@ -199,7 +199,7 @@ export default function AITextBatchDetailPage() {
               <Descriptions.Item label={tr("待复核/成功")}>
                 {detail.successCount} {tr("/ 失败")} {detail.failedCount} {tr("/ 已应用")} {detail.appliedCount}
               </Descriptions.Item>
-              <Descriptions.Item label={tr('当前结果用量')} span={2}>
+              <Descriptions.Item label={tr('当前结果用量')} span={{ xs: 1, sm: 2 }}>
                 {detail.linkedUsage?.reportedTasks ? trFormat('已记录 {count}/{total} 项 · 输入 {input} / 输出 {output} tokens', {
                   count: detail.linkedUsage.reportedTasks, total: detail.itemCount,
                   input: detail.linkedUsage.tokenInput.toLocaleString(language), output: detail.linkedUsage.tokenOutput.toLocaleString(language),
