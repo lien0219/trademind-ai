@@ -25,6 +25,43 @@ for (const viewport of [
   { width: 768, height: 900 },
   { width: 375, height: 812 },
 ]) {
+  test(`@smoke opens the dashboard and loads rankings on demand at ${viewport.width}`, async ({ admin, page }) => {
+    await page.setViewportSize(viewport);
+    const reports: URLSearchParams[] = [];
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/api/v1/finance/profit-analysis') reports.push(url.searchParams);
+    });
+    await admin.goto('/overview?analysisDays=30&overviewCurrency=CNY');
+    await expect(page.locator('.tm-dash-metrics')).toContainText('CNY 8.20');
+    await expect(page.locator('.tm-dash-metrics')).toContainText('已核实费用 CNY 191.80');
+    await expect(page.locator('.tm-dash-finance .tm-dash-plot')).toHaveCount(2);
+    await expect(page.locator('.tm-dash-orders .tm-dash-column')).toHaveCount(30);
+    await expect(page.locator('.tm-dash-finance > .tm-dash-earnings:first-child svg path')).toHaveCount(2);
+    await expect(page.locator('.tm-dash-earnings .tm-dash-column').last()).toHaveAttribute('aria-label', /已核实收入 CNY 200.00.*已核实利润 CNY 8.20/);
+    await expect(page.locator('.tm-dash-expenses > div')).toHaveCount(6);
+    await expect(page.locator('.tm-dash-expenses')).toContainText('CNY 132.00');
+    await expect(page.locator('.tm-dash-gauge strong')).toHaveText(['—', '—', '—']);
+    await expect(page.locator('.tm-dash-ring strong')).toHaveText('0');
+    await expect(page.locator('.tm-dash-legend > div')).toHaveCount(4);
+    await expect(page.getByText('当前未列出待办事项')).toBeVisible();
+    await expectHeaderContentAligned(page, '.tm-dash-metrics, .tm-dash-finance, .tm-dash-main');
+    await expectNoRootOverflow(page);
+    expect(reports).toHaveLength(1);
+    expect(reports[0].get('mode')).toBe('overview');
+    await page.getByRole('button', { name: '商品件数排行' }).click();
+    await expect(page.locator('.tm-dash-ranking')).toContainText('E2E 蓝牙耳机');
+    await expect(page.locator('.tm-dash-ranking')).not.toContainText('E2E 待核算耳机');
+    await page.getByRole('button', { name: '店铺利润排行' }).click();
+    await expect(page.locator('.tm-dash-ranking')).toContainText('CNY 200.00');
+    expect(reports).toHaveLength(2);
+    expect(reports[1].has('mode')).toBe(false);
+    expect(reports[1].get('currency')).toBe('CNY');
+    for (const key of ['start', 'end']) expect(reports[1].get(key)).toBe(reports[0].get(key));
+    await expectNoRootOverflow(page);
+    await admin.writeGuard.expectRequestCount('unexpected', 0);
+  });
+
   test(`@smoke reviews daily and weekly reports and current tasks at ${viewport.width}`, async ({ admin, page }) => {
     await page.setViewportSize(viewport);
     const reports: URLSearchParams[] = [];
@@ -321,7 +358,7 @@ function expectThemeFramesConsistent(
 }
 
 const smokeRoutes = [
-  { path: "/dashboard/product-operations", name: /运营总览|工作台/ },
+  { path: "/dashboard/product-operations", name: /运营总览/ },
   { path: "/collect/hub", name: /采集中心/ },
   { path: "/ai/operation-workbench", name: /商品运营工作台/ },
   { path: "/product/drafts", name: /商品草稿|E2E 商品草稿/ },
@@ -362,6 +399,165 @@ test.describe("@smoke Admin route smoke", () => {
     });
   }
 
+  test('navigates between top-level operations and dashboard and retries an unavailable report independently', async ({ admin, page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    let reports = 0;
+    let summaries = 0;
+    let release!: () => void;
+    const waiting = new Promise<void>((resolve) => { release = resolve; });
+    await page.route('**/api/v1/finance/profit-analysis*', async (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      await waiting;
+      const empty = { mode: 'overview', formulaVersion: 'order_profit_estimate_v6', overview: [] };
+      return route.fulfill({ json: ok(++reports === 1 ? {} : empty) });
+    });
+    page.on('request', (request) => {
+      const url = new URL(request.url());
+      if (url.pathname === '/api/v1/dashboard/product-operations' && url.searchParams.get('view') === 'summary') summaries++;
+    });
+    await admin.goto('/dashboard');
+    await expect(page).toHaveURL('/dashboard/product-operations');
+    const sidebar = page.locator('.ant-pro-sider');
+    const dashboard = sidebar.getByText('仪表盘', { exact: true });
+    const operations = sidebar.getByText('运营总览', { exact: true });
+    await expect(operations).toBeVisible();
+    await expect(sidebar.getByText('工作台', { exact: true })).toHaveCount(0);
+    await expect(sidebar.locator('.ant-menu-submenu').getByText('运营总览', { exact: true })).toHaveCount(0);
+    await expect(sidebar.locator('.ant-menu-item-selected')).toHaveText('运营总览');
+    await expect(dashboard).toBeVisible();
+    await expect(sidebar.locator('.ant-menu-submenu').getByText('仪表盘', { exact: true })).toHaveCount(0);
+    await dashboard.click();
+    await expect(page).toHaveURL('/overview');
+    await expect(page.locator('.ant-page-header-heading-title')).toHaveText('仪表盘');
+    await expect(page.locator('.ant-breadcrumb').getByText('工作台', { exact: true })).toHaveCount(0);
+    await expect(sidebar.locator('.ant-menu-submenu-selected')).toHaveCount(0);
+    await expect(page.getByText('当前未列出待办事项')).toBeVisible();
+    await expect(page.locator('.tm-dash .ant-skeleton')).toBeVisible();
+    release();
+    await expect(page.getByText('经营利润加载失败')).toBeVisible();
+    await page.locator('.tm-dash').getByRole('button', { name: /重\s*试/ }).click();
+    await expect(page.locator('.tm-dash-empty-plot > span')).toHaveCount(7);
+    await expect(page.locator('.tm-dash-earnings')).toContainText('收入与利润');
+    await expect(page.locator('.tm-dash-earnings .tm-dash-key')).toHaveText(['已核实收入', '已核实利润']);
+    await expect(page.locator('.tm-dash-earnings svg path, .tm-dash-earnings .tm-dash-column > i')).toHaveCount(0);
+    await expect(page.locator('.tm-dash')).not.toContainText(/暂无符合条件的订单|日期（UTC）|全部授权店铺/);
+    await expect(page.locator('.tm-dash-metrics .tm-metric-card__value')).toHaveText(['0', '—', '—', '—']);
+    await expect(page.locator('.tm-dash-finance')).toHaveCount(0);
+    expect(reports).toBe(2);
+    expect(summaries).toBe(1);
+    await operations.click();
+    await expect(page).toHaveURL('/dashboard/product-operations');
+    await expect(page.getByText('商品运营概览', { exact: true })).toBeVisible();
+  });
+
+  for (const width of [1440, 375]) {
+    test(`filters dashboard charts by inclusive UTC dates at ${width} without refetching current operations`, async ({ admin, page }) => {
+      await page.setViewportSize({ width, height: 900 });
+      const reports: URLSearchParams[] = [];
+      let summaries = 0;
+      page.on('request', (request) => {
+        const url = new URL(request.url());
+        if (url.pathname === '/api/v1/finance/profit-analysis') reports.push(url.searchParams);
+        if (url.pathname === '/api/v1/dashboard/product-operations') summaries++;
+      });
+      await admin.goto('/overview?start=2024-02-10&end=2024-02-27&platform=shopee&shopId=e2e-shop-shopee&overviewCurrency=CNY');
+      const days = page.locator('.tm-dash-orders .tm-dash-column');
+      await expect(days).toHaveCount(18);
+      await expect(page.locator('.tm-dash-ring')).toBeVisible();
+      const inputs = page.locator('.tm-dash-dates input');
+      const pick = async (date: string) => {
+        const popup = page.locator('.ant-picker-dropdown:visible');
+        await expect(popup).toBeInViewport({ ratio: 0.99 });
+        await expectNoRootOverflow(page);
+        await popup.locator(`.ant-picker-cell-in-view[title="${date}"]`).click();
+      };
+      await inputs.first().click();
+      await pick('2024-02-21');
+      if (width === 375) {
+        await expect(days).toHaveCount(7);
+        await expect(page.locator('.ant-picker-dropdown:visible')).toHaveCount(0);
+        await inputs.last().click();
+      }
+      await pick('2024-02-29');
+      await expect(days).toHaveCount(9);
+      await expect(days.last()).toHaveAttribute('aria-label', /2024-02-29.*已核实 2.*待核算 1/);
+      await expect(page.locator('.tm-dash-presets [aria-pressed=true]')).toHaveCount(0);
+      const query = new URL(page.url()).searchParams;
+      expect(query.get('start')).toBe('2024-02-21');
+      expect(query.get('end')).toBe('2024-02-29');
+      const scope = {
+        start: '2024-02-21T00:00:00.000Z', end: '2024-02-29T23:59:59.999999Z',
+        platform: 'shopee', shopId: 'e2e-shop-shopee',
+      };
+      expect(Object.fromEntries(reports[reports.length - 1])).toMatchObject({ ...scope, mode: 'overview' });
+      const url = new URL(await page.locator('.tm-dash-all').getAttribute('href') ?? '', page.url());
+      expect(Object.fromEntries(url.searchParams)).toMatchObject({ ...scope, currency: 'CNY' });
+      const profit = page.locator('.tm-dash-chart-head').getByRole('button', { name: '已核实利润' });
+      await profit.click();
+      await expect(page.locator('.tm-dash-plot svg path')).toHaveCount(1);
+      await profit.click();
+      await expect(page.locator('.tm-dash-plot svg path')).toHaveCount(2);
+      await page.getByRole('button', { name: '近 7 天' }).click();
+      await expect(days).toHaveCount(7);
+      expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({
+        analysisDays: '7', platform: 'shopee', shopId: 'e2e-shop-shopee', overviewCurrency: 'CNY',
+      });
+      expect(summaries).toBe(1);
+      await admin.writeGuard.expectNoUnexpectedWrites();
+    });
+  }
+
+  test('rejects invalid dashboard dates and retains the last partial week for a long range', async ({ admin, page }) => {
+    let reports = 0;
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/v1/finance/profit-analysis') reports++;
+    });
+    await admin.goto('/overview?start=2024-02-30&end=2024-04-02');
+    await expect(page.getByText('报表日期无效')).toBeVisible();
+    await expect(page.locator('.tm-dash-coverage')).toBeVisible();
+    expect(reports).toBe(0);
+    await page.getByRole('button', { name: '重置筛选' }).click();
+    const periods = page.locator('.tm-dash-orders .tm-dash-column');
+    await expect(periods).toHaveCount(7);
+    await admin.goto('/overview?start=2024-01-01&end=2024-04-02');
+    await expect(periods).toHaveCount(14);
+    await expect(periods.last()).toHaveAttribute('aria-label', /2024-04-01 – 2024-04-02.*订单数 3/);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
+  test('keeps product charts available without orders and suppresses partial figures', async ({ admin, page }) => {
+    let reads = 0;
+    await page.route('**/api/v1/dashboard/product-operations*', (route) => {
+      if (route.request().method() !== 'GET') return route.fallback();
+      return route.fulfill({ json: ok({
+        summary: { ...EMPTY_SUMMARY, totalProducts: 40, draftProducts: 30, publishedProducts: 9,
+          draftTotal: 30, published: 9, todayNewProducts: 3,
+          aiTitleCompletedCount: 30, aiDescriptionCompletedCount: 24, aiTextCompletedCount: 21 },
+        metricIssues: ++reads === 1 ? { draftProducts: 'partial', aiTextCompletedCount: 'unavailable' } : {},
+      }) });
+    });
+    await page.route('**/api/v1/finance/profit-analysis*', (route) => route.request().method() === 'GET'
+      ? route.fulfill({ json: ok({ mode: 'overview', formulaVersion: 'order_profit_estimate_v6', overview: [] }) })
+      : route.fallback());
+    await admin.goto('/dashboard/overview?analysisDays=30&overviewCurrency=CNY');
+    await expect(page).toHaveURL('/overview?analysisDays=30&overviewCurrency=CNY');
+    await expect(page.locator('.tm-dash-empty-plot > span')).toHaveCount(30);
+    await expect(page.locator('.tm-dash-ring')).toHaveCount(0);
+    await expect(page.locator('.tm-dash-progress')).toContainText('数据暂不可用');
+    await expect(page.locator('.tm-dash-progress')).not.toContainText('21');
+    await expect(page.locator('.tm-dash-gauge strong')).toHaveText(['75.0%', '60.0%', '—']);
+    await page.locator('.tm-dash').getByRole('button', { name: /重\s*试/ }).click();
+    await expect(page.locator('.tm-dash-ring strong')).toHaveText('40');
+    await expect(page.locator('.tm-dash-ring')).toHaveCSS('background-image', /conic-gradient/);
+    await expect(page.locator('.tm-dash-legend')).toContainText('75.0%');
+    await expect(page.locator('.tm-dash-legend')).toContainText('其他');
+    await expect(page.locator('.tm-dash-progress')).toContainText('21');
+    await expect(page.locator('.tm-dash-gauge strong')).toHaveText(['75.0%', '60.0%', '52.5%']);
+    await expect(page.locator('.tm-dash-presets button[aria-pressed=true]')).toHaveText('近 30 天');
+    await expect(page.locator('.tm-dash-finance')).toHaveCount(0);
+    await admin.writeGuard.expectNoUnexpectedWrites();
+  });
+
   test('does not request finance or procurement data for product-only viewers', async ({ admin, page }) => {
     await page.route('**/api/v1/auth/profile', (route) => route.fulfill({ json: ok({
       ...e2eUser, role: 'readonly', permissions: ['product.view'],
@@ -370,6 +566,12 @@ test.describe("@smoke Admin route smoke", () => {
     page.on('request', (request) => {
       if (['/api/v1/finance/profit-analysis', '/api/v1/purchase-orders', '/api/v1/procurement/payables'].includes(new URL(request.url()).pathname)) reads.push(request.url());
     });
+    await admin.goto('/overview');
+    await expect(page.locator('.tm-dash-progress')).toBeVisible();
+    await expect(page.locator('.tm-dash-coverage')).toBeVisible();
+    await expect(page.locator('.tm-dash-main').getByText('库存预警', { exact: true })).toHaveCount(0);
+    await expect(page.locator('.tm-dash-filters, .tm-dash-metrics, .tm-dash-earnings')).toHaveCount(0);
+    await expect(page.getByRole('link', { name: '经营日报' })).toHaveCount(0);
     await admin.goto('/dashboard/product-operations?view=week');
     await expect(page.getByText('商品运营概览', { exact: true })).toBeVisible();
     await expect(page.getByRole('button', { name: '经营周报' })).toHaveCount(0);
@@ -827,7 +1029,7 @@ test.describe("@smoke Admin route smoke", () => {
     );
     const brandLogoBox = await page.locator(".tm-app-brand-logo").boundingBox();
     const firstNavigationIconBox = await page
-      .getByRole("menuitem", { name: /工作台/ })
+      .getByRole("menuitem", { name: /仪表盘/ })
       .first()
       .locator(".anticon")
       .first()

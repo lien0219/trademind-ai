@@ -13,7 +13,6 @@ export const languageNames: Record<AppLanguage,string> = {
 type TargetLanguage = Exclude<AppLanguage, 'zh-CN'>;
 const dictionaries: Record<TargetLanguage, Record<string, string>> = {
   "en-US": {
-    "工作台": "Workspace",
     "运营总览": "Operations Overview",
     "商品": "Products",
     "商品草稿": "Product Drafts",
@@ -69,7 +68,6 @@ const dictionaries: Record<TargetLanguage, Record<string, string>> = {
     "搜索功能或页面": "Search pages or features"
   },
   "ja-JP": {
-    "工作台": "ワークスペース",
     "运营总览": "運営概要",
     "商品": "商品",
     "商品草稿": "商品下書き",
@@ -125,7 +123,6 @@ const dictionaries: Record<TargetLanguage, Record<string, string>> = {
     "搜索功能或页面": "ページ・機能を検索"
   },
   "zh-TW": {
-    "工作台": "工作臺",
     "运营总览": "營運總覽",
     "商品": "商品",
     "商品草稿": "商品草稿",
@@ -181,7 +178,6 @@ const dictionaries: Record<TargetLanguage, Record<string, string>> = {
     "搜索功能或页面": "搜尋功能或頁面"
   },
   "ko-KR": {
-    "工作台": "작업 공간",
     "运营总览": "운영 개요",
     "商品": "상품",
     "商品草稿": "상품 초안",
@@ -237,7 +233,6 @@ const dictionaries: Record<TargetLanguage, Record<string, string>> = {
     "搜索功能或页面": "페이지 또는 기능 검색"
   },
   "th-TH": {
-    "工作台": "พื้นที่ทำงาน",
     "运营总览": "ภาพรวมการดำเนินงาน",
     "商品": "สินค้า",
     "商品草稿": "ร่างสินค้า",

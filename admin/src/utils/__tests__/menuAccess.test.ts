@@ -14,6 +14,22 @@ const opsMenu = [{
 }];
 
 describe('permission filtered menus', () => {
+  it('exposes dashboard and operations as separate top-level pages to tenant product viewers', () => {
+    const role = 'r_0123456789abcdef01234567';
+    expect(routes.find(({ path }) => path === '/overview')).toMatchObject({ name: '仪表盘', component: './Dashboard/Overview' });
+    expect(routes.find(({ path }) => path === '/dashboard/product-operations')).toMatchObject({
+      name: '运营总览', component: './Dashboard/ProductOperations',
+    });
+    expect(routes.find(({ path }) => path === '/dashboard')).toMatchObject({
+      hideInMenu: true, redirect: '/dashboard/product-operations', keepQuery: true,
+    });
+    for (const path of ['/overview', '/dashboard/product-operations']) {
+      expect(canAccessPath(path, role, ['product.view'], false, 1)).toBe(true);
+      expect(canAccessPath(path, role, ['order_profit.view'], false, 1)).toBe(false);
+      expect(canAccessPath(path, role, ['product.view'], true, 0)).toBe(false);
+    }
+  });
+
   it('requires original cash permissions and keeps tenant zero and limited purchases out', () => {
     const path = '/finance/cash-flow';
     const role = 'r_0123456789abcdef01234567';

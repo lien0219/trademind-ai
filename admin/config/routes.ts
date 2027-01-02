@@ -68,21 +68,28 @@ export default [
     component: './Index',
   },
   {
-    path: '/dashboard',
-    name: '工作台',
+    path: '/overview',
+    name: '仪表盘',
     icon: 'DashboardOutlined',
-    component: '@/layouts/DashboardGroupLayout',
-    routes: [
-      {
-        path: '/dashboard',
-        redirect: '/dashboard/product-operations',
-      },
-      {
-        path: '/dashboard/product-operations',
-        name: '运营总览',
-        component: './Dashboard/ProductOperations',
-      },
-    ],
+    component: './Dashboard/Overview',
+  },
+  {
+    path: '/dashboard/overview',
+    redirect: '/overview',
+    hideInMenu: true,
+    keepQuery: true,
+  },
+  {
+    path: '/dashboard',
+    redirect: '/dashboard/product-operations',
+    hideInMenu: true,
+    keepQuery: true,
+  },
+  {
+    path: '/dashboard/product-operations',
+    name: '运营总览',
+    icon: 'DesktopOutlined',
+    component: './Dashboard/ProductOperations',
   },
   {
     path: '/system/operation-logs',

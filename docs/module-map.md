@@ -21,6 +21,7 @@
 
 | 改动类型 | 必须检查 / 同步 |
 | --- | --- |
+| 仪表盘 | `/overview` 与运营总览 `/dashboard/product-operations` 是并列一级路由。旧链接跳转与权限见 `admin/config/routes.ts`、`admin/src/utils/menuAccess.ts`。`admin/src/pages/Dashboard/Overview/index.tsx` 组织权限和筛选，`DateRange.tsx`、`report.ts` 处理 UTC 起止日和分组，`Performance.tsx`、`Charts.tsx` 展示经营数据及无订单时的收入图，`Operations.tsx` 和 `SnapshotCharts.tsx` 展示全部授权店铺当前数据。对照 `ProductOperations/{reportSummary,metricStatus,operatingTasks}.ts`、`services/{dashboard,profitability}.ts` 和[仪表盘口径](DASHBOARD_OVERVIEW_DESIGN.md#仪表盘)。检查缺日、末组、原币、排行按需查询和未归档商品分母。回归在 `Overview/report.test.ts`、`utils/__tests__/menuAccess.test.ts`、`admin/e2e/specs/admin-smoke.spec.ts`。 |
 | 环境变量 | `.env.example`、`docker-compose.yml`、`docker-compose.full.yml`、`docs/env.md`、`docs/development.md`、`docs/docker-deployment.md` |
 | 后台运行参数 | `backend/internal/config` 的部署默认值 → `settings/runtime_limits.go` 的数值白名单与校验 → `cmd/server/main.go` 在路由与 Worker 初始化前加载。会话和锁定策略查 `config/auth_config.go`、`auth/jwt_access.go`、`auth/session_service.go`、`auth/login_guard.go`，部署限制只可收紧。批量请求另查 `collect`、`productpublish`。心跳与超时回收查 `worker`、`taskreaper`，单次扫描时限查 `taskcenter/alert_scan_worker.go`，入站请求大小查 `api/router.go`、`webhook`。抖店读取与离线授权查 `api/production_routes.go`、`inventoryread`、`platformcredential`。管理端入口为 `admin/src/pages/Settings/System`、`Settings/Collector`、`services/settings.ts`，契约见 `docs/api.md` 与 `docs/env.md` |
 | 启动命令 / pnpm 脚本 | `package.json`、`README.md`、`README.en.md`、`docs/development.md`、`.github/workflows/*.yml` |
