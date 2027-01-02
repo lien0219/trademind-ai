@@ -1,5 +1,6 @@
 import { test, expect } from "../fixtures/admin.fixture";
 import type { Locator, Page } from "@playwright/test";
+import type { WriteRecord } from "../utils/network-guard";
 import {
   expectAccountInTopNavbar,
   expectNoRootOverflow,
@@ -546,6 +547,128 @@ test.describe("@smoke Admin route smoke", () => {
     }
 
     await admin.writeGuard.expectRequestCount("unexpected", 0);
+  });
+
+  test("@contract changes and resets only the system alert recovery preference", async ({ admin, page }) => {
+    await page.route("**/api/v1/auth/profile", route => route.fulfill({ json: ok({
+      ...e2eUser, tenantId: 101, isRoot: true, platformOperator: true,
+    }) }));
+    const item = {
+      tenantId: 0, groupKey: "system", itemKey: "alert_recovery_enabled",
+      itemValue: "true", valueType: "boolean", isEncrypted: false, remark: "",
+    };
+    let items: typeof item[] = [];
+    const result = () => ok({ alertRecoveryDefault: false, items });
+    await page.route("**/api/v1/settings", route => route.request().method() === "GET"
+      ? route.fulfill({ json: result() }) : route.fallback());
+    admin.writeGuard.allow({
+      operation: "recovery", method: "PUT", path: /^\/api\/v1\/settings$/,
+      response: (record: WriteRecord) => {
+        items = (record.postDataJSON as { items: typeof item[] }).items;
+        return result();
+      },
+    });
+    await admin.goto("/settings/system");
+    const select = page.getByRole("combobox", { name: "系统告警恢复通知" });
+    const save = page.getByRole("button", { name: "保存设置" });
+    await expect(page.getByText("沿用部署设置（关闭）", { exact: true })).toBeVisible();
+    await select.press("Enter");
+    await select.press("Escape");
+    await expect(save).toBeDisabled();
+    await admin.writeGuard.expectRequestCount("recovery", 0);
+    for (const [label, value] of [["开启通知", "true"], ["关闭通知", "false"], ["沿用部署设置（关闭）", ""]]) {
+      await select.press("Enter");
+      await page.getByText(label, { exact: true }).filter({ visible: true }).last().click();
+      await Promise.all([
+        page.waitForResponse(r => r.request().method() === "GET" && new URL(r.url()).pathname === "/api/v1/settings"),
+        save.click(),
+      ]);
+      await expect(save).toBeDisabled();
+      await expect(select).toBeEnabled();
+      await expect(page.getByRole("tabpanel", { name: "站点与告警" }).getByText(label, { exact: true })).toBeVisible();
+      expect(admin.writeGuard.calls("recovery").at(-1)?.postDataJSON).toEqual({
+        items: [{ ...item, itemValue: value }],
+      });
+    }
+    await admin.writeGuard.expectRequestCount("recovery", 3);
+    await expectNoRootOverflow(page);
+  });
+
+  test("@contract edits only changed runtime limits and shows pending restart", async ({ admin, page }) => {
+    await page.route("**/api/v1/auth/profile", route => route.fulfill({ json: ok({
+      ...e2eUser, tenantId: 101, isRoot: true, platformOperator: true,
+    }) }));
+    const runtimeLimits = {
+      collect_batch_max_urls: { default: 50, active: 50, min: 1, max: 500, restart: false },
+      platform_provider_concurrency: { default: 2, active: 2, min: 1, max: 10, restart: true },
+      upload_max_mb: { default: 10, active: 10, min: 1, max: 100, restart: true },
+      worker_heartbeat_interval_seconds: { default: 10, active: 10, min: 1, max: 300, restart: true },
+      worker_stale_after_seconds: { default: 30, active: 30, min: 10, max: 3600, restart: true },
+      worker_reaper_interval_seconds: { default: 15, active: 15, min: 5, max: 3600, restart: true },
+      worker_legacy_running_timeout_seconds: { default: 1800, active: 1800, min: 300, max: 86400, restart: true },
+      task_alert_scan_lock_ttl_seconds: { default: 120, active: 120, min: 10, max: 3600, restart: true },
+      webhook_max_body_kb: { default: 512, active: 512, min: 1, max: 4096, restart: true },
+      auth_access_token_ttl_minutes: { default: 15, active: 15, min: 1, max: 15, restart: true },
+      auth_refresh_token_ttl_days: { default: 7, active: 7, min: 1, max: 7, restart: true },
+      auth_login_max_attempts: { default: 5, active: 5, min: 2, max: 5, restart: true },
+      auth_login_window_minutes: { default: 15, active: 15, min: 15, max: 1440, restart: true },
+      auth_account_lock_minutes: { default: 30, active: 30, min: 30, max: 1440, restart: true },
+    };
+    const item = {
+      tenantId: 0, groupKey: "runtime_limits", itemKey: "upload_max_mb",
+      itemValue: "18", valueType: "number", isEncrypted: false, remark: "",
+    };
+    const threshold = { ...item, itemKey: "worker_stale_after_seconds", itemValue: "45" };
+    const attempts = { ...item, itemKey: "auth_login_max_attempts", itemValue: "4" };
+    const retained = { ...item, itemKey: "auth_access_token_ttl_minutes", itemValue: "20" };
+    await page.route("**/api/v1/settings", route => route.request().method() === "GET"
+      ? route.fulfill({ json: ok({ runtimeLimits, items: [retained] }) }) : route.fallback());
+    admin.writeGuard.allow({
+      operation: "limits", method: "PUT", path: /^\/api\/v1\/settings$/,
+      response: ok({ runtimeLimits, items: [retained, threshold, attempts, item] }),
+    });
+    await admin.goto("/settings/system");
+    await page.getByRole("tab", { name: "运行参数" }).click();
+    const upload = page.locator("#limits_upload_max_mb");
+    const save = page.getByRole("button", { name: "保存运行参数" });
+    const stale = page.getByLabel("失联判定时长", { exact: true });
+    const loginLimit = page.getByLabel("连续失败次数上限", { exact: true });
+    await expect(loginLimit).toHaveAttribute("placeholder", "默认 5");
+    await expect(page.getByText("受部署限制，当前值 15。请清空或调整")).toBeVisible();
+    await expect(stale).toHaveAttribute("placeholder", "默认 30");
+    await expect(page.getByLabel("Webhook 请求体上限（KiB）", { exact: true })).toHaveAttribute("placeholder", "默认 512");
+    await expect(upload).toHaveAttribute("placeholder", "默认 10");
+    await expect(save).toBeDisabled();
+    for (const width of [1920, 1440, 1280, 1024, 768, 375]) {
+      await page.setViewportSize({ width, height: 900 });
+      await expectNoRootOverflow(page);
+    }
+    const connections = page.locator("#limits_platform_provider_concurrency");
+    await expect(connections).toHaveAttribute("placeholder", "默认 2");
+    await connections.fill("11");
+    await loginLimit.fill("6");
+    await stale.fill("10");
+    await upload.fill("101");
+    await save.click();
+    await expect(page.getByText("请输入 1 到 100 的整数")).toBeVisible();
+    await expect(page.getByText("请输入 2 到 5 的整数")).toBeVisible();
+    await expect(page.getByText("请输入 1 到 10 的整数")).toBeVisible();
+    await expect(page.getByText("失联判定时长必须大于心跳间隔")).toBeVisible();
+    await expect(upload).toHaveValue("101");
+    await page.getByRole("button", { name: "撤销更改" }).click();
+    await expect(upload).toHaveValue("");
+    await admin.writeGuard.expectRequestCount("limits", 0);
+    await expect(stale).toHaveValue("");
+    await stale.fill("45");
+    await loginLimit.fill("4");
+    await upload.fill("18");
+    await save.click();
+    await expect(page.getByText("待重启，当前值 10")).toBeVisible();
+    await expect(page.getByText("待重启，当前值 30")).toBeVisible();
+    await expect(page.getByText("待重启，当前值 5", { exact: true })).toBeVisible();
+    await expect(save).toBeDisabled();
+    await admin.writeGuard.expectRequestCount("limits", 1);
+    expect(admin.writeGuard.calls("limits")[0].postDataJSON).toEqual({ items: [threshold, attempts, item] });
   });
 
   test("keeps settings deep links selected and grouped destinations searchable", async ({ admin, page }) => {

@@ -15,7 +15,7 @@ const (
 	migrationLockKey2 = 20260710
 )
 
-// RunMigrateWithLock acquires a PostgreSQL advisory lock, runs AutoMigrate, then releases.
+// RunMigrateWithLock keeps bootstrap and versioned migrations on one locked PostgreSQL session.
 func RunMigrateWithLock(ctx context.Context, db *gorm.DB, timeout time.Duration, run func(*gorm.DB) error) error {
 	if db == nil {
 		return fmt.Errorf("migration lock: db is nil")

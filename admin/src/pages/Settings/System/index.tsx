@@ -3,83 +3,19 @@ import { useLanguage } from '@/i18n/useLanguage';
 import { ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components';
 import { TmPageContainer } from '@/components/ui';
-import { Button, Col, Divider, Form, Input, InputNumber, Row, Select, Switch, Typography, message } from 'antd';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { Alert, Button, Col, Divider, Form, Input, InputNumber, Row, Select, Switch, Tabs, Typography, message } from 'antd';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PAGE_COPY } from '@/constants/copywriting';
 import {
   ALERT_SEVERITY_OPTIONS,
   SYSTEM_TIMEZONE_OPTIONS,
   TASK_ALERT_CATEGORY_TOGGLES,
 } from '@/constants/systemSettings';
-import { fetchSettingsList, saveSettingsItems, type SettingPutItem } from '@/services/settings';
-import { pickGroup } from '@/utils/settingsForm';
+import { fetchSettingsList, saveSettingsItems, type SettingsListData } from '@/services/settings';
+import { generalChanges, generalValues, recoveryKey, type GeneralValues } from './generalSettings';
+import RuntimeSettings from './RuntimeSettings';
 
 const { Text } = Typography;
-
-const GROUP_SYSTEM = 'system';
-const GROUP_TC = 'taskcenter';
-
-function truthyStored(v: string | undefined): boolean {
-  const s = String(v ?? '')
-    .trim()
-    .toLowerCase();
-  return s === '1' || s === 'true' || s === 'yes' || s === 'on';
-}
-
-function buildTCItems(values: Record<string, unknown>): SettingPutItem[] {
-  const tenantId = 0;
-  const gk = GROUP_TC;
-  const boolStr = (b: unknown) => (b ? 'true' : 'false');
-  return [
-    { tenantId, groupKey: gk, itemKey: 'enable_task_alerts', itemValue: boolStr(values.enable_task_alerts), valueType: 'string', isEncrypted: false, remark: '' },
-    { tenantId, groupKey: gk, itemKey: 'alert_min_severity', itemValue: String(values.alert_min_severity ?? ''), valueType: 'string', isEncrypted: false, remark: '' },
-    { tenantId, groupKey: gk, itemKey: 'alert_on_platform_permission', itemValue: boolStr(values.alert_on_platform_permission), valueType: 'string', isEncrypted: false, remark: '' },
-    { tenantId, groupKey: gk, itemKey: 'alert_on_platform_config', itemValue: boolStr(values.alert_on_platform_config), valueType: 'string', isEncrypted: false, remark: '' },
-    { tenantId, groupKey: gk, itemKey: 'alert_on_inventory_mapping_missing', itemValue: boolStr(values.alert_on_inventory_mapping_missing), valueType: 'string', isEncrypted: false, remark: '' },
-    { tenantId, groupKey: gk, itemKey: 'alert_on_worker_lease_expired', itemValue: boolStr(values.alert_on_worker_lease_expired), valueType: 'string', isEncrypted: false, remark: '' },
-    { tenantId, groupKey: gk, itemKey: 'alert_on_repeated_failures', itemValue: boolStr(values.alert_on_repeated_failures), valueType: 'string', isEncrypted: false, remark: '' },
-    {
-      tenantId,
-      groupKey: gk,
-      itemKey: 'repeated_failure_threshold',
-      itemValue: values.repeated_failure_threshold === undefined || values.repeated_failure_threshold === null || values.repeated_failure_threshold === ''
-        ? ''
-        : String(values.repeated_failure_threshold),
-      valueType: 'string',
-      isEncrypted: false,
-      remark: '',
-    },
-    {
-      tenantId,
-      groupKey: gk,
-      itemKey: 'repeated_failure_window_minutes',
-      itemValue:
-        values.repeated_failure_window_minutes === undefined ||
-        values.repeated_failure_window_minutes === null ||
-        values.repeated_failure_window_minutes === ''
-          ? ''
-          : String(values.repeated_failure_window_minutes),
-      valueType: 'string',
-      isEncrypted: false,
-      remark: '',
-    },
-    { tenantId, groupKey: gk, itemKey: 'enable_alert_scan_worker', itemValue: boolStr(values.enable_alert_scan_worker), valueType: 'string', isEncrypted: false, remark: '' },
-    {
-      tenantId,
-      groupKey: gk,
-      itemKey: 'alert_scan_interval_seconds',
-      itemValue:
-        values.alert_scan_interval_seconds === undefined ||
-        values.alert_scan_interval_seconds === null ||
-        values.alert_scan_interval_seconds === ''
-          ? ''
-          : String(values.alert_scan_interval_seconds),
-      valueType: 'string',
-      isEncrypted: false,
-      remark: '',
-    },
-  ];
-}
 
 function AlertToggleItem({
   name,
@@ -110,9 +46,17 @@ function AlertToggleItem({
 
 export default function SystemSettingsPage() {
   const language = useLanguage();
-  const [form] = Form.useForm();
-  const [loading, setLoading] = useState(false);
-  const timezoneValue = Form.useWatch('timezone', form);
+  const [form] = Form.useForm<GeneralValues>();
+  const [recoveryDefault, setRecoveryDefault] = useState<boolean>();
+  const [recoveryOnly, setRecoveryOnly] = useState(false);
+  const [dirty, setDirty] = useState(false);
+  const initial = useRef<GeneralValues>({});
+  const [loading, setLoading] = useState(true);
+  const [failed, setFailed] = useState(false);
+  const [runtime, setRuntime] = useState<SettingsListData>();
+  const [saving, setSaving] = useState(false);
+  const pending = useRef(false);
+  const timezoneValue = Form.useWatch('timezone', form) as string | undefined;
 
   const timezoneOptions = useMemo(() => {
     if (!timezoneValue || SYSTEM_TIMEZONE_OPTIONS.some((o) => o.value === timezoneValue)) {
@@ -124,34 +68,16 @@ export default function SystemSettingsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const { items } = await fetchSettingsList();
-      form.setFieldsValue({
-        ...pickGroup(items, GROUP_SYSTEM),
-      });
-      const tc = pickGroup(items, GROUP_TC);
-      form.setFieldsValue({
-        enable_task_alerts: truthyStored(tc.enable_task_alerts),
-        alert_min_severity: tc.alert_min_severity || undefined,
-        alert_on_platform_permission: truthyStored(tc.alert_on_platform_permission),
-        alert_on_platform_config: truthyStored(tc.alert_on_platform_config),
-        alert_on_inventory_mapping_missing: truthyStored(tc.alert_on_inventory_mapping_missing),
-        alert_on_worker_lease_expired: truthyStored(tc.alert_on_worker_lease_expired),
-        alert_on_repeated_failures: truthyStored(tc.alert_on_repeated_failures),
-        repeated_failure_threshold:
-          tc.repeated_failure_threshold === '' || tc.repeated_failure_threshold === undefined
-            ? undefined
-            : parseInt(String(tc.repeated_failure_threshold), 10) || undefined,
-        repeated_failure_window_minutes:
-          tc.repeated_failure_window_minutes === '' || tc.repeated_failure_window_minutes === undefined
-            ? undefined
-            : parseInt(String(tc.repeated_failure_window_minutes), 10) || undefined,
-        enable_alert_scan_worker: truthyStored(tc.enable_alert_scan_worker),
-        alert_scan_interval_seconds:
-          tc.alert_scan_interval_seconds === '' || tc.alert_scan_interval_seconds === undefined
-            ? undefined
-            : parseInt(String(tc.alert_scan_interval_seconds), 10) || undefined,
-      });
+      const result = await fetchSettingsList();
+      setRuntime(previous => previous ?? result);
+      setFailed(false);
+      setRecoveryDefault(result.alertRecoveryDefault);
+      initial.current = generalValues(result);
+      form.setFieldsValue(initial.current);
+      setDirty(false);
+      setRecoveryOnly(false);
     } catch (e: unknown) {
+      setFailed(true);
       message.error((e as Error)?.message || tr("加载失败"));
     } finally {
       setLoading(false);
@@ -162,59 +88,54 @@ export default function SystemSettingsPage() {
     load();
   }, [load]);
 
-  const onFinish = async (values: Record<string, unknown>) => {
+  const onFinish = async (values: GeneralValues) => {
+    if (pending.current || loading || failed) return;
+    const changes = generalChanges(initial.current, values);
+    if (!changes.length) return;
+    pending.current = true;
+    setSaving(true);
     try {
-      const sysPut: SettingPutItem[] = [
-        {
-          tenantId: 0,
-          groupKey: GROUP_SYSTEM,
-          itemKey: 'site_name',
-          itemValue: String(values.site_name ?? ''),
-          valueType: 'string',
-          isEncrypted: false,
-          remark: '',
-        },
-        {
-          tenantId: 0,
-          groupKey: GROUP_SYSTEM,
-          itemKey: 'timezone',
-          itemValue: String(values.timezone ?? ''),
-          valueType: 'string',
-          isEncrypted: false,
-          remark: '',
-        },
-      ];
-      await saveSettingsItems(sysPut.concat(buildTCItems(values)));
+      await saveSettingsItems(changes);
       message.success(tr("已保存"));
       await load();
     } catch (e: unknown) {
       message.error((e as Error)?.message || tr("保存失败"));
+    } finally {
+      pending.current = false;
+      setSaving(false);
     }
   };
 
-  return (
-    <TmPageContainer title={PAGE_COPY.systemSettings.title}>
+  const general = (
       <div className="tm-system-settings">
-        <Form form={form} layout="vertical" onFinish={onFinish}>
+        {failed && <Alert type="error" message={tr('加载失败')} action={<Button onClick={() => void load()} loading={loading}>{tr('重试')}</Button>} />}
+        <Form<GeneralValues>
+          form={form} layout="vertical" onFinish={onFinish} disabled={loading || failed || saving}
+          onValuesChange={(_, values) => {
+            const changes = generalChanges(initial.current, values);
+            setDirty(changes.length > 0);
+            setRecoveryOnly(changes.length === 1 && changes[0].itemKey === recoveryKey);
+          }}
+        >
           <ProCard
             variant="outlined"
-            title={tr("站点信息")}
+            title={tr("常规设置")}
             className="tm-system-settings__panel"
             extra={
-              <Button type="link" icon={<ReloadOutlined />} onClick={() => void load()} disabled={loading}>{tr("重新加载")}</Button>
+              <Button type="link" icon={<ReloadOutlined />} onClick={() => void load()} disabled={loading || saving}>{tr("重新加载")}</Button>
             }
           >
             <Row gutter={[24, 0]}>
-              <Col xs={24} md={12} lg={10}>
-                <Form.Item label={tr("站点名称")} name="site_name" rules={[{ required: true, message: tr("请输入站点名称") }]}>
+              <Col xs={24} md={12} lg={recoveryDefault === undefined ? 12 : 8}>
+                <Form.Item label={tr("站点名称")} name="site_name" rules={[{ required: !recoveryOnly, message: tr("请输入站点名称") }]}>
                   <Input placeholder={tr("贸灵 TradeMind")} />
                 </Form.Item>
               </Col>
-              <Col xs={24} md={12} lg={10}>
+              <Col xs={24} md={12} lg={recoveryDefault === undefined ? 12 : 8}>
                 <Form.Item
                   label={tr("时区")}
                   name="timezone"
-                  rules={[{ required: true, message: tr("请选择时区") }]}
+                  rules={[{ required: !recoveryOnly, message: tr("请选择时区") }]}
                 >
                   <Select
                     showSearch
@@ -224,6 +145,17 @@ export default function SystemSettingsPage() {
                   />
                 </Form.Item>
               </Col>
+              {typeof recoveryDefault === 'boolean' && (
+                <Col xs={24} lg={8}>
+                  <Form.Item label={tr('系统告警恢复通知')} name={recoveryKey}>
+                    <Select options={[
+                      { value: '', label: recoveryDefault ? tr('沿用部署设置（开启）') : tr('沿用部署设置（关闭）') },
+                      { value: 'true', label: tr('开启通知') },
+                      { value: 'false', label: tr('关闭通知') },
+                    ]} />
+                  </Form.Item>
+                </Col>
+              )}
             </Row>
           </ProCard>
 
@@ -341,10 +273,21 @@ export default function SystemSettingsPage() {
           </ProCard>
 
           <ProCard variant="outlined" className="tm-system-settings__footer">
-            <Button type="primary" htmlType="submit" loading={loading} icon={<SaveOutlined />}>{tr("保存设置")}</Button>
+            <Button type="primary" htmlType="submit" disabled={!dirty || failed} loading={loading || saving} icon={<SaveOutlined />}>{tr("保存设置")}</Button>
           </ProCard>
         </Form>
       </div>
+  );
+
+  return (
+    <TmPageContainer title={PAGE_COPY.systemSettings.title} contentMaxWidth={1200} fluid={false}>
+      <Tabs items={[
+        { key: 'general', label: tr('站点与告警'), children: general },
+        ...(runtime?.runtimeLimits && Object.keys(runtime.runtimeLimits).length ? [{
+          key: 'limits', label: tr('运行参数'),
+          children: <RuntimeSettings data={runtime} onSaved={setRuntime} />,
+        }] : []),
+      ]} />
     </TmPageContainer>
   );
 }

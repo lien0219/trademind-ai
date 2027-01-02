@@ -254,6 +254,14 @@ func main() {
 	}
 	pricingSeedCancel()
 
+	limitsCtx, limitsCancel := context.WithTimeout(context.Background(), 10*time.Second)
+	runtimeLimits, err := settings.LoadRuntimeLimits(limitsCtx, db, cfg)
+	limitsCancel()
+	if err != nil {
+		log.Error("runtime_settings_load_failed", "error", err)
+		os.Exit(1)
+	}
+
 	opLogSvc := &operationlog.Service{DB: db}
 	bootCtx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	if err := admin.EnsureBootstrapAdmin(bootCtx, db, cfg, log, opLogSvc); err != nil {
@@ -295,6 +303,7 @@ func main() {
 
 	collectSvc, imageTaskSvc, orderSyncSvc, customerSyncSvc, productPublishSvc, inventorySyncSvc, tcSvc, douyinRuntimeSvc, webhookSvc, fileSvc, secSvc := api.Register(engine, &api.Deps{
 		Config:          cfg,
+		RuntimeLimits:   runtimeLimits,
 		DB:              db,
 		Redis:           redisClient,
 		Encrypter:       enc,
@@ -361,6 +370,8 @@ func main() {
 	}
 	if cfg.Observability.AlertingEnabled {
 		alertSvc := alerting.NewService(db, time.Duration(cfg.Observability.AlertDefaultCooldownSecs)*time.Second, cfg.Observability.AlertRecoveryEnabled)
+		alertSettings := &settings.Service{DB: db}
+		alertSvc.RecoveryOverride = alertSettings.AlertRecoveryOverride
 		alerting.StartEvaluatorWorker(workerCtx, &workerWG, log, alertSvc, time.Minute, metricSamples)
 		alerting.StartDeliveryWorker(workerCtx, &workerWG, log, alertSvc, 30*time.Second)
 	}

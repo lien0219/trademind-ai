@@ -7,7 +7,7 @@
 - [本地开发](development.md)
 - [Docker 部署](docker-deployment.md)
 - [生产镜像发布与迁移](docker-deployment.md#旧-package-迁移清单)
-- [环境变量](env.md)
+- [环境变量与后台运行参数](env.md)
 - [API 契约](api.md)
 - [TradeMind MCP 接入与权限](mcp.md)
 - [多租户架构](MULTI_TENANT_ARCHITECTURE.md)
@@ -28,6 +28,7 @@
 - [人工验收清单](PRODUCTION_MANUAL_ACCEPTANCE_CHECKLIST.md)
 - [风险登记](PRODUCTION_RISK_REGISTER.md)
 - [可观测性架构](OBSERVABILITY_ARCHITECTURE.md)
+- [PostgreSQL 版本化 SQL 迁移与启动锁](MIGRATION_LOCK_DESIGN.md)
 - [数据库回滚边界](DATABASE_ROLLBACK_BOUNDARY.md)
 - [灾难恢复计划](DISASTER_RECOVERY_PLAN.md)
 

@@ -33,7 +33,7 @@ function ensureRootEnvFromExample(): void {
   fs.copyFileSync(example, envPath);
   console.log(
     pc.yellow('[env]'),
-    '已从 .env.example 复制生成根目录 .env。首次启动可使用示例中的本地默认配置；生产密钥请勿写入仓库。',
+    '已创建根目录 .env。空库请填写 ADMIN_BOOTSTRAP_EMAIL 或 ADMIN_BOOTSTRAP_PHONE，并设置初始密码 ADMIN_BOOTSTRAP_PASSWORD。请勿提交密钥。',
   );
 }
 
@@ -194,13 +194,7 @@ async function main(): Promise<void> {
 
   function considerChildExit(tag: string, code: number | null, signal: NodeJS.Signals | null): void {
     if (shuttingDown) return;
-    const sig = signal ?? undefined;
-    const benign =
-      sig === 'SIGINT' ||
-      sig === 'SIGTERM' ||
-      sig === 'SIGKILL' ||
-      (code === null && (sig === 'SIGTERM' || sig === 'SIGINT'));
-    if (benign) return;
+    if (signal === 'SIGINT' || signal === 'SIGTERM' || signal === 'SIGKILL') return;
     if (code !== 0 && code !== null) {
       if (fatal) return;
       fatal = { tag, code };

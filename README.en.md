@@ -154,6 +154,8 @@ Development uses isolated PostgreSQL and Redis 7 services; see the [local develo
 
 ### Docker Deployment
 
+Copy the template only on first install. Keep the existing `.env` during upgrades. For an empty database, set either `ADMIN_BOOTSTRAP_EMAIL` or `ADMIN_BOOTSTRAP_PHONE` and set `ADMIN_BOOTSTRAP_PASSWORD` before startup. Use **Settings → System settings → Runtime settings** to manage session lifetimes, login lockouts, batch limits, concurrency, timeouts, retries, worker heartbeats and recovery, uploads, webhook request size, alert cooldowns and Douyin Shop inventory reads. Clear a value and save to inherit the deployment default. See the [activation rules](docs/env.md#运行参数). Use **Site and alerts** for [recovery notifications](docs/env.md#系统告警恢复通知). Changes apply when the next alert resolves.
+
 ```bash
 cp .env.example .env
 # Set a unique random COLLECTOR_SERVICE_TOKEN (at least 32 characters) in .env

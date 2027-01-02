@@ -78,7 +78,7 @@ func (s *Service) batchPolicyForSource(ctx context.Context, source string) Batch
 			p.Concurrency = 2
 		}
 	}
-	if v := settingsInt(m, "collect_batch_delay_min_ms_1688"); v >= 0 {
+	if v, err := strconv.Atoi(strings.TrimSpace(m["collect_batch_delay_min_ms_1688"])); err == nil && v >= 0 {
 		p.DelayMinMs = v
 	}
 	if v := settingsInt(m, "collect_batch_delay_max_ms_1688"); v > 0 {

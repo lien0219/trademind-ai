@@ -75,8 +75,13 @@ func createPublishBatchIndexes(db *gorm.DB) error {
 			return fmt.Errorf("publish batch index: %w", err)
 		}
 	}
+	return ensurePublishBatchIdempotencyIndex(db)
+}
+
+func ensurePublishBatchIdempotencyIndex(db *gorm.DB) error {
 	batchModel := &productpublish.ProductPublishBatch{}
-	if !db.Migrator().HasColumn(batchModel, "idempotency_key") {
+	if db.Migrator().HasIndex(batchModel, "ux_publish_batches_idempotency_active") ||
+		!db.Migrator().HasColumn(batchModel, "idempotency_key") {
 		return nil
 	}
 	dupes, err := checkPublishBatchIdempotencyDuplicates(db)

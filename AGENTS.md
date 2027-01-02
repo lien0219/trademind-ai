@@ -57,6 +57,7 @@
 - 不得以架构优化为名修改 API、payload、权限、readonly、状态机或业务语义。
 - Admin UI 变更必须保持五档视口、状态覆盖、根节点无横向溢出和写请求安全；由相关 E2E 工作流与人工验收共同签收。
 - 未拦截时不得对真实平台、真实店铺或生产后端执行非 GET 请求。
+- PostgreSQL 新建或变更表、字段、索引、约束和数据回填时，按 `docs/MIGRATION_LOCK_DESIGN.md` 在 `backend/migrations/` 追加下一份 `NNNN_description.sql`。同步业务模型，禁止改写已应用的文件或向旧库初始化链追加业务迁移。
 - 后端遵循 handler → service → provider / repository / queue 分层；第三方能力通过 Provider 扩展。
 - 耗时任务使用任务状态和队列，不在 HTTP 请求中长时间同步阻塞。
 - 敏感配置加密存储、脱敏展示；日志不得输出完整密钥或 Token。

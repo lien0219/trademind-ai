@@ -1,6 +1,7 @@
 package productpublish
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,6 +18,26 @@ const (
 
 // BatchLimitExceededMsg is returned when product × target matrix exceeds configured caps.
 const BatchLimitExceededMsg = "本次选择的商品和刊登目标较多，请分批创建刊登草稿。"
+
+// Keep the matrix check and draft creation on one snapshot. Never write
+// request-specific limits back to the shared service.
+func (s *Service) withBatchLimits(ctx context.Context) (*Service, error) {
+	limits, err := s.Settings.BatchLimits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	scoped := *s
+	if n := limits["publish_batch_max_products"]; n > 0 {
+		scoped.BatchMaxProducts = n
+	}
+	if n := limits["publish_batch_max_targets"]; n > 0 {
+		scoped.BatchMaxTargets = n
+	}
+	if n := limits["publish_batch_max_tasks"]; n > 0 {
+		scoped.BatchMaxTasks = n
+	}
+	return &scoped, nil
+}
 
 func (s *Service) batchMaxProducts() int {
 	if s != nil && s.BatchMaxProducts > 0 {

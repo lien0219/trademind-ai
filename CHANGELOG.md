@@ -4,6 +4,15 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+## v0.3.9
+
+- Apply embedded, versioned PostgreSQL migrations on startup. Preserve legacy setup on first adoption and verify migration history before applying new files. See the [migration guide](docs/MIGRATION_LOCK_DESIGN.md).
+
+- Let Root manage system alert recovery notifications in Site and alerts. Preserve the resolved status on delivery and retry. Remove unused cache singleflight, rate limit fallback and alert scan lookback options.
+- Manage 46 operational limits in system settings, including session lifetimes, login lockouts, worker heartbeats, stale detection, task recovery, alert scan timeouts, webhook request size, Douyin Shop inventory reads and offline OAuth state expiry. Existing environment values remain deployment defaults. Batch limits apply on the next request and other overrides apply after backend restart.
+- Move pre-production declarations to the [deployment instructions](docs/env.md#独立预生产). Keep legacy `P10_*` names working and reject conflicting new and old values.
+- Move [optional deployment examples](docs/env.md#按需部署配置) out of the root template and restrict the full Compose Collector to its required environment variables. Remove the unused password reset option. Users must still change an administrator-issued password at sign-in.
+
 - Fence inventory writes against stale leases, credential rotation and changed listings. Keep ambiguous marketplace responses under review.
 - Detect queue movements during reservation checks and verify batch details against current members. Reject inconsistent returns and out-of-range stock movements.
 - Release the cash flow read transaction before report calculations. Report isolated query costs and lock contention in CI.

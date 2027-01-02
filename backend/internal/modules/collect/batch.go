@@ -195,6 +195,11 @@ func (s *Service) CreateBatchAsync(c *gin.Context, body CreateBatchBody, adminID
 	if source == "" {
 		return zero, fmt.Errorf("source is required")
 	}
+	limits, err := s.Settings.BatchLimits(ctx)
+	if err != nil {
+		return zero, err
+	}
+	maxURLs := s.batchMaxURLsForSource(ctx, source, tenantBatchCap, limits["collect_batch_max_urls"])
 	if err := s.ValidateSourceForCollect(ctx, source, true); err != nil {
 		return zero, err
 	}
@@ -238,10 +243,6 @@ func (s *Service) CreateBatchAsync(c *gin.Context, body CreateBatchBody, adminID
 		}
 	}
 
-	maxURLs := s.batchMaxURLsForSource(ctx, source)
-	if tenantBatchCap > 0 && tenantBatchCap < maxURLs {
-		maxURLs = tenantBatchCap
-	}
 	urls, err := normalizeDedupeURLs(rawURLs, maxURLs)
 	if err != nil {
 		return zero, err

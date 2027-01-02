@@ -45,8 +45,15 @@ type PublishTargetPlatformDTO struct {
 
 // PublishTargetsResponse GET publish-targets.
 type PublishTargetsResponse struct {
-	ProductID uuid.UUID                  `json:"productId"`
-	Platforms []PublishTargetPlatformDTO `json:"platforms"`
+	ProductID   uuid.UUID                  `json:"productId"`
+	Platforms   []PublishTargetPlatformDTO `json:"platforms"`
+	BatchLimits *PublishBatchLimits        `json:"batchLimits,omitempty"`
+}
+
+type PublishBatchLimits struct {
+	MaxProducts int `json:"maxProducts"`
+	MaxTargets  int `json:"maxTargets"`
+	MaxTasks    int `json:"maxTasks"`
 }
 
 // PublishTargetRef identifies one publish destination.
@@ -229,7 +236,17 @@ func (s *Service) ListPublishTargets(c *gin.Context, productID uuid.UUID) (*Publ
 			SettingsPath:     settingsPathForPlatform(plat),
 		})
 	}
-	return &PublishTargetsResponse{ProductID: productID, Platforms: out}, nil
+	result := &PublishTargetsResponse{ProductID: productID, Platforms: out}
+	if productID == uuid.Nil {
+		scoped, err := s.withBatchLimits(ctx)
+		if err != nil {
+			return nil, err
+		}
+		result.BatchLimits = &PublishBatchLimits{
+			MaxProducts: scoped.batchMaxProducts(), MaxTargets: scoped.batchMaxTargets(), MaxTasks: scoped.batchMaxTasks(),
+		}
+	}
+	return result, nil
 }
 
 func authStatusLabel(st string) string {

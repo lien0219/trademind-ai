@@ -52,7 +52,7 @@ Collector 是独立 Node.js 服务：
 
 ## 数据与队列
 
-- PostgreSQL 是默认数据库。
+- PostgreSQL 是默认数据库。首次接入保留旧库兼容流程，之后仅按序执行 [backend/migrations](../backend/migrations/) 中未登记的 SQL。规则见[版本化 SQL 迁移与启动锁](MIGRATION_LOCK_DESIGN.md)。
 - Redis 用于异步任务队列、租约与部分状态协调。
 - 敏感配置通过后端 AES-GCM 加密存储。
 

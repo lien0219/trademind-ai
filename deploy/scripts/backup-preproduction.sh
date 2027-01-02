@@ -9,7 +9,7 @@ load_env_defaults "$ENV_FILE"
 COMPOSE=(docker compose --project-name trademind-preproduction --env-file "$ENV_FILE" -f "$ROOT/deploy/preproduction/compose.yml")
 node "$ROOT/scripts/preproduction-preflight.mjs" --mode backup >/dev/null
 
-OUT_DIR="${P10_PREPRODUCTION_BACKUP_DIR:?set a protected preproduction backup directory}"
+OUT_DIR="${PREPRODUCTION_BACKUP_DIR:-${P10_PREPRODUCTION_BACKUP_DIR:?set a protected preproduction backup directory}}"
 STAMP="$(date -u +%Y%m%dT%H%M%SZ)"
 mkdir -p "$OUT_DIR"
 WORK_FILE="$(mktemp "$OUT_DIR/.trademind-preproduction-$STAMP-XXXXXX")"

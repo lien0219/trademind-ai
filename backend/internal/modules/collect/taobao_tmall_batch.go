@@ -53,11 +53,22 @@ func filterTaobaoTmallBatchURLs(urls []string) taobaoTmallURLFilterResult {
 	return taobaoTmallURLFilterResult{Valid: valid, Skipped: skipped}
 }
 
-func (s *Service) batchMaxURLsForSource(ctx context.Context, source string) int {
+func (s *Service) batchMaxURLsForSource(ctx context.Context, source string, tenantCap, override int) int {
+	// Taobao/Tmall had a separate limit before the global override existed.
+	// Preserve it when inheriting and never relax it when applying an override.
+	maxURLs := s.batchMaxURLs()
 	if isTaobaoTmallCollectSource(source) {
-		return s.taobaoTmallBatchMaxItems(ctx)
+		maxURLs = s.taobaoTmallBatchMaxItems(ctx)
+		if override > 0 {
+			maxURLs = min(maxURLs, override)
+		}
+	} else if override > 0 {
+		maxURLs = override
 	}
-	return s.batchMaxURLs()
+	if tenantCap > 0 {
+		maxURLs = min(maxURLs, tenantCap)
+	}
+	return maxURLs
 }
 
 func (s *Service) ensureTaobaoTmallBatchReady(ctx context.Context, firstValidURL string) error {

@@ -5,11 +5,11 @@ TradeMind uses the existing `staging` profile as P10 pre-production. No separate
 ## Repository Foundation
 
 - `deploy/preproduction/compose.yml` defines PostgreSQL, Redis, backend, Admin and Collector under the fixed `trademind-preproduction` project. The Collector browser profile and storage state use named volumes owned by that project.
-- `.env.example` is the only non-secret configuration contract. The target host copies it to `.env`, sets `APP_ENV=staging`, and injects secret values and immutable image references at runtime.
-- `.github/workflows/container-images.yml` publishes backend, Admin and Collector images to the same GHCR package. Set `P10_API_IMAGE`, `P10_ADMIN_IMAGE` and `P10_COLLECTOR_IMAGE` to the `image@sha256:<manifest-digest>` references from one Release. The deploy script verifies service names, source revision and release version after pull.
+- `.env.example` is the only non-secret configuration contract. The target host copies it to `.env`, sets `APP_ENV=staging`, adds the [pre-production settings](env.md#独立预生产), and injects secret values and immutable image references at runtime.
+- `.github/workflows/container-images.yml` publishes backend, Admin and Collector images to the same GHCR package. Set `PREPRODUCTION_API_IMAGE`, `PREPRODUCTION_ADMIN_IMAGE` and `PREPRODUCTION_COLLECTOR_IMAGE` to the `image@sha256:<manifest-digest>` references from one Release. The deploy script verifies service names, source revision and release version after pull.
 - `scripts/preproduction-preflight.mjs` rejects missing, unknown, production, or non-isolated targets before startup, migration, backup, restore, rollback, or teardown.
 - `/health/live` probes the process. `/health/ready` checks database, Redis and startup migrations. The deployment probes Admin's internal API proxy and the backend-to-Collector service token on the Compose network.
-- Startup migration uses the existing PostgreSQL advisory lock and AutoMigrate path. The preflight requires an explicit pre-production target before the backend is started.
+- Startup runs [versioned SQL migrations](MIGRATION_LOCK_DESIGN.md) under the PostgreSQL advisory lock. Only unversioned databases run the legacy bootstrap. The preflight requires an explicit pre-production target before the backend is started.
 - Backup publishes a PostgreSQL custom-format dump, a SHA-256 sidecar and metadata. Restore verifies the selected dump before creating a separate pre-production restore database.
 - Application rollback requires all three previous immutable images, migration compatibility and readiness verification. PostgreSQL recovery uses the separate restore entry point.
 - Teardown removes services but retains isolated volumes by default.

@@ -154,6 +154,8 @@ pnpm seed:demo-permissions
 
 ### Docker 部署
 
+以下复制命令仅用于首次安装，升级时保留原有 `.env`。空库首次启动先填 `ADMIN_BOOTSTRAP_EMAIL` 或 `ADMIN_BOOTSTRAP_PHONE`，并设置 `ADMIN_BOOTSTRAP_PASSWORD`。会话有效期、登录锁定、批量上限、并发、超时、重试、心跳与回收、上传、Webhook 请求体上限、告警冷却和抖店库存读取参数可在「设置 → 系统设置 → 运行参数」维护。清空后保存可恢复部署默认值，生效时间见[配置说明](docs/env.md#运行参数)。[系统告警恢复通知](docs/env.md#系统告警恢复通知)在「站点与告警」中设置，下次恢复时生效。
+
 ```bash
 cp .env.example .env
 # 在 .env 中设置独立随机的 COLLECTOR_SERVICE_TOKEN（至少 32 字符）

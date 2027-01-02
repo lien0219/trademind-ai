@@ -51,6 +51,8 @@ pnpm build:collector
 
 ## 环境变量
 
+首次安装复制模板，空库需在启动前设置 `ADMIN_BOOTSTRAP_EMAIL` 或 `ADMIN_BOOTSTRAP_PHONE` 和独立的 `ADMIN_BOOTSTRAP_PASSWORD`。`pnpm dev` 在缺少根目录 `.env` 时自动复制，并为未设置内部令牌的本次开发会话生成临时令牌。保留已有开关、密钥和自定义值。本机默认数据库与 Redis 地址由开发脚本和后端提供，使用其他地址时按[部署示例](env.md#按需部署配置)添加对应项目。全局运行参数从「设置 → 系统设置 → 运行参数」调整，清空后保存恢复继承。参见[配置归属与升级](env.md#配置归属与升级)。
+
 ```bash
 cp .env.example .env
 ```
@@ -69,7 +71,7 @@ Copy-Item .env.example .env
 - 本地默认运行与改动相关的静态检查、配置检查和必要构建；完整自动化回归交由 CI。
 - 功能、页面、文案、响应式和业务流程最终由维护者人工验收。
 - 本地不要求存在 `trademind_test`，也不会自动重建。数据库集成测试由 CI service container 提供隔离数据库。
-- 若明确要在本地运行数据库测试，必须设置 `APP_ENV=test`，并显式提供指向隔离资源的 `TEST_DATABASE_URL` 与 `TEST_REDIS_URL`；数据库名须包含独立的 test/e2e 标记，Redis 使用正数测试 DB。严禁连接开发库或生产库。
+- 本地运行数据库集成测试时，仅在测试进程中设置 `APP_ENV=test`、`TEST_DATABASE_URL` 与 `TEST_REDIS_URL`。数据库名须包含独立的 test/e2e 标记，Redis 使用正数测试 DB。严禁连接开发库或生产库。详见[测试资源](env.md#测试资源)。
 - `pnpm test:backend` 与直接运行 `go test ./...` 执行无需 PostgreSQL 的常规套件。PostgreSQL/Worker 回归通过 `integration` build tag 显式启用：使用 `pnpm test:db` 或 `pnpm test:backend:integration`；库存与并发 Race 使用 `pnpm test:db:inventory`、`pnpm test:db:inventory:race`。旧的 `inventorypostgres` tag 仍会包含共同的集成测试与辅助 fixture。
 - `Project Tests` 的 backend integration 和 code quality 作业各自提供 PostgreSQL/Redis service container；后者的 affected 检查也会调用真实数据库测试，不能只为独立集成作业配置测试资源。
 

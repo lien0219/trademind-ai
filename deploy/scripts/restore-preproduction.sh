@@ -9,7 +9,7 @@ COMPOSE=(docker compose --project-name trademind-preproduction --env-file "$ENV_
 node "$ROOT/scripts/preproduction-preflight.mjs" --mode restore >/dev/null
 
 ARTIFACT="${1:?usage: restore-preproduction.sh <verified.dump>}"
-TARGET_DB="${P10_RESTORE_DATABASE_NAME:?set a new preproduction restore database name}"
+TARGET_DB="${PREPRODUCTION_RESTORE_DATABASE_NAME:-${P10_RESTORE_DATABASE_NAME:?set a new preproduction restore database name}}"
 [[ "$TARGET_DB" =~ ^trademind_(preproduction|staging)_restore_[a-z0-9_]+$ ]] || { echo "invalid restore database name" >&2; exit 1; }
 [[ "$TARGET_DB" != "$DB_NAME" ]] || { echo "restore target must not be the live preproduction database" >&2; exit 1; }
 # Compare the selected dump with the expected checksum. The sidecar can

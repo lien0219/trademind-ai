@@ -13,7 +13,20 @@ export type SettingRow = {
   updatedAt?: string;
 };
 
-export type SettingsListData = { items: SettingRow[] };
+export type RuntimeLimit = {
+  default: number;
+  active: number;
+  min: number;
+  max: number;
+  restart: boolean;
+};
+
+export type SettingsListData = {
+  items: SettingRow[];
+  alertRecoveryDefault?: boolean;
+  runtimeLimits?: Record<string, RuntimeLimit>;
+  collectorDefaults?: Record<string, string>;
+};
 
 export type SettingPutItem = {
   tenantId?: number;

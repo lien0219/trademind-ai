@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/glebarez/sqlite"
 	"github.com/stretchr/testify/require"
+	"github.com/trademind-ai/trademind/backend/internal/config"
 	"github.com/trademind-ai/trademind/backend/internal/modules/admin"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
@@ -88,8 +89,10 @@ func TestSettingsMutationRollsBackWhenAuditInsertFails(t *testing.T) {
 		c.Set(ctxkey.TenantID, int64(0))
 		c.Next()
 	})
+	limits, err := LoadRuntimeLimits(t.Context(), db, &config.Config{UploadMaxMB: 10})
+	require.NoError(t, err)
 	h := &Handler{
-		Svc:   &Service{DB: db},
+		Svc:   &Service{DB: db, Runtime: limits},
 		OpLog: &operationlog.Service{DB: db},
 		DB:    db,
 	}
@@ -97,6 +100,10 @@ func TestSettingsMutationRollsBackWhenAuditInsertFails(t *testing.T) {
 
 	body, err := json.Marshal(map[string]any{"items": []map[string]any{{
 		"groupKey": "test", "itemKey": "atomic", "itemValue": "after",
+	}, {
+		"groupKey": "runtime_limits", "itemKey": "upload_max_mb", "itemValue": "12", "valueType": "number",
+	}, {
+		"groupKey": "system", "itemKey": alertRecoveryKey, "itemValue": "false", "valueType": "boolean",
 	}}})
 	require.NoError(t, err)
 	req := httptest.NewRequest(http.MethodPut, "/settings", bytes.NewReader(body))
@@ -108,6 +115,12 @@ func TestSettingsMutationRollsBackWhenAuditInsertFails(t *testing.T) {
 	var setting Setting
 	require.NoError(t, db.First(&setting, "tenant_id = ? AND group_key = ? AND item_key = ?", 0, "test", "atomic").Error)
 	require.Equal(t, "before", setting.ItemValue)
+	var count int64
+	require.NoError(t, db.Model(&Setting{}).Where("group_key = ?", runtimeGroup).Count(&count).Error)
+	require.Zero(t, count)
+	override, err := h.Svc.AlertRecoveryOverride(t.Context())
+	require.NoError(t, err)
+	require.Nil(t, override)
 	var auditCount int64
 	require.NoError(t, db.Model(&operationlog.OperationLog{}).Count(&auditCount).Error)
 	require.Zero(t, auditCount)
@@ -139,7 +152,12 @@ func TestRootWorkspaceCanManageGlobalSettingsWithoutTenantLeak(t *testing.T) {
 	require.NoError(t, db.Create(&Setting{TenantID: 0, GroupKey: "system", ItemKey: "site_name", ItemValue: "initial"}).Error)
 	require.NoError(t, db.Create(&Setting{TenantID: 27, GroupKey: "system", ItemKey: "site_name", ItemValue: "private"}).Error)
 
-	h := &Handler{Svc: &Service{DB: db}, OpLog: &operationlog.Service{DB: db}, DB: db}
+	limits, err := LoadRuntimeLimits(t.Context(), db, &config.Config{
+		UploadMaxMB: 10, JWTSecret: "test-never-show",
+		ProductionCapabilities: config.ProductionCapabilityConfig{ProviderConcurrency: 2, LocalCredentialKey: "platform-never-show"},
+	})
+	require.NoError(t, err)
+	h := &Handler{Svc: &Service{DB: db, Runtime: limits}, OpLog: &operationlog.Service{DB: db}, DB: db}
 	r := gin.New()
 	r.Use(func(c *gin.Context) {
 		if c.GetHeader("X-Test-User") == "other" {
@@ -158,6 +176,17 @@ func TestRootWorkspaceCanManageGlobalSettingsWithoutTenantLeak(t *testing.T) {
 	r.ServeHTTP(rootList, httptest.NewRequest(http.MethodGet, "/settings", nil))
 	require.Equal(t, http.StatusOK, rootList.Code, rootList.Body.String())
 	require.Contains(t, rootList.Body.String(), "initial")
+	require.Contains(t, rootList.Body.String(), "runtimeLimits")
+	require.Contains(t, rootList.Body.String(), `"alertRecoveryDefault":false`)
+	require.NotContains(t, rootList.Body.String(), "test-never-show")
+	require.Contains(t, rootList.Body.String(), "platform_provider_concurrency")
+	require.Contains(t, rootList.Body.String(), "worker_stale_after_seconds")
+	require.Contains(t, rootList.Body.String(), "webhook_max_body_kb")
+	require.Contains(t, rootList.Body.String(), "auth_access_token_ttl_minutes")
+	require.NotContains(t, rootList.Body.String(), "auth_secure_cookie")
+	require.NotContains(t, rootList.Body.String(), "worker_reaper_enabled")
+	require.NotContains(t, rootList.Body.String(), "platform-never-show")
+	require.NotContains(t, rootList.Body.String(), "platform_real_network_enabled")
 	require.NotContains(t, rootList.Body.String(), "private")
 
 	otherRequest := httptest.NewRequest(http.MethodGet, "/settings", nil)
@@ -166,9 +195,9 @@ func TestRootWorkspaceCanManageGlobalSettingsWithoutTenantLeak(t *testing.T) {
 	r.ServeHTTP(otherList, otherRequest)
 	require.Equal(t, http.StatusForbidden, otherList.Code, otherList.Body.String())
 
-	put := func(tenantID int64, value string) *httptest.ResponseRecorder {
+	put := func(tenantID int64, group, key, value string) *httptest.ResponseRecorder {
 		body, marshalErr := json.Marshal(map[string]any{"items": []map[string]any{{
-			"tenantId": tenantID, "groupKey": "system", "itemKey": "site_name", "itemValue": value,
+			"tenantId": tenantID, "groupKey": group, "itemKey": key, "itemValue": value,
 		}}})
 		require.NoError(t, marshalErr)
 		req := httptest.NewRequest(http.MethodPut, "/settings", bytes.NewReader(body))
@@ -177,8 +206,25 @@ func TestRootWorkspaceCanManageGlobalSettingsWithoutTenantLeak(t *testing.T) {
 		r.ServeHTTP(res, req)
 		return res
 	}
-	require.Equal(t, http.StatusForbidden, put(27, "spoof").Code)
-	good := put(0, "updated")
+	require.Equal(t, http.StatusForbidden, put(27, "system", "site_name", "spoof").Code)
+	require.Equal(t, http.StatusForbidden, put(27, "system", alertRecoveryKey, "true").Code)
+	require.Equal(t, http.StatusBadRequest, put(0, "system", alertRecoveryKey, "yes").Code)
+	recovery := put(0, "system", alertRecoveryKey, "true")
+	require.Equal(t, http.StatusOK, recovery.Code, recovery.Body.String())
+	require.Contains(t, recovery.Body.String(), `"alertRecoveryDefault":false`)
+	require.Contains(t, recovery.Body.String(), `"itemKey":"alert_recovery_enabled"`)
+	require.Contains(t, recovery.Body.String(), `"valueType":"boolean"`)
+	require.Equal(t, http.StatusForbidden, put(27, runtimeGroup, "auth_login_max_attempts", "3").Code)
+	require.Equal(t, http.StatusBadRequest, put(0, runtimeGroup, "auth_login_max_attempts", "6").Code)
+	require.Equal(t, http.StatusOK, put(0, runtimeGroup, "auth_login_max_attempts", "3").Code)
+	require.Equal(t, http.StatusForbidden, put(27, runtimeGroup, "upload_max_mb", "12").Code)
+	require.Equal(t, http.StatusForbidden, put(27, runtimeGroup, "webhook_max_body_kb", "128").Code)
+	require.Equal(t, http.StatusBadRequest, put(0, runtimeGroup, "worker_stale_after_seconds", "10").Code)
+	require.Equal(t, http.StatusOK, put(0, runtimeGroup, "worker_stale_after_seconds", "45").Code)
+	require.Equal(t, http.StatusBadRequest, put(0, runtimeGroup, "jwt_secret", "12").Code)
+	require.Equal(t, http.StatusBadRequest, put(0, runtimeGroup, "platform_real_network_enabled", "1").Code)
+	require.Equal(t, http.StatusOK, put(0, runtimeGroup, "upload_max_mb", "12").Code)
+	good := put(0, "system", "site_name", "updated")
 	require.Equal(t, http.StatusOK, good.Code, good.Body.String())
 
 	var global, private Setting

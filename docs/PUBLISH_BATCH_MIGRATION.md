@@ -9,11 +9,11 @@ Phase A2 通过 GORM AutoMigrate 扩展 `product_publish_batches` / `product_pub
 - 活跃批次 `idempotency_key` 部分唯一索引（防并发重复创建）
 - 为历史 `product_publish_tasks`、`product_publications`、`product_publish_batches` 回填可确定的 `tenant_id`
 
-实现文件：[`backend/internal/database/migrate_publish_batch_a21.go`](../backend/internal/database/migrate_publish_batch_a21.go)、[`backend/internal/database/migrate_product_publish_tenant.go`](../backend/internal/database/migrate_product_publish_tenant.go)
+实现文件：[`backend/internal/database/migrate_publish_batch_indexes.go`](../backend/internal/database/migrate_publish_batch_indexes.go)、[`backend/internal/database/migrate_product_publish_tenant.go`](../backend/internal/database/migrate_product_publish_tenant.go)
 
 ## 执行时机
 
-服务启动时在 GORM **`AutoMigrate` 完成之后**调用（先由 model 补齐 `idempotency_key`、`batch_id` 等列，再建索引与约束）。可重复执行（`IF NOT EXISTS`）。
+新库或未登记旧库首次接入时，由 GORM 补齐 `idempotency_key`、`batch_id` 等列，再建索引与约束。后续启动仅检查可能因重复数据暂缓创建的活跃批次唯一索引。
 
 ## 变更内容
 
@@ -104,7 +104,7 @@ ALTER TABLE product_publish_batches ALTER COLUMN product_id SET NOT NULL;
 
 ## 与 GORM AutoMigrate 的关系
 
-列定义（`batch_type`、`name`、`task_count`、`idempotency_key` 等）仍由 GORM model + AutoMigrate 维护。本 migration **只**处理 nullable 约束与索引，不替代 model 演进。
+原有列定义由首次建库和历史库兼容流程处理。后续变更按[版本化 SQL 迁移规则](MIGRATION_LOCK_DESIGN.md)追加文件并同步业务模型。
 
 ## 变更记录
 

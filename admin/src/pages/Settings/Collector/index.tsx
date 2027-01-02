@@ -19,7 +19,7 @@ import {
   Typography,
   message,
 } from 'antd';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import type { CollectProviderRow } from '@/services/collectProviders';
 import { queryCollectProviders } from '@/services/collectProviders';
 import {
@@ -529,6 +529,7 @@ export default function CollectorSettingsPage() {
   const language = useLanguage();
   const location = useLocation();
   const [form] = Form.useForm();
+  const inheritedFields = useRef<Record<string, unknown>>({});
   const [loading, setLoading] = useState(false);
   const [providers, setProviders] = useState<CollectProviderRow[]>([]);
   const [authStatus, setAuthStatus] = useState<Provider1688AuthStatus | null>(null);
@@ -608,8 +609,11 @@ export default function CollectorSettingsPage() {
   const load = useCallback(async () => {
     setLoading(true);
     try {
-      const { items } = await fetchSettingsList();
+      const { items, collectorDefaults = {} } = await fetchSettingsList();
       const g = pickGroup(items, GROUP);
+      for (const [key, value] of Object.entries(collectorDefaults)) {
+        if (!g[key]) g[key] = value;
+      }
       form.setFieldsValue({
         main_service_url: g.main_service_url || 'http://127.0.0.1:8080',
         collector_http_addr: g.collector_http_addr || ':3100',
@@ -687,6 +691,9 @@ export default function CollectorSettingsPage() {
         collect_taobao_tmall_batch_pause_on_login: parseBoolSetting(g.collect_taobao_tmall_batch_pause_on_login),
         collect_taobao_tmall_batch_pause_on_verify: parseBoolSetting(g.collect_taobao_tmall_batch_pause_on_verify),
       });
+      inheritedFields.current = Object.fromEntries(
+        Object.keys(collectorDefaults).map(key => [key, form.getFieldValue(key)]),
+      );
     } catch (e: unknown) {
       message.error((e as Error)?.message || tr("加载失败"));
     } finally {
@@ -765,11 +772,11 @@ export default function CollectorSettingsPage() {
         ...values,
         goto_timeout_ms: String(values.goto_timeout_ms ?? ''),
         headless: values.headless ? '1' : '0',
-        collect_batch_concurrency_1688: String(values.collect_batch_concurrency_1688 ?? 1),
-        collect_batch_delay_min_ms_1688: String(values.collect_batch_delay_min_ms_1688 ?? 1500),
-        collect_batch_delay_max_ms_1688: String(values.collect_batch_delay_max_ms_1688 ?? 5000),
+        collect_batch_concurrency_1688: String(values.collect_batch_concurrency_1688 ?? ''),
+        collect_batch_delay_min_ms_1688: String(values.collect_batch_delay_min_ms_1688 ?? ''),
+        collect_batch_delay_max_ms_1688: String(values.collect_batch_delay_max_ms_1688 ?? ''),
         collect_batch_retry_on_timeout: values.collect_batch_retry_on_timeout ? '1' : '0',
-        collect_batch_max_retries_1688: String(values.collect_batch_max_retries_1688 ?? 2),
+        collect_batch_max_retries_1688: String(values.collect_batch_max_retries_1688 ?? ''),
         collect_custom_access_check_enabled: values.collect_custom_access_check_enabled ? '1' : '0',
         collect_custom_profile_enabled: values.collect_custom_profile_enabled ? '1' : '0',
         collect_custom_batch_enabled: values.collect_custom_batch_enabled ? '1' : '0',
@@ -812,7 +819,11 @@ export default function CollectorSettingsPage() {
           ? '1'
           : '0',
       };
-      await saveSettingsItems(toPutItems(GROUP, FIELDS, payload));
+      const items = toPutItems(GROUP, FIELDS, payload).filter(({ itemKey }) =>
+        !Object.hasOwn(inheritedFields.current, itemKey) ||
+        (Object.hasOwn(values, itemKey) && values[itemKey] !== inheritedFields.current[itemKey]),
+      );
+      await saveSettingsItems(items);
       message.success(tr("已保存"));
       await load();
     } catch (e: unknown) {

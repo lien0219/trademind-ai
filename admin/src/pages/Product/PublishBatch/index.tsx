@@ -12,6 +12,7 @@ import {
 import {
   PUBLISH_BATCH_LIMIT_MESSAGE,
   PUBLISH_BATCH_MAX_PRODUCTS,
+  type PublishBatchLimits,
   validatePublishBatchMatrix,
 } from '@/constants/publishLimits';
 import { PRODUCT_STATUS } from '@/constants/status';
@@ -124,6 +125,7 @@ export default function PublishBatchWizardPage() {
   const [products, setProducts] = useState<ProductListRow[]>([]);
   const [loadingProducts, setLoadingProducts] = useState(true);
   const [platforms, setPlatforms] = useState<PublishTargetPlatform[]>([]);
+  const [batchLimits, setBatchLimits] = useState<PublishBatchLimits>();
   const [loadingPlatforms, setLoadingPlatforms] = useState(false);
   const [selectedTargets, setSelectedTargets] = useState<Record<string, SelectedTarget>>({});
   const [commonConfig, setCommonConfig] = useState<PublishConfigLayer>({});
@@ -155,8 +157,8 @@ export default function PublishBatchWizardPage() {
   }, [checkResult?.items, selectedTargetList]);
   const expectedTasks = productIds.length * selectedTargetList.length;
   const matrixLimitError = useMemo(
-    () => validatePublishBatchMatrix(productIds.length, selectedTargetList.length),
-    [productIds.length, selectedTargetList.length, language],
+    () => validatePublishBatchMatrix(productIds.length, selectedTargetList.length, batchLimits),
+    [productIds.length, selectedTargetList.length, batchLimits, language],
   );
   const dirty = step > 1 || Object.keys(commonConfig).length > 0 || Object.keys(overrides).length > 0;
 
@@ -208,13 +210,22 @@ export default function PublishBatchWizardPage() {
       setLoadingProducts(false);
       return;
     }
-    if (ids.length > PUBLISH_BATCH_MAX_PRODUCTS) {
-      message.error(PUBLISH_BATCH_LIMIT_MESSAGE);
-    }
     setLoadingProducts(true);
     try {
-      const rows = await Promise.all(
-        ids.map(async (id) => {
+      if (ids.length > PUBLISH_BATCH_MAX_PRODUCTS) {
+        const res = await fetchGlobalPublishTargets();
+        setBatchLimits(res.batchLimits);
+        setPlatforms(res.platforms ?? []);
+        if (ids.length > (res.batchLimits?.maxProducts ?? PUBLISH_BATCH_MAX_PRODUCTS)) {
+          setProducts([]);
+          message.error(tr(PUBLISH_BATCH_LIMIT_MESSAGE));
+          return;
+        }
+      }
+      const rows: ProductListRow[] = [];
+      // A higher product cap must not fan out hundreds of simultaneous requests.
+      for (let start = 0; start < ids.length; start += 20) {
+        const chunk = await Promise.all(ids.slice(start, start + 20).map(async (id) => {
           try {
             const [detail, progress] = await Promise.all([
               fetchProductDetail(id),
@@ -233,9 +244,10 @@ export default function PublishBatchWizardPage() {
           } catch {
             return null;
           }
-        }),
-      );
-      setProducts(rows.filter(Boolean) as ProductListRow[]);
+        }));
+        for (const row of chunk) if (row) rows.push(row);
+      }
+      setProducts(rows);
     } catch (e: unknown) {
       message.error((e as Error)?.message || tr("加载商品失败"));
     } finally {
@@ -251,6 +263,7 @@ export default function PublishBatchWizardPage() {
     setLoadingPlatforms(true);
     try {
       const res = await fetchGlobalPublishTargets();
+      setBatchLimits(res.batchLimits);
       setPlatforms(res.platforms ?? []);
     } catch (e: unknown) {
       message.error((e as Error)?.message || tr("加载刊登目标失败"));

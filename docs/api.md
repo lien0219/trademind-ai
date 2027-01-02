@@ -121,6 +121,28 @@ AI 批次、商品图片批次与图片任务的读取需要 `product.view`，�
 
 ## 设置
 
+系统设置沿用 Root 的平台设置管理权限和全局租户 0。GET 与 PUT 保留 `data.items`，新增可选 `data.runtimeLimits` 和 `data.collectorDefaults`。前者按[运行参数](env.md#运行参数)的环境变量名转小写索引，每项包含部署默认值 `default`、当前实例值 `active`、整数上下限 `min` / `max` 和是否需要重启 `restart`。后者只包含 1688 采集策略的五个部署默认值，类型为字符串。客户端遇到旧服务端时不展示运行参数表单。抖店读取和离线 OAuth 的数值键使用 `platform_` 前缀，旧 `P10_*` 仅用于部署兼容。密钥、回调地址、能力等级与开关均不在此组。
+
+会话与登录保护支持 `auth_access_token_ttl_minutes`、`auth_refresh_token_ttl_days`、`auth_login_max_attempts`、`auth_login_window_minutes` 和 `auth_account_lock_minutes`。使用响应中的 `min` 和 `max` 校验，后台只能收紧部署限制。保存后重启后端生效。部署收紧时越界的旧值仍在 `items` 中，`active` 返回当前实际生效值，传空字符串恢复继承。
+
+GET 与 PUT 另返回布尔值 `data.alertRecoveryDefault`，表示当前实例的[系统告警恢复通知](env.md#系统告警恢复通知)部署默认值。字段为 `false` 时仍可编辑，字段缺失时客户端隐藏选项。覆盖值在 `items` 的 `system.alert_recovery_enabled`，限定全局租户 0、非加密、`valueType="boolean"`。仅接受字符串 `"true"`、`"false"` 和 `""`，依次表示开启、关闭和恢复继承。无记录时也继承。重复、加密、非法值或错误类型返回 400。全局设置和审计同事务保存，生效时间为下一次系统告警恢复。
+
+通过原有 PUT 只提交发生变化的项。以下请求调整采集链接数、清除文件上限覆盖并关闭系统告警恢复通知。
+
+```json
+{
+  "items": [
+    { "tenantId": 0, "groupKey": "runtime_limits", "itemKey": "collect_batch_max_urls", "itemValue": "30", "valueType": "number", "isEncrypted": false },
+    { "tenantId": 0, "groupKey": "runtime_limits", "itemKey": "upload_max_mb", "itemValue": "", "valueType": "number", "isEncrypted": false },
+    { "tenantId": 0, "groupKey": "system", "itemKey": "alert_recovery_enabled", "itemValue": "false", "valueType": "boolean", "isEncrypted": false }
+  ]
+}
+```
+
+省略项保持原值。空字符串恢复继承。对 `runtime_limits`，未知键、重复项、加密项、越界或非规范整数字符串、重试初始间隔大于最大间隔、失联判定时长小于或等于心跳间隔均返回 400。只传一侧时会合并另一侧已保存的值或部署默认值，再校验。心跳、失联判定、回收、扫描超时和 Webhook 请求体上限在后端重启后生效。无权限或指定非零租户返回 403。保存和审计在同一事务内完成。
+
+业务页沿用各自的读取权限。`GET /api/v1/collect/providers` 的可批量来源可返回 `batchMaxItems`，已合并来源和租户上限。`GET /api/v1/product-publish/targets` 可返回 `batchLimits`，包含 `maxProducts`、`maxTargets` 和 `maxTasks`。检查与创建请求各自重新读取上限，无需向业务操作员开放系统设置。
+
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
 | `GET` | `/api/v1/settings` | 读取系统设置。 |

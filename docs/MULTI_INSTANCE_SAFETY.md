@@ -19,13 +19,13 @@
 
 ## 迁移锁（PostgreSQL Advisory Lock）
 
-多实例同时 `AutoMigrate` 时仅一实例执行 DDL：
+多实例同时启动时，持锁会话串行完成首次兼容迁移、版本检查与增量 SQL 执行。
 
 - `RunMigrateWithLock` → `pg_try_advisory_lock(8837291, 20260710)`。
 - 未获锁每 500ms 重试，直至 `MIGRATION_LOCK_TIMEOUT_SECONDS`（默认 120s）。
 - MySQL 等驱动 **跳过** advisory lock（约定单实例迁移）。
 
-详见 `MIGRATION_LOCK_DESIGN.md`。
+详见[版本化 SQL 迁移与启动锁](MIGRATION_LOCK_DESIGN.md)。
 
 `staging` / `production` 的 PostgreSQL 启动迁移始终加锁。其他环境默认通过 `MIGRATION_RUN_ON_STARTUP=true` 启用同一迁移入口。
 
@@ -60,7 +60,7 @@
 
 - 每进程可注册 `worker.TypeTaskAlertScan`。
 - 实际是否执行由 settings `taskcenter.enable_alert_scan_worker` 门闸。
-- 扫描使用 context 超时 `TASK_ALERT_SCAN_LOCK_TTL_SECONDS`（默认 120s），非 PG advisory；多实例可能重复扫描但 `upsert` 告警行幂等。
+- 单次扫描使用 context 超时，默认 120 秒。Root 可在[运行参数](env.md#运行参数)调整心跳、失联判定、任务回收与扫描超时，重启后端后生效。多实例可能重复扫描，告警行使用幂等 `upsert`。
 
 未来可复用 advisory lock 或 Redis SETNX 实现严格单 leader 告警扫描。
 

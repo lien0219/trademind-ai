@@ -101,9 +101,11 @@ export default function CollectBatchesPage() {
   }, [location.search]);
 
   const batchMaxItems = useMemo(() => {
+    const cap = batchProviders.find(row => row.source === formSourceWatch)?.batchMaxItems;
+    if (cap && cap > 0) return cap;
     if (isTaobaoTmallSource(formSourceWatch)) return TAOBAO_TMALL_BATCH_MAX_ITEMS;
     return 50;
-  }, [formSourceWatch]);
+  }, [batchProviders, formSourceWatch]);
 
   const taobaoUrlPreview = useMemo(() => {
     if (!isTaobaoTmallSource(formSourceWatch)) return null;

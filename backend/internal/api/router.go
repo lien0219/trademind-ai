@@ -264,6 +264,7 @@ func (a collectRuleCreatorAdapter) CreateFromAI(c *gin.Context, body collectrule
 // Deps holds process-wide dependencies for HTTP handlers.
 type Deps struct {
 	Config          *config.Config
+	RuntimeLimits   settings.RuntimeLimits
 	DB              *gorm.DB
 	Redis           *rdb.Client
 	Encrypter       *encrypt.Service
@@ -320,7 +321,11 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 	}
 	sessionSvc := &auth.SessionService{Cfg: dep.Config, DB: dep.DB, Admins: adminStore, Metrics: metricCatalog, OpLog: opLogSvc}
 	loginSvc := &auth.LoginService{Cfg: dep.Config, Admins: adminStore, Sessions: sessionSvc, Metrics: metricCatalog}
-	settingsSvc := &settings.Service{DB: dep.DB, Encrypter: dep.Encrypter}
+	settingsSvc := &settings.Service{
+		DB: dep.DB, Encrypter: dep.Encrypter, Runtime: dep.RuntimeLimits,
+		CollectorDefaults:    settings.CollectorDefaults(dep.Config),
+		AlertRecoveryDefault: alertRecovery,
+	}
 	idempotencySvc := &idempotency.Service{DB: dep.DB}
 
 	aiGateway := &aigate.Gateway{Settings: settingsSvc}
@@ -990,6 +995,7 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 	exportmod.RegisterRoutes(authed, exportH)
 
 	alertSvc := alerting.NewService(dep.DB, alertCooldown, alertRecovery)
+	alertSvc.RecoveryOverride = settingsSvc.AlertRecoveryOverride
 	obsH := &observabilitymod.Handler{DB: dep.DB, Cfg: dep.Config, Obs: dep.Obs, Alert: alertSvc, OpLog: opLogSvc}
 	observabilitymod.Register(authed, obsH)
 

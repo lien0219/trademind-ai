@@ -14,6 +14,16 @@
 
 ## 快速启动
 
+复制模板只适用于首次安装。空库先设置[管理员身份和密码](#默认管理员)，再配置采集令牌。已有环境保留原文件、主密钥和数据卷凭据。完整 Compose 在未显式提供 `POSTGRES_DB`、`POSTGRES_USER`、`POSTGRES_PASSWORD` 时使用对应的 `DB_NAME`、`DB_USER`、`DB_PASSWORD` 初始化新卷。已有卷不会自动改密。模板密码仅供隔离开发，生产 Compose 仍须显式注入三项 `POSTGRES_*`。
+
+完整 Compose 向后端注入数据库主机和 Redis 地址，PostgreSQL 默认端口为 5432。正式部署请按[部署示例](env.md#按需部署配置)补充 `ADMIN_PUBLIC_URL` 和 `API_PUBLIC_URL` 的实际 HTTPS 地址、会话与跨域配置，并显式关闭开发功能。
+
+完整 Compose 的 Collector 只接收列明的采集参数、目录与内部令牌。新增采集器进程参数时同步检查其服务的 `environment`，避免传入数据库密码、签名密钥或应用主密钥。
+
+「站点与告警」的[系统告警恢复通知](env.md#系统告警恢复通知)从下一次恢复生效。
+
+在「设置 → 系统设置 → 运行参数」保存后，批量限制从下次请求生效。其余参数需重启所有后端实例，单实例完整 Compose 可执行 `docker compose -f docker-compose.full.yml restart backend`。更改容器环境变量需重建相应服务。心跳和失联判定时间变更时需兼顾滚动重启中的新旧实例。上传和 Webhook 请求体上限也受代理约束，仓库部署 Nginx 示例的请求体上限为 20 MB。详见[生效时间](env.md#运行参数)。
+
 ```bash
 cp .env.example .env
 # 在 .env 中设置独立随机的 COLLECTOR_SERVICE_TOKEN（至少 32 字符）
@@ -52,14 +62,14 @@ Collector 在独立构建阶段编译并仅部署生产依赖与 `dist`，运行
 | --- | --- | --- |
 | `<service>-sha-<full-commit>` | 正式版本验证后关联同一 digest | 精确定位已发布的源码提交，不作为候选标签。 |
 | `<service>-main` | 正式版本验证后，仅当前 `origin/main` 顶端可移动 | 跟踪正式版，普通提交不会移动，不用于生产部署。 |
-| `<service>-main-v<version>` | 当前 VERSION 首次通过完整门禁且未正式发布时自动创建，不覆盖已有版本 | 版本与 main 提交绑定的不可变正式引用，例如 `admin-main-v0.3.8`。 |
+| `<service>-main-v<version>` | 当前 VERSION 首次通过完整门禁且未正式发布时自动创建，不覆盖已有版本 | 版本与 main 提交绑定的不可变正式引用，例如 `admin-main-v0.3.9`。 |
 
-`<service>` 为 `backend`、`admin` 或 `collector`。以下以 `0.3.8` 为例，待对应 Release 发布后再拉取。升级前保留上一已验证版本的三个 `image@sha256` 引用用于回滚，不从移动标签推断：
+`<service>` 为 `backend`、`admin` 或 `collector`。以下以 `0.3.9` 为例，待对应 Release 发布后再拉取。从 `0.3.8` 升级时，保留该版本已验证的三个 `image@sha256` 引用，并在回滚前核对[数据库兼容性](DATABASE_ROLLBACK_BOUNDARY.md)。
 
 ```env
-TRADEMIND_BACKEND_IMAGE=ghcr.io/lien0219/trademind:backend-main-v0.3.8
-TRADEMIND_ADMIN_IMAGE=ghcr.io/lien0219/trademind:admin-main-v0.3.8
-TRADEMIND_COLLECTOR_IMAGE=ghcr.io/lien0219/trademind:collector-main-v0.3.8
+TRADEMIND_BACKEND_IMAGE=ghcr.io/lien0219/trademind:backend-main-v0.3.9
+TRADEMIND_ADMIN_IMAGE=ghcr.io/lien0219/trademind:admin-main-v0.3.9
+TRADEMIND_COLLECTOR_IMAGE=ghcr.io/lien0219/trademind:collector-main-v0.3.9
 ```
 
 ```bash
@@ -86,9 +96,9 @@ TRADEMIND_COLLECTOR_IMAGE=ghcr.io/lien0219/trademind@sha256:<collector-manifest-
 P10 预生产使用同一份 Release 的三个应用镜像摘要。
 
 ```env
-P10_API_IMAGE=ghcr.io/lien0219/trademind@sha256:<backend-manifest-digest>
-P10_ADMIN_IMAGE=ghcr.io/lien0219/trademind@sha256:<admin-manifest-digest>
-P10_COLLECTOR_IMAGE=ghcr.io/lien0219/trademind@sha256:<collector-manifest-digest>
+PREPRODUCTION_API_IMAGE=ghcr.io/lien0219/trademind@sha256:<backend-manifest-digest>
+PREPRODUCTION_ADMIN_IMAGE=ghcr.io/lien0219/trademind@sha256:<admin-manifest-digest>
+PREPRODUCTION_COLLECTOR_IMAGE=ghcr.io/lien0219/trademind@sha256:<collector-manifest-digest>
 ```
 
 公开仓库首次生成统一 Package 后，维护者需要在该 Package 的设置中确认可见性为 Public；工作流只使用仓库自带的 `GITHUB_TOKEN` 写入 GHCR，不保存 PAT 或镜像仓库密码。若 Package 仍为私有，拉取前使用具有 `read:packages` 权限的凭据登录 `ghcr.io`。迁移前的三个旧 Package 不会被工作流自动删除，确认不再被部署引用后再由维护者在 GitHub Package 设置中清理。
@@ -142,6 +152,10 @@ TRADEMIND_PRODUCTION_ROLLBACK_APPROVED=yes \
 3. 在 GitHub Package 页面确认旧 Package 不再被部署、回滚或外部脚本引用，并保留必要的历史 Release 记录。
 4. 由维护者在 GitHub Package 设置中手动归档或删除旧 Package；工作流不执行删除操作。
 
+## PostgreSQL 启动迁移
+
+后端镜像内置 [版本化 SQL](MIGRATION_LOCK_DESIGN.md)。升级前保留可恢复的备份，先在隔离环境验证旧库兼容和重启。启动时自动执行，部署无需额外挂载 SQL 或设置新变量。出现 `database_migrate_failed` 时停止切流，核对 `schema_migrations` 和镜像版本。回滚前确认目标版本兼容当前结构并包含所有已登记的迁移文件，应用回滚不会撤销已提交的 SQL。
+
 ## 默认访问地址
 
 | 服务 | 地址 |
@@ -164,21 +178,23 @@ REDIS_PUBLISH_PORT=6379
 
 完整环境变量说明见 [env.md](env.md)。修改 Docker 变量时必须同步唯一模板 `.env.example`、`docker-compose.full.yml`、本文档和 `docs/env.md`。
 
-AI 客服自动回复使用 backend 已有 Redis 服务和独立 ready/processing 队列。`.env` 仅保留队列名和 Worker 并发等基础设施参数；消息同步、自动回复总开关和轮询间隔在 Admin「客服 / AI 自动回复」中管理并默认关闭。上线前先检查 `/health` 的 `customerAutoReplyQueue`：Redis、客服消息同步 Worker、轮询调度器和自动回复消费者必须均可用，再验证平台客服 Provider 的收取与发送契约、AI Provider 和店铺授权，最后在页面开启总开关并逐店确认开启。
+AI 客服自动回复使用 backend 已有 Redis 服务和独立 ready/processing 队列。队列名可在部署时覆盖，Worker 并发可在后台「运行参数」维护。消息同步、自动回复总开关和轮询间隔在 Admin「客服 / AI 自动回复」中管理并默认关闭。上线前先检查 `/health` 的 `customerAutoReplyQueue`：Redis、客服消息同步 Worker、轮询调度器和自动回复消费者必须均可用，再验证平台客服 Provider 的收取与发送契约、AI Provider 和店铺授权，最后在页面开启总开关并逐店确认开启。
 
-运营任务中心的真实抖店能力默认保持 `P10_CURRENT_ALLOWED_LEVEL=L0`。经独立发布工单批准的 L3 只允许人工审核后的 `save_as_platform_draft`：必须同时启用 P10 Provider/网络/凭据/草稿写/Worker 开关、`PRODUCT_PUBLISH_QUEUE_ENABLED=true` 和 `WORKER_REAPER_ENABLED=true`，自动业务重试与库存 mutation 必须关闭，并在生产控制面完成单租户、单白名单店铺、两名不同管理员分别承担 Owner/Technical Lead 审批、active 灰度和 provider/tenant/shop/write kill switch 放行。部署、迁移、备份恢复、回滚、CI、真实凭据和真实平台人工验收完成前，不得把代码部署描述为已上线。
+运营任务中心的真实抖店能力默认保持 `PLATFORM_CAPABILITY_LEVEL=L0`。经独立发布工单批准的 L3 只允许人工审核后的 `save_as_platform_draft`：必须同时启用平台 Provider/网络/凭据/草稿写/Worker 开关、`PRODUCT_PUBLISH_QUEUE_ENABLED=true` 和 `WORKER_REAPER_ENABLED=true`，自动业务重试与库存 mutation 必须关闭，并在生产控制面完成单租户、单白名单店铺、两名不同管理员分别承担 Owner/Technical Lead 审批、active 灰度和 provider/tenant/shop/write kill switch 放行。部署、迁移、备份恢复、回滚、CI、真实凭据和真实平台人工验收完成前，不得把代码部署描述为已上线。
 
 P5-V 可观测性默认使用 `OTEL_EXPORTER_OTLP_PROTOCOL=http/json`。Docker 本地试用不配置真实 telemetry backend 时，`OTEL_EXPORTER_OTLP_ENDPOINT` 保持为空并在 Admin 显示“未配置导出后端”；不要把 Mock Collector 验证写成生产 collector 已上线。
 
 生产指标入口采用 Nginx 与 Gin 双层限制。`deploy/nginx/trademind.conf` 必须保留精确的 `location = /internal/metrics`，先写监控网段的 `allow`，最后 `deny all`；同一网段同步到 `METRICS_ALLOWLIST_CIDRS`。`HTTP_TRUSTED_PROXY_CIDRS` 只填写实际反向代理地址，不能填写全网段。修改后先执行 `nginx -t`，再从允许网段验证抓取成功，并从公网地址和伪造 `X-Forwarded-For` 请求验证返回 403。
 
-P7 性能数据集与负载测试只能在隔离 `APP_ENV=performance` 环境执行；普通 Docker 试用与生产部署必须保持 `PERFORMANCE_TEST_MODE=false`、`ALLOW_PERFORMANCE_DATASET=false`，不得把隔离压测描述为真实生产容量验证。
+日常部署请从根目录 `.env` 移除[测试资源和压测参数](env.md#测试资源)。完整 Compose 不再显式转发测试店铺绑定、演示兜底和性能诊断变量，但仍会通过 `env_file` 加载已有的 `.env`。负载测试只在隔离的 `APP_ENV=performance` 环境执行，测试结果不能作为生产容量证明。
 
 ## 安全配置
 
 生产环境或公网部署前必须修改：
 
-- `JWT_SECRET`
+- `JWT_SECRET`（生产至少 32 字符）
+- `PAGINATION_CURSOR_SIGNING_KEY`（生产必填，使用独立密钥）
+- `REDIS_PASSWORD`（生产 Compose 必填，内置开发 Redis 默认无密码）
 - `APP_MASTER_KEY`
 - `ADMIN_BOOTSTRAP_PASSWORD`
 - `COLLECTOR_SERVICE_TOKEN`（backend 与 Collector 使用同一个至少 32 字符的独立随机值）
@@ -229,14 +245,7 @@ docker compose -f docker-compose.full.yml down -v
 
 ## 默认管理员
 
-默认管理员由 `.env` 中的以下变量决定：
-
-```env
-ADMIN_BOOTSTRAP_EMAIL=admin@example.com
-ADMIN_BOOTSTRAP_PASSWORD=admin123456
-```
-
-首次登录后请尽快修改密码。生产环境不要使用示例密码。
+空库首次启动时，在 `.env` 中填写 `ADMIN_BOOTSTRAP_EMAIL` 或 `ADMIN_BOOTSTRAP_PHONE`。使用独立的强密码设置 `ADMIN_BOOTSTRAP_PASSWORD`，生产至少 12 个字符。已有账号请通过后台更改密码，升级保留原有恢复身份。
 
 ## 与本地开发 Compose 的区别
 
@@ -255,7 +264,7 @@ CI 会执行轻量 Docker 配置检查：
 
 ```bash
 bash scripts/release/validate-image-version.sh
-docker compose -f docker-compose.full.yml config
+docker compose -f docker-compose.full.yml config --quiet
 ```
 
 本地修改镜像版本、Dockerfile、Compose 或 `.env.example` 后，建议先执行同样命令确认版本格式、语法和变量引用正确。真实多架构构建与 GHCR 推送由 `Container Images` 工作流执行。
@@ -263,7 +272,7 @@ docker compose -f docker-compose.full.yml config
 
 P10 maps pre-production to the existing `staging` profile and uses the separate `trademind-preproduction` Compose project. It does not reuse `docker-compose.yml`, `docker-compose.full.yml`, or production resources.
 
-On first setup, copy `.env.example` to `.env` on the target host. Set `APP_ENV=staging` and fill the host, database, Redis and recovery identities from [the pre-production configuration contract](env.md#p10-pre-production-contract). Use the backend, Admin and Collector digests from one Release. Set the `PREPRODUCTION_*` secrets through the host's secret source.
+On first setup, copy `.env.example` to `.env` on the target host. Set `APP_ENV=staging`, then supply the host, database, Redis, session, safety and recovery settings in [the pre-production configuration contract](env.md#独立预生产). Preflight requires explicit assignments. Use the backend, Admin and Collector digests from one Release. Set the `PREPRODUCTION_*` secrets through the host's secret source.
 
 ```bash
 node scripts/preproduction-preflight.mjs --mode config
@@ -271,13 +280,13 @@ bash deploy/scripts/deploy-preproduction.sh --dry-run
 bash deploy/scripts/deploy-preproduction.sh
 ```
 
-The dry run checks the configuration Compose will inject. Deployment verifies the role, revision and version of each pulled image before starting services. The readiness check verifies `/health/ready`, Admin's proxy to the API and the authenticated Collector connection. Only Admin exposes a host port. Point the pre-production HTTPS reverse proxy at `127.0.0.1:${P10_ADMIN_BIND_PORT:-18000}` and use the same HTTPS origin for `ADMIN_PUBLIC_URL` and `API_PUBLIC_URL` with that proxy. The `/api/` prefix goes through the Admin image's built-in proxy.
+The dry run checks the configuration Compose will inject. Deployment verifies the role, revision and version of each pulled image before starting services. The readiness check verifies `/health/ready`, Admin's proxy to the API and the authenticated Collector connection. Only Admin exposes a host port. Point the pre-production HTTPS reverse proxy at `127.0.0.1:${PREPRODUCTION_ADMIN_BIND_PORT:-18000}` and use the same HTTPS origin for `ADMIN_PUBLIC_URL` and `API_PUBLIC_URL` with that proxy. The `/api/` prefix goes through the Admin image's built-in proxy.
 
 Use the [manual acceptance checklist](PRODUCTION_MANUAL_ACCEPTANCE_CHECKLIST.md) to record the independent host, TLS ingress, operational credentials, service checks, deployment and teardown in the release work order.
 
-The full-stack development Compose explicitly passes the P10 L0 variables listed in [`env.md`](env.md). It rejects non-L0 and all real Provider/network/credential/read, mutation, Worker, and automatic-retry flags. It is only suitable for repository-side/manual fixture checks and must not be treated as the independent pre-production environment.
+The full-stack development Compose keeps [platform controls](env.md#旧变量兼容) at L0 by default. The backend rejects real capabilities at L0. It is only suitable for repository-side/manual fixture checks and must not be treated as the independent pre-production environment.
 
-`bash deploy/scripts/backup-preproduction.sh` writes a PostgreSQL custom-format dump, a SHA-256 sidecar and metadata. Copy the three files together for recovery. `bash deploy/scripts/restore-preproduction.sh <verified.dump>` verifies the selected dump and restores it into an explicitly named new pre-production database. For application rollback, set all three `P10_PREVIOUS_*_IMAGE` references and confirm database compatibility with `P10_ROLLBACK_MIGRATION_COMPATIBLE=true`. `bash deploy/scripts/rollback-preproduction.sh --dry-run` validates the references. `bash deploy/scripts/rollback-preproduction.sh` starts the previous application images and retains the database and data volumes.
+`bash deploy/scripts/backup-preproduction.sh` writes a PostgreSQL custom-format dump, a SHA-256 sidecar and metadata. Copy the three files together for recovery. `bash deploy/scripts/restore-preproduction.sh <verified.dump>` verifies the selected dump and restores it into an explicitly named new pre-production database. For application rollback, set all three `PREPRODUCTION_PREVIOUS_*_IMAGE` references and confirm database compatibility with `PREPRODUCTION_ROLLBACK_MIGRATION_COMPATIBLE=true`. `bash deploy/scripts/rollback-preproduction.sh --dry-run` validates the references. `bash deploy/scripts/rollback-preproduction.sh` starts the previous application images and retains the database and data volumes.
 
 ## MCP（可选）
 

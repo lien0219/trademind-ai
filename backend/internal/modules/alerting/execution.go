@@ -42,6 +42,10 @@ type AlertDelivery struct {
 
 func (AlertDelivery) TableName() string { return "alert_deliveries" }
 
+func deliveryKey(alertID, channel, status string) string {
+	return alertID + ":" + channel + ":" + status
+}
+
 // AlertEvaluationRun records periodic rule evaluation evidence.
 type AlertEvaluationRun struct {
 	ID             string `gorm:"primaryKey;size:36"`
@@ -177,7 +181,7 @@ func (s *Service) enqueueAndSend(ctx context.Context, ev AlertEvent, n AlertNoti
 			Channel:        name,
 			Status:         DeliveryPending,
 			Attempt:        0,
-			IdempotencyKey: ev.ID + ":" + name + ":" + ev.Status,
+			IdempotencyKey: deliveryKey(ev.ID, name, ev.Status),
 			SafePayload:    sanitizeDetails(n.Summary + "\n" + n.SafeDetails),
 			NextRunAt:      time.Now().UTC(),
 		}
@@ -212,7 +216,13 @@ func (s *Service) DeliverPending(ctx context.Context, limit int) error {
 			_ = s.DB.WithContext(ctx).Save(&row).Error
 			continue
 		}
-		n := AlertNotification{AlertID: row.AlertID, RuleID: row.RuleID, Status: StatusFiring, SafeDetails: row.SafePayload}
+		// The event may have changed since enqueue. Use the original notification
+		// status encoded in the persisted key, including on delayed retries.
+		status := StatusFiring
+		if row.IdempotencyKey == deliveryKey(row.AlertID, row.Channel, StatusResolved) {
+			status = StatusResolved
+		}
+		n := AlertNotification{AlertID: row.AlertID, RuleID: row.RuleID, Status: status, SafeDetails: row.SafePayload}
 		if err := ch.Send(ctx, n); err != nil {
 			row.Status = DeliveryFailed
 			row.Attempt++

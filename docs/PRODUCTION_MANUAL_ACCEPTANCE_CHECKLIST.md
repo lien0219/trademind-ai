@@ -84,8 +84,8 @@ Run only on an independent pre-production or explicitly approved production targ
 - [ ] Confirm source HEAD/image, CI checks, migration backup, isolated restore, application rollback and rollback ownership are recorded in the release work order.
 - [ ] Confirm the database contains at most one enabled tenant/shop allowlist and the selected shop is an active, authorized `douyin_shop` owned by that tenant.
 - [ ] Confirm one active gray policy for the same shop with `maxSku<=100`, approved by two different administrators acting as Owner and Technical Lead.
-- [ ] Confirm `P10_CURRENT_ALLOWED_LEVEL=L3`, real Provider/network/credential/product-draft-write/Worker flags are true, `PRODUCT_PUBLISH_QUEUE_ENABLED=true`, and `WORKER_REAPER_ENABLED=true`.
-- [ ] Confirm `P10_AUTOMATIC_RETRY_ENABLED=false`, `P10_INVENTORY_MUTATION_ENABLED=false`, and no online-publish setting is enabled.
+- [ ] Confirm `PLATFORM_CAPABILITY_LEVEL=L3`, real Provider/network/credential/product-draft-write/Worker flags are true, `PRODUCT_PUBLISH_QUEUE_ENABLED=true`, and `WORKER_REAPER_ENABLED=true`.
+- [ ] Confirm `PLATFORM_AUTOMATIC_RETRY_ENABLED=false`, `PLATFORM_INVENTORY_MUTATION_ENABLED=false`, and no online-publish setting is enabled.
 - [ ] Keep provider, tenant, shop and write kill switches active until the final go/no-go; release only the approved scope and leave the read switch independent.
 - [ ] Create the task from the operation-task center for one eligible product. Confirm product/shop/SKU/mapping/request snapshots are frozen and no platform request occurs before approval.
 - [ ] Approve the exact draft version and payload hash, then execute once. Confirm a duplicate request/idempotency key does not create another downstream task or platform draft.

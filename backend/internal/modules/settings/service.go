@@ -22,8 +22,11 @@ import (
 
 // Service orchestrates settings persistence and encryption.
 type Service struct {
-	DB        *gorm.DB
-	Encrypter *encrypt.Service
+	DB                   *gorm.DB
+	Encrypter            *encrypt.Service
+	Runtime              RuntimeLimits
+	CollectorDefaults    map[string]string
+	AlertRecoveryDefault bool
 }
 
 // List returns all settings with sensitive values masked when encrypted.
@@ -99,6 +102,12 @@ func (s *Service) PutBulkTx(tx *gorm.DB, items []PutItem) error {
 	if s == nil || tx == nil {
 		return fmt.Errorf("settings: transaction unavailable")
 	}
+	if err := validateAlertRecoveryChanges(items); err != nil {
+		return err
+	}
+	if err := s.validateRuntimeChanges(tx, items); err != nil {
+		return err
+	}
 	// Acquire the group lock before touching any individual setting. A row
 	// lock alone cannot serialize the first INSERT with a threshold update.
 	for _, it := range items {
@@ -153,7 +162,11 @@ func (s *Service) putOne(tx *gorm.DB, it PutItem) error {
 	}
 	tenant := it.TenantID
 	valType := strings.TrimSpace(it.ValueType)
-	if valType == "" {
+	if gk == runtimeGroup {
+		valType = "number"
+	} else if gk == "system" && ik == alertRecoveryKey {
+		valType = "boolean"
+	} else if valType == "" {
 		valType = "string"
 	}
 

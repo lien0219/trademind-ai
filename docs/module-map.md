@@ -22,6 +22,7 @@
 | 改动类型 | 必须检查 / 同步 |
 | --- | --- |
 | 环境变量 | `.env.example`、`docker-compose.yml`、`docker-compose.full.yml`、`docs/env.md`、`docs/development.md`、`docs/docker-deployment.md` |
+| 后台运行参数 | `backend/internal/config` 的部署默认值 → `settings/runtime_limits.go` 的数值白名单与校验 → `cmd/server/main.go` 在路由与 Worker 初始化前加载。会话和锁定策略查 `config/auth_config.go`、`auth/jwt_access.go`、`auth/session_service.go`、`auth/login_guard.go`，部署限制只可收紧。批量请求另查 `collect`、`productpublish`。心跳与超时回收查 `worker`、`taskreaper`，单次扫描时限查 `taskcenter/alert_scan_worker.go`，入站请求大小查 `api/router.go`、`webhook`。抖店读取与离线授权查 `api/production_routes.go`、`inventoryread`、`platformcredential`。管理端入口为 `admin/src/pages/Settings/System`、`Settings/Collector`、`services/settings.ts`，契约见 `docs/api.md` 与 `docs/env.md` |
 | 启动命令 / pnpm 脚本 | `package.json`、`README.md`、`README.en.md`、`docs/development.md`、`.github/workflows/*.yml` |
 | Docker 部署 / 镜像发布 | `deploy/IMAGE_VERSION`、`docker-compose.full.yml`、`deploy/production/compose.yml`、`deploy/scripts/deploy-production.sh`、`backend/internal/health`、`backend/internal/database/migration_lock.go`、服务 Dockerfile、`.env.example`、`docs/env.md`、`docs/docker-deployment.md`、`scripts/release/validate-image-version.sh`、`scripts/release/validate-release-version.mjs`、`scripts/release/resolve-release-intent.mjs`、`scripts/release/verify-oci-image.mjs`、`scripts/release/verify-image-attestations.mjs`、`tests/workflow/{container-images,verify-oci-image}.test.ts`、`.github/workflows/docker.yml`、`.github/workflows/container-images.yml`、`.github/workflows/release.yml` |
 | MCP 服务与授权 | `backend/internal/modules/mcp`（工具目录、JSON Schema、租户授权、OAuth、审计与确认）、`backend/internal/api/mcp.go`、`api/mcp_review.go`、`collect/service.go`、`api/router.go`、`database/migrate.go`、`backend/cmd/mcpstdio`、`admin/src/pages/Tenant/MCP`、`services/mcp.ts`、`i18n/mcpTranslations.ts`、`tests/contracts`、`admin/e2e/specs/tenant-management.spec.ts`、[接入指南](mcp.md)；新增工具须核对权限、返回白名单、流程依赖、默认禁用与业务写入边界。 |
@@ -39,7 +40,7 @@
 | 管理端控件与操作布局 | `admin/src/constants/layoutTokens.ts` → `theme/themeConfig.ts`、`app.tsx`；`global.less` 引入 `components/ui/filters.less`。列表用 `TmProTable.filterBar`，独立筛选行用 `Space wrap` + `tm-filter-fields`。`ActionBar`、`OperationToolbar` 和表格 `option` 列默认右对齐；左侧信息放 `context`，表单内独立操作用 `tm-action-space`。回归入口：`TmProTable.test.tsx`、`order-profits.spec.ts`、`tenant-management.spec.ts`。 |
 | 企业配置与个人偏好布局 | `Tenant/BusinessSettings`、`Tenant/PersonalPreferences`、`TmPageContainer`、`SectionCard`、`layoutTokens`、`admin/e2e/specs/tenant-management.spec.ts` / `localization.spec.ts`；页头与正文共用居中内容轨道，栅格必须铺满可用宽度，避免自动外边距导致收缩；检查五档视口及 1920 / 2560px 宽屏、控件最小可读宽度、标题栏上下净空与状态 / 历史操作对齐、提示与操作区间距；保留配置字段、版本、导入预览、权限与保存行为。 |
 | 六语言与个人显示偏好 | `admin/src/i18n`、`components/LocaleBoundary`、`app.tsx`、`AppTopNav`、`Tenant/PersonalPreferences`、`utils/formatTime.ts`、`services/request.ts`、`tenantconfig/schema.go` / `personal.go`、`admin/e2e/specs/localization.spec.ts`、严格 i18n 审计；检查六语言资源、插值、热切换与持久化、过期租户响应、日期格式与时区、原始币种及 API 原始错误原因。翻译不能改变改密/预检/幂等分支；局部字典通过不能代表全站严格审计通过。 |
-| 数据库模型 / 自动迁移 | `backend/internal/modules/**/model`、`backend/internal/database`、`docs/architecture.md`、`docs/PROGRESS.md` |
+| 数据库模型 / 自动迁移 | 新的 PostgreSQL 变更按序追加到 `backend/migrations/*.sql`。启动与旧库兼容见 `backend/internal/database`，同步业务模型、`backend/internal/testing/integration/database_migration_test.go` 和[迁移规则](MIGRATION_LOCK_DESIGN.md)。 |
 | Admin 翻译与首屏 | `admin/.umirc.ts`、`src/i18n/{translationCatalog,dictionaries}.ts`、`src/favicon.png`、`src/hooks/useImageProviders.ts`。核对 `dictionaries.test.ts`、`admin/scripts/i18n-audit.mjs`、`product-draft-navigation.spec.ts` 和[冷载口径](DASHBOARD_OVERVIEW_DESIGN.md#前端)。 |
 | 库存投递与核对 | 查 `inventory/{service,batch_progress,lease,run_worker,worker_consumer}.go`、`pkg/taskqueue/reliable.go`、`pkg/tasklease/lease.go`、`taskcenter/{mapper,service_commands,service_list}.go`、`orderexception/{page,handler}.go`、`admin/src/utils/inventorySyncResult.tsx` 和 `pages/Inventory/SyncTasks`。先读[人工核对顺序](TASK_RELIABILITY_DESIGN.md#诊断与计数)。覆盖 `alerts_list_test.go`、`sync_worker_retry_postgres_test.go` 和 `inventory-center.spec.ts`。 |
 | 隔离计划与账本成本 | `internal/testing/integration/{read_plan_test,inventory_postgres_integration_test}.go`、`inventory/{stock_settings_batch,alert_scope}.go`、`procurement/payable_service.go`、`settlement/receivable_service.go`、`cashflow/{service,analysis,snapshot}.go`。按[计划核验口径](DASHBOARD_OVERVIEW_DESIGN.md#计划和任务窗口的核验)对照命中数、扫描与汇总范围。 |
@@ -73,6 +74,7 @@
 | Image Provider | 图片任务、队列、settings.image、任务页面、`docs/provider.md` |
 | Platform Provider | 店铺授权、Token 加密、平台配置、订单/库存/客服调用方、`docs/provider.md`、`SECURITY.md` |
 | AI 客服自动回复 | `customerchat` tenant setting/policy/run model、`customersync` 动态轮询与入站触发、独立 Redis Worker、平台客服 Provider、AI Prompt/Gateway、失败事件、操作日志、Admin 运行设置与店铺策略页、`.env.example`、`docs/env.md`、`docs/CUSTOMER_AI_REPLY_SUGGESTION_DESIGN.md` |
+| 系统告警恢复通知 | `config/observability_config.go` 提供部署默认值，`settings/alert_recovery.go` 读取全局 `system.alert_recovery_enabled`。核对 `cmd/server/main.go` 与 `internal/api/router.go` 注入、`alerting.Service.Resolve` 和 `alerting/execution.go` 的投递状态。Admin 入口为 `Settings/System/generalSettings.ts` 与「站点与告警」。外部任务通知独立使用 `alert_notify` |
 | 告警中心 / 外部通知 | 业务告警 `backend/internal/modules/taskcenter`、系统告警 `backend/internal/modules/alerting`、settings `alert_notify`、Admin `TaskCenter/Alerts`、可观测性概览、`adminperm`、`docs/api.md` |
 | 可观测性 / 指标入口 / SLO | `backend/internal/pkg/metrics` 结构化快照、`backend/internal/modules/alerting` 窗口告警、`backend/internal/modules/observabilitymod` 概览与 SLO、可信代理/CIDR 配置、`deploy/nginx/*.conf`、Admin `Ops/Observability`、API 契约、`.env.example`、`docs/env.md`、`docs/docker-deployment.md` |
 | 数据库备份 / 灾难恢复 | 云数据库自动备份、加密、保留、PITR 与告警，运维平台隔离恢复演练、RPO/RTO 证据和审批；TradeMind 仅保留 `docs/DISASTER_RECOVERY_PLAN.md`、数据库回滚边界、部署级预生产脚本与人工验收门槛，不提供 Admin/API 管理能力 |
@@ -108,6 +110,8 @@
 
 - 部署级固定配置：进入唯一模板 `.env.example`，Docker 需要时同步 Compose。
 - 可变业务配置：优先进入 settings 表和后台设置页。
+- 扩展运行参数时核对真实消费点、`runtimeBindings`、`runtimeSections`、六语言、范围与继承回归。批量上限还要核对采集来源目录和刊登目标响应。不得将完整 Config 序列化给前端。
+- 修改平台环境变量别名时同步 `config/production_capability_config.go`、三份应用 Compose、`scripts/preproduction-contract.mjs`、`tests/workflow/preproduction.test.ts` 和 [预生产清单](env.md#独立预生产)。预检核对实际注入值，保留旧名兼容与冲突拒绝。
 - 敏感业务配置：存库时必须 AES-GCM 加密，前端展示必须脱敏。
 
 ## 文档联动

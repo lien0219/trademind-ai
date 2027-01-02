@@ -10,6 +10,7 @@ import (
 	"github.com/google/uuid"
 
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/response"
 	"gorm.io/gorm"
@@ -49,7 +50,8 @@ func (h *Handler) ListProviders(c *gin.Context) {
 		response.Fail(c, 500, response.CodeInternalError, "collect unavailable")
 		return
 	}
-	out := h.Svc.collectProviderCatalog(c.Request.Context())
+	tenantID, _ := adminperm.TenantIDFromGin(c)
+	out := h.Svc.collectProviderCatalog(c.Request.Context(), tenantID)
 	response.OK(c, out)
 }
 

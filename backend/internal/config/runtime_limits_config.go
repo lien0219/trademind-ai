@@ -37,12 +37,10 @@ type RuntimeLimitsConfig struct {
 	RateLimitMode             string
 	RateLimitRedisPrefix      string
 	RateLimitFailMode         string
-	RateLimitLocalFallback    bool
 	RateLimitPolicyVersion    string
 	CacheEnabled              bool
 	CacheDefaultTTLSeconds    int
 	CacheMaxEntries           int
-	CacheSingleflightEnabled  bool
 	ExportBatchSize           int
 	ExportMaxRows             int
 	ExportMaxBytes            int
@@ -86,12 +84,10 @@ func loadRuntimeLimitsConfig(appEnv string) RuntimeLimitsConfig {
 		RateLimitMode:             strings.ToLower(strings.TrimSpace(firstNonEmpty(getenv("RATE_LIMIT_MODE"), "local"))),
 		RateLimitRedisPrefix:      strings.TrimSpace(firstNonEmpty(getenv("RATE_LIMIT_REDIS_PREFIX"), "trademind:ratelimit")),
 		RateLimitFailMode:         strings.ToLower(strings.TrimSpace(firstNonEmpty(getenv("RATE_LIMIT_FAIL_MODE"), "closed"))),
-		RateLimitLocalFallback:    envBool(getenv("RATE_LIMIT_LOCAL_FALLBACK"), true),
 		RateLimitPolicyVersion:    strings.TrimSpace(firstNonEmpty(getenv("RATE_LIMIT_POLICY_VERSION"), "p7-default-v1")),
 		CacheEnabled:              envBool(getenv("CACHE_ENABLED"), true),
 		CacheDefaultTTLSeconds:    atoiOrDefault(getenv("CACHE_DEFAULT_TTL_SECONDS"), 300),
 		CacheMaxEntries:           atoiOrDefault(getenv("CACHE_MAX_ENTRIES"), 10000),
-		CacheSingleflightEnabled:  envBool(getenv("CACHE_SINGLEFLIGHT_ENABLED"), true),
 		ExportBatchSize:           atoiOrDefault(getenv("EXPORT_BATCH_SIZE"), 500),
 		ExportMaxRows:             atoiOrDefault(getenv("EXPORT_MAX_ROWS"), 100000),
 		ExportMaxBytes:            atoiOrDefault(getenv("EXPORT_MAX_BYTES"), 104857600),

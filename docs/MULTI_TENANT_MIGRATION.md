@@ -1,10 +1,10 @@
 # TradeMind 多租户数据库迁移
 
-更新时间：2026-10-25。迁移由 `backend/internal/database` 启动流程执行。生产执行前必须按本文完成备份与预演；本地测试成功不表示生产迁移已获准或已演练。
+更新时间：2027-01-02。迁移由 `backend/internal/database` 启动流程执行。生产执行前必须按本文完成备份与预演；本地测试成功不表示生产迁移已获准或已演练。
 
 ## Schema 和回填
 
-迁移扩展 `tenants`、`tenant_memberships`、`tenant_invitations`、`platform_operators` 等模型，并为已有业务任务、文件、导出及 AI 批次等租户记录使用当前模型需要的 `tenant_id` 和索引。实现沿用 GORM AutoMigrate 及当前数据库启动顺序，没有新增独立版本化 SQL migration 框架。
+迁移扩展 `tenants`、`tenant_memberships`、`tenant_invitations`、`platform_operators` 等模型，并为已有业务任务、文件、导出及 AI 批次等租户记录使用当前模型需要的 `tenant_id` 和索引。首次接入时保留原有 GORM 建表与历史回填顺序。完成登记后，新的 PostgreSQL 变更按[版本化 SQL 迁移规则](MIGRATION_LOCK_DESIGN.md)执行。
 
 回填原则：
 
