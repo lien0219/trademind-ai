@@ -83,7 +83,7 @@ export const OPERATION_ADAPTER_MODE_LABELS: Record<string, string> = {
 export const OPERATION_RESULT_TYPE_LABELS: Record<string, string> = {
   local_draft: '本地草稿',
   mock_draft: '模拟草稿',
-  sandbox_fixture: '沙箱夹具',
+  sandbox_fixture: '沙箱测试数据',
   platform_draft: '平台草稿',
   result_unknown: '结果待核对',
 };

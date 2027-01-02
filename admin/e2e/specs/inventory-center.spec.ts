@@ -255,7 +255,8 @@ test.describe('@smoke inventory submission safety', () => {
     await page.keyboard.press('Escape');
     await expect(drawer).toBeHidden();
     await page.locator('#batchId').fill('batch-b');
-    await page.getByRole('button', { name: /^查\s*询$/ }).click();
+    // The loading icon can still prefix the accessible name after the list has rendered.
+    await page.getByRole('button').filter({ hasText: /^查\s*询$/ }).click();
     await expect(page.getByRole('row').filter({ hasText: 'batch-b' })).toBeVisible();
     await page.goBack();
     await expect(page.locator('#batchId')).toHaveValue('batch-a');

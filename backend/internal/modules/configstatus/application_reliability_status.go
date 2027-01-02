@@ -3,10 +3,9 @@ package configstatus
 import "context"
 
 const (
-	StatusIntegrated          = "已接入"
-	StatusImplemented         = "已实现"
-	StatusAwaitingPlatform    = "等待真实平台适配"
-	StatusAwaitingFinalAccept = "等待最终环境验收"
+	StatusIntegrated       = "已接入"
+	StatusImplemented      = "已实现"
+	StatusAwaitingPlatform = "等待真实平台适配"
 )
 
 func (s *Service) aiTextApplyIdempotencyItem(ctx context.Context) Item {
@@ -124,11 +123,10 @@ func (s *Service) customerSyncWorkerLeaseItem(ctx context.Context) Item {
 func (s *Service) allWorkersLeaseItem(ctx context.Context) Item {
 	return Item{
 		Key:         "p22_all_workers_lease_coverage",
-		Title:       "全部生产 Worker 租约覆盖率",
+		Title:       "后台任务写入保护",
 		Status:      StatusIntegrated,
-		Summary:     "ordersync / inventory / productpublish / collect / imagetask / customersync 均已接入任务行级租约",
-		ImpactScope: "生产异步任务可靠性",
-		NextAction:  StatusAwaitingFinalAccept,
+		Summary:     "订单、库存、刊登、采集、图片和客服同步任务只允许当前执行进程写入结果。",
+		ImpactScope: "后台任务结果",
 		SettingsURL: "/settings/config-status",
 	}
 }

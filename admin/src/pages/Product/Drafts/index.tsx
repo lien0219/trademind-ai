@@ -14,7 +14,6 @@ import {
   ShopOutlined,
 } from '@ant-design/icons';
 import { ModalForm, ProFormText, ProFormTextArea } from '@ant-design/pro-components';
-import DouyinE2EPrecheckBanner from '@/components/platform/DouyinE2EPrecheckBanner';
 import { EmptyState, OperationToolbar, TmPageContainer, TmProTable as ProTable } from '@/components/ui';
 import type { ActionType, ProColumns, ProFormInstance } from '@ant-design/pro-components';
 import { formatDateTime } from '@/utils/formatTime';
@@ -616,7 +615,6 @@ export default function ProductDraftsPage() {
           <Button icon={<MoreOutlined />}>{tr("更多")}</Button>
         </Dropdown>
       </OperationToolbar>
-      <DouyinE2EPrecheckBanner blockedByCredentials compact />
       <KeywordSafetyHint visible={showSensitiveHint} />
       {(urlState.updatedFrom || urlState.updatedTo) && (
         <Tag closable onClose={() => setUrlState({ updatedFrom: undefined, updatedTo: undefined, page: undefined })}>

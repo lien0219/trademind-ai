@@ -483,8 +483,8 @@ func (s *Service) douyinCredentialItem(ctx context.Context) Item {
 		Key:         "douyin_credential",
 		Title:       "抖店凭证",
 		SettingsURL: "/settings/platforms?platform=douyin_shop",
-		NextAction:  "配置抖店开放平台应用并完成店铺 OAuth 授权",
-		ImpactScope: "真实抖店 E2E、平台草稿创建、订单/库存同步；缺失时仅可本地 Demo 与前置检查",
+		NextAction:  "核对抖店应用凭证和店铺授权",
+		ImpactScope: "抖店平台草稿、订单同步和库存同步",
 	}
 	plain, err := s.group(ctx, "platform_douyin_shop")
 	if err != nil {
@@ -494,7 +494,7 @@ func (s *Service) douyinCredentialItem(ctx context.Context) Item {
 	appKey := strings.TrimSpace(plain["app_key"])
 	if appKey == "" {
 		it.Status = StatusAwaitingCredential
-		it.Summary = "抖店 App Key 未配置"
+		it.Summary = "未配置抖店应用 Key"
 		return it
 	}
 	var authed int64
@@ -511,11 +511,12 @@ func (s *Service) douyinCredentialItem(ctx context.Context) Item {
 	}
 	if authed > 0 {
 		it.Status = StatusConfigured
-		it.Summary = fmt.Sprintf("应用已配置；已授权店铺 %d 家", authed)
+		it.Summary = fmt.Sprintf("已授权 %d 家抖店店铺", authed)
+		it.NextAction = ""
 		return it
 	}
 	it.Status = StatusAwaitingCredential
-	it.Summary = "应用已配置；尚无已授权抖店店铺"
+	it.Summary = "尚无已授权的抖店店铺"
 	return it
 }
 
@@ -536,7 +537,7 @@ func (s *Service) platformPublishItem(ctx context.Context) Item {
 		return it
 	}
 	it.Status = StatusConfigured
-	it.Summary = "平台刊登功能已开启（真实 E2E 需人工验收）"
+	it.Summary = "平台刊登功能已开启"
 	return it
 }
 

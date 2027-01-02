@@ -1,6 +1,6 @@
 # TradeMind 多租户安全控制
 
-更新时间：2026-10-25。生产安全结论及未完成项见[多租户验收](MULTI_TENANT_ACCEPTANCE.md)。
+功能签收见[维护状态](PROGRESS.md#功能人工验收)。独立安全审查与生产放行见[多租户验收](MULTI_TENANT_ACCEPTANCE.md)。
 
 ## 授权边界
 
@@ -14,7 +14,7 @@
 
 租户切换签发新 Session 并撤销旧 Session/Refresh Token。membership 的角色、状态、店铺授权发生变化时撤销该身份的相关会话凭据；禁用、移除、离开租户以及租户暂停也必须立即使旧凭据失效。最后一位 active tenant admin 的降权、移除、禁用或退出在事务内拒绝。平台管理员状态、租户状态、成员状态和 Session 状态分别维护。
 
-邀请 Token 以摘要保存，设过期时间，接受时在事务中锁定并验证状态、租户可用性、认证邮箱和目标角色，再创建/激活 membership 和店铺权限；重复接受、取消后接受、过期接受或邮箱不匹配必须失败。邮件不会由此 API 发送。
+邀请 Token 以摘要保存，设过期时间，接受时在事务中锁定并验证状态、租户可用性、认证邮箱和目标角色，再创建/激活 membership 和店铺权限；重复接受、取消后接受、过期接受或邮箱不匹配必须失败。创建邀请时可发送邮件，交付与接受状态须分别核对。
 
 ## 后台任务与文件
 
@@ -30,15 +30,10 @@
 
 ## 回归覆盖
 
-已有回归位于 `backend/internal/modules/auth/tenant_test.go`、`tenantmgmt/*_test.go`、`adminperm/*_test.go`、`middleware/jwt_test.go`、`tasktenant/*_test.go`、业务 worker 的租户测试、`backend/internal/testing/integration/database_migration_test.go`、Admin 租户服务与 E2E、`tests/contracts`。本次增加可切换租户列表测试，验证只显示 active membership 且 tenant active。
+已有回归位于 `backend/internal/modules/auth/tenant_test.go`、`tenantmgmt/*_test.go`、`adminperm/*_test.go`、`middleware/jwt_test.go`、`tasktenant/*_test.go`、业务 worker 的租户测试、`backend/internal/testing/integration/database_migration_test.go`、Admin 租户服务与 E2E、`tests/contracts`。可切换租户列表应验证普通成员及其租户均处于 active 状态。
 
-不得用前端隐藏代替服务端授权，不得以放宽现有 RBAC、增加测试 skip 或全局 tenant fallback 来修复失败。完整风险覆盖状态见[验收矩阵](MULTI_TENANT_ACCEPTANCE.md)。
+不得用前端隐藏代替服务端授权，不得以放宽现有 RBAC、增加测试 skip 或全局 tenant fallback 来修复失败。相关变更按[多租户用例](MULTI_TENANT_ACCEPTANCE.md#功能与隔离复查)复查。
 
 ## 剩余风险
 
-- 没有本轮深度安全扫描的有效 scan ID、报告或覆盖证明；扫描结论是 **BLOCKED**，不能表述为零发现。
-- 没有完成逐 endpoint、repository、Redis namespace、文件对象 key、Webhook、批量/导出、异步重试的独立全量威胁审计。
-- 没有生产规模迁移锁时长、备份恢复、跨区域/多实例并发或真实对象存储权限演练。
-- 没有最终远程 CI 结果和完整多租户人工验收。
-
-因此本文描述的是已实现的控制和验证范围，不是安全认证或生产就绪声明。
+生产风险须单独评估。按[生产启用条件](MULTI_TENANT_ACCEPTANCE.md#生产启用条件)检查目标版本的完整扫描报告、跨租户审查、实际迁移和恢复演练。缺少对应证据时保持阻塞，不得标记为零风险或生产就绪。

@@ -1,7 +1,6 @@
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import PublishBoundaryBanner from '@/components/platform/PublishBoundaryBanner';
-import DouyinE2EPrecheckBanner from '@/components/platform/DouyinE2EPrecheckBanner';
 import { TmPageContainer, TechnicalDetails } from '@/components/ui';
 import {
   publishBatchStatusLabel,
@@ -131,15 +130,14 @@ export default function PublishBatchDetailPage() {
     >
       {detail && (
         <>
-          <DouyinE2EPrecheckBanner blockedByCredentials compact />
-          <PublishBoundaryBanner capability="real_draft_create" blockedByCredentials />
+          <PublishBoundaryBanner items={detail.items ?? []} />
           {detail.status === 'partial_success' && (
             <Alert
               type="warning"
               showIcon
               style={{ marginBottom: 16 }}
               message={tr("部分子任务失败")}
-              description={tr("本批次部分商品或目标未能创建草稿，可点击下方「重试失败项」再次尝试。")}
+              description={canRetry && detail.failedCount > 0 ? tr("本批次部分商品或目标未能创建草稿，可点击下方「重试失败项」再次尝试。") : undefined}
             />
           )}
           <Card style={{ marginBottom: 16 }}>

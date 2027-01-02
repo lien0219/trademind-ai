@@ -6,7 +6,7 @@
 
 1. Fork 仓库并从 `dev` 创建 `feat/*` 或 `fix/*`。
 2. 阅读 `AGENTS.md`、`docs/ai-coding-rules.md`、`docs/module-map.md` 和相关 Skill。
-3. 保持改动聚焦，同步代码、配置和文档。
+3. 保持改动聚焦，按[文档维护规范](docs/README.md#文档维护规范)同步代码、配置和文档。
 4. 提交 PR 到 `dev`；紧急线上修复按 `docs/branching.md` 处理。
 
 ```bash

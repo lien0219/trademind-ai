@@ -15,7 +15,7 @@
 - 改代码时同步检查配置、示例、Docker、CI、文档和前端展示。
 - 改公共契约时同步检查调用方，不只改定义处。
 - 涉及敏感字段时同步检查加密、脱敏、日志和 `SECURITY.md`。
-- 涉及较大模块或阶段性能力时同步更新 `docs/PROGRESS.md`。
+- 较大模块或能力边界发生变化时，按[文档维护规范](README.md#文档维护规范)更新[当前维护状态](PROGRESS.md)。
 
 ## 关联检查表
 
@@ -36,6 +36,7 @@
 | 履约对账异常定位 | `Orders/FulfillmentReconciliation`、`Orders/Exceptions`、`WarehouseAllocations`、`Inventory/Logs`、`Inventory/Effects`、`utils/urlState.ts`。从订单 ID 定位到已有页面，不自动确认分仓、扣库存或重试。 |
 | AI 批次 / 图片任务租户隔离 | `aioperationbatch`、`aiproductimage`、`imagetask/tenant_scope.go`、`operationdashboard`、`database/migrate_ai_operation_batch_tenant.go`、`admin/src/utils/menuAccess.ts`；检查批次和子任务、商品/图片/文件、Worker/租约/评分/清理的同租户条件，未知旧归属保留隔离、文字/图片权限分别授权，数据库迁移覆盖冲突与不完整证据。 |
 | OAuth 刷新与撤销竞争 | `shop/oauth_refresh_fencing.go`、五个平台 bridge 与 Provider refresh、`platform.TestConnectionRequest.TokenVersion`、`operationlog`；凭据/状态/成功审计同事务，shop→token 锁顺序一致，过期刷新不能复活撤销结果；HTTP 和后台入口均需回归。 |
+| 页面文案 | [页面文案规范](ui-copywriting.md) → `admin/src/constants/{copywriting,userFriendly,errorMessages}.ts`、`components`、`pages` 与 `i18n`。核对 `backend/internal/modules`、`backend/internal/providers`、`collector/src/providers` 和 `tests/contracts` 的返回文案。检查入口为 `scripts/check-ui-copy.mjs` 与 `admin/scripts/i18n-audit.mjs`。 |
 | 管理端页面 | `admin/config/routes.ts`、`admin/src/pages`、`admin/src/services`、`admin/src/types`、README 能力描述、相关 docs |
 | 管理端版本与检查更新 | 当前版本从 `deploy/IMAGE_VERSION` 经 `admin/.umirc.ts` 注入 `admin/src/components/layout/AppVersion.tsx`。手动查询走 `admin/src/services/version.ts` → `GET /api/v1/version/latest` → `backend/internal/modules/version` → `backend/internal/providers/release`。 |
 | 设置侧栏与全局搜索 | `admin/config/routes.ts` 保持真实页面路径；`admin/src/utils/menuAccess.ts` 先按权限过滤，`settingsMenu.ts` 再组织可见入口。分组不建路由，单项直达；新增项检查 `i18n/settingsWorkspaceTranslations.ts`、`AppGlobalSearch`、`menuAccess.test.ts` 与 `admin-smoke.spec.ts`，覆盖普通企业账号、平台会话和 Root。 |
@@ -120,11 +121,11 @@
 
 ## 文档联动
 
-- README 只保留首页重点和入口。
-- 细节放入 `docs/`，并在 `docs/README.md` 增加入口。
+- 按[文档维护规范](README.md#文档维护规范)确定内容归属，按[同步清单](ai-coding-rules.md#必须同步更新文档的场景)核对受影响的入口和配置。
 - 新增 AI 规则或关联说明时，同步 `AGENTS.md`、`docs/ai-workflow.md` 和 `.cursor/rules/README.md`。
-- 重复出现的坑、质量门槛或工具协作经验，应写回对应 pitfalls、模块文档、`docs/PROGRESS.md` 或 AI 规则，避免只停留在单次对话。
-# 预生产基础设施
+- 重复出现的问题、质量门槛或工具协作经验，写回对应的常见问题、模块文档或 AI 规则。
+
+## 预生产基础设施
 
 预生产入口包括 `deploy/preproduction/compose.yml`、`deploy/scripts/*preproduction*`、`deploy/scripts/verify-application-images.sh`、`scripts/preproduction-contract.mjs` 与 `.env.example`。同时检查 `tests/workflow/preproduction.test.ts`、`Docker Config CI`、`docs/PREPRODUCTION_ARCHITECTURE.md`、`docs/env.md`、`docs/docker-deployment.md` 和生产人工验收清单。
 

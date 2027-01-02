@@ -23,7 +23,7 @@
 
 ## 用户与权限
 
-完整权限矩阵、资源范围和迁移边界见 [RBAC 设计](RBAC_PERMISSION_DESIGN.md)，验证状态和人工步骤见 [权限检查](SECURITY_PERMISSION_CHECKLIST.md)。以下路径均以 `/api/v1` 为前缀。
+完整权限矩阵、资源范围和迁移边界见 [RBAC 设计](RBAC_PERMISSION_DESIGN.md)，复查步骤见[权限检查](SECURITY_PERMISSION_CHECKLIST.md)。以下路径均以 `/api/v1` 为前缀。
 
 | 方法 | 路径 | 契约 |
 | --- | --- | --- |
@@ -40,11 +40,24 @@
 | DELETE | `/auth/sessions/:id` | 仅撤销当前登录用户的指定会话及关联 Refresh Token |
 | POST | `/auth/sessions/revoke-others`、`/auth/logout-all` | 仅影响当前登录用户；事务审计失败整笔回滚并返回 500 |
 | POST | `/auth/logout` | Refresh 仅撤销匹配当前用户/会话的记录；撤销与成功审计同事务；数据库查询或审计失败返回错误，成功后清理 Cookie |
-| POST | `/auth/register`、`/auth/send-email-code` | 403，提示联系管理员；不公开创建管理员或发送注册验证码 |
 | GET | `/auth/profile` | 权限来自服务端；非零租户管理员不返回 `security.key.rotate` |
-| GET | `/security/keys/rotation/status`、`/security/keys/references`、`/security/keys/rotation/:id`、`/security/keys/rotation/:id/progress` | 仅 tenant 0 的有效系统管理员及密钥轮换权限；普通租户管理员、自定义角色、缺少身份或租户声明均拒绝 |
+| GET | `/security/keys/rotation/status`、`/security/keys/references`、`/security/keys/rotation/:id`、`/security/keys/rotation/:id/progress` | 要求[全局管理员身份及轮换权限](RBAC_PERMISSION_DESIGN.md#权限矩阵)，普通租户管理员和自定义角色均拒绝 |
 | POST | `/security/keys/rotation/prepare`、`/security/keys/rotation/start`、`/security/keys/rotation/:id/pause`、`resume`、`verify` | 同上；成功审计和控制状态同事务，审计失败返回 500 并回滚；预检/启动仍要求确认短语；暂停/恢复的任务不存在或状态不匹配返回 404，不产生成功审计 |
 | GET / POST | `/security/audit/integrity/status`、`/security/audit/integrity/verify` | `audit.read`，只验证当前认证租户的审计链 |
+
+### 账号注册与找回密码
+
+以下路径以 `/api/v1` 为前缀。注册策略控制新账号注册，已有账号接受邀请见[多租户](#多租户)。关闭注册不关闭找回密码。
+
+| 方法 | 路径 | 契约 |
+| --- | --- | --- |
+| GET | `/auth/registration-policy` | 公开返回 `{mode}`。有效值为 `closed`、`invite_only`、`open`，配置缺失、无效或读取失败时按 `closed` 处理。 |
+| GET / PUT | `/settings/registration-policy` | 要求平台级 `settings.manage` 授权。PUT 提交 `{mode}`，更新与审计同事务，成功返回 `{mode}`。 |
+| POST | `/auth/send-email-code` | 提交 `email` 和 `scene`（`register` 或 `password_reset`），可指定 `locale`。仅邀请注册还需 `invitationToken`。成功返回 `{ok:true}`，不表示邮件已送达。 |
+| POST | `/auth/register` | 提交 `email`、`code`、`password`、`confirmPassword`，可指定 `locale`。仅邀请时还需与邮箱和验证码匹配的 `invitationToken`，成功后按邀请加入企业。开放时新建个人工作空间。成功返回 `{ok:true}`。 |
+| POST | `/auth/reset-password` | 提交 `email`、`code`、`newPassword`、`confirmPassword`。仅有效的非 Root 账号可使用找回验证码。成功后撤销旧会话与刷新令牌，返回 `{ok:true}`。 |
+
+`closed` 模式下，格式有效的注册请求及 `register` 场景的发码请求返回 HTTP 403。注册成功不会授予平台管理权限。
 
 ## 多租户
 
@@ -61,7 +74,7 @@
 | GET / PATCH | `/tenant/current` | 查询当前租户；`settings.manage` 可按 `version` 更新资料。 |
 | GET / PATCH | `/tenant/members`、`/tenant/members/:id` | `user.manage` 查询成员或更新当前租户成员角色、状态及店铺权限。最后一位有效管理员受保护；变更会使成员旧凭据失效。 |
 | POST | `/tenant/members/leave` | 当前成员退出；最后一位有效管理员不能退出。 |
-| GET / POST / DELETE | `/tenant/invitations`、`/tenant/invitations/:id` | `user.manage` 管理邀请。创建返回一次性明文 Token；数据库保存 Token 摘要，邀请绑定邮箱/角色/店铺授权并有过期时间。服务端不发送邮件。 |
+| GET / POST / DELETE | `/tenant/invitations`、`/tenant/invitations/:id` | `user.manage` 管理邀请。创建返回 `{invitation, token, emailSent}`，数据库仅存 Token 摘要。邀请绑定邮箱、角色、店铺授权和有效期。具备邮件服务与有效管理端地址时尝试发信，`emailSent=false` 不撤销已创建的邀请。 |
 | POST | `/tenant/invitations/accept` | 已认证用户提交 `{token}`；仅在邮箱匹配且邀请有效时单次接受，返回 `{tenantId}`，不提供匿名注册。 |
 
 成员和邀请端点同时保留 `/tenant/current/members`、`/tenant/current/invitations` 兼容别名。成功响应统一采用 `code`、`message`、`data`、`traceId` envelope。租户生命周期、身份/Session 模型、迁移和回滚边界见[多租户架构](MULTI_TENANT_ARCHITECTURE.md)、[安全控制](MULTI_TENANT_SECURITY.md)与[迁移手册](MULTI_TENANT_MIGRATION.md)。
@@ -1050,7 +1063,7 @@ List endpoints return `{items, nextCursor, hasMore, limit}` and never expose off
 | `GET` | `/api/v1/platform/douyin/runtime-status` | `normal` / `paused` / `emergency_disabled`、原因与时间 |
 | `GET` | `/api/v1/platform/douyin/health` | 抖店聚合健康：`overallStatus`（`healthy` / `degraded` / `unhealthy` / `disabled`）、`config` / `auth` / `storage` / `tasks` / `api` 分区、`grayRelease`、`runtime`；快照写入 settings `health_snapshot` |
 | `GET` | `/api/v1/platform/douyin/metrics-summary` | 滚动 24h 内存指标（API 成功率/耗时、Token 刷新、任务 stale、刊登/订单/库存/SKU 计数等）；**非** Prometheus `/metrics` |
-| `GET` | `/api/v1/platform/douyin/release-gate` | Release Candidate 门禁清单：`overallConclusion`（默认 `Release Candidate`）、`items[]`（`key` / `label` / `status` / `message`）；`credentials` 项在无真实 E2E 时为 `blocked` |
+| `GET` | `/api/v1/platform/douyin/release-gate` | 发布检查返回 `overallConclusion` 和 `items[]`（`key` / `label` / `status` / `message`）。当前凭证项固定为 `blocked`，不能据此断言凭证缺失。管理端将 `发布候选` 及兼容值 `Release Candidate` 显示为“尚未满足发布条件” |
 | `POST` | `/api/v1/platform/douyin/run-health-check` | 执行健康聚合 + taskcenter 抖店告警 scan；返回与 `GET .../health` 相同结构并持久化快照 |
 | `POST` | `/api/v1/platform/douyin/production-preflight` | 上线预检；`data.blockedByRealCredentials` 为 true 时表示无真实凭证 |
 | `GET` | `/api/v1/platform/douyin/production-preflight/latest` | 最近一次预检 JSON |

@@ -1,6 +1,6 @@
 # RBAC 用户与权限设计
 
-更新时间：2026-10-24。后端权限定义以 `backend/internal/pkg/adminperm/matrix.go` 为准；本页记录当前契约，验证状态见 [权限安全检查清单](SECURITY_PERMISSION_CHECKLIST.md)。
+后端权限定义以 `backend/internal/pkg/adminperm/matrix.go` 为准。相关变更按[权限安全检查清单](SECURITY_PERMISSION_CHECKLIST.md)复查。
 
 ## 角色
 
@@ -13,7 +13,7 @@
 | 自定义 | `r_` 加 24 位十六进制 | 只能使用当前租户启用角色及其明确授权，不继承管理员能力 |
 | 未知 / 停用角色 | 其他或已停用的角色 | 无授权；跨租户角色不能分配或恢复权限 |
 
-控制台账号由有 `user.manage` 的系统管理员创建。公开注册及其验证码接口保留路径，但返回 403，不再创建默认管理员。注册页显示联系管理员的提示并禁用提交。新建账号及管理员重置密码后，必须先修改临时密码，再签发正常登录凭据。
+管理员凭 `user.manage` 建号或重置密码后，用户须先修改临时密码才能正常登录。自助注册默认关闭。按[注册策略](api.md#账号注册与找回密码)，仅邀请模式使用邀请指定的企业、角色和店铺范围，开放模式下新用户仅管理自己的个人工作空间。
 
 新设密码为 12–72 位可打印 ASCII 字符，必须包含英文字母和数字，禁止中文、全角字符、空格和控制字符。新建用户可在浏览器内用 Web Crypto 生成 20 位随机密码并复制，剪贴板拒绝时保留输入并提示手动复制；取消弹窗后不保留密码。重置后也可复制一次性临时密码。旧密码登录不套用新设密码规则。
 
@@ -26,7 +26,7 @@ Profile 导出：`GET /api/v1/auth/profile` → `permissions[]`
 
 以下是全部权限键与内置角色的对照。“可选”表示可通过自定义角色明确授予，仍需租户、资源、店铺范围和职责分离检查；不是默认拥有。
 
-`security.key.rotate` 仅用于 tenant 0 的有效系统管理员，不能委派给自定义角色。非零租户的管理员 profile 不返回该键；服务端仍独立核对身份与持久化角色。历史自定义角色包含此保留键时按无效授权拒绝，需要管理员修改为可委派权限后重新登录。
+`security.key.rotate` 不能委派给自定义角色。服务端要求有效的全局系统管理员身份和轮换权限。tenant 0 会话保留原系统管理员授权路径，非零租户会话还必须验证唯一 Root 身份。非零租户的 profile 过滤该权限键。历史自定义角色包含此保留键时按无效授权拒绝，需要管理员修改为可委派权限后重新登录。
 
 | 权限键 | 管理员 | 运营 | 只读 | 审核 | 自定义 |
 | --- | --- | --- | --- | --- | --- |
@@ -83,7 +83,7 @@ Profile 导出：`GET /api/v1/auth/profile` → `permissions[]`
 | `freight_fee.import` | 是 | 是 | 否 | 否 | 可选 |
 | `freight_fee.manage` | 是 | 是 | 否 | 否 | 可选 |
 | `security.session.manage` | 是 | 是 | 否 | 否 | 不可委派 |
-| `security.key.rotate` | 是 (tenant 0) | 否 | 否 | 否 | 不可委派 |
+| `security.key.rotate` | 仅全局系统管理员，企业会话另验 Root | 否 | 否 | 否 | 不可委派 |
 | `audit.read` | 是 | 是 | 是 | 是 | 可选 |
 | `audit.export` | 是 | 否 | 否 | 否 | 可选 |
 | `pii.read_masked` | 是 | 是 | 是 | 否 | 可选 |
@@ -141,7 +141,7 @@ Profile 导出：`GET /api/v1/auth/profile` → `permissions[]`
 | `/shops`、店铺凭据、OAuth | `store.view` / `store.operate`、同租户店铺范围；创建/删除要求系统管理员；摘要、存在性查询及分类刷新也校验店铺范围 | 关键写入与审计同事务；OAuth state 单次使用并绑定用户、租户和安全版本；五个平台刷新以捕获的 TokenVersion 校验提交，过期回调不能恢复已撤销凭据 |
 | `/platform/settings/*`、`/platform/publish-settings/*` | `settings.manage` 及全局管理员范围 | 加密配置与成功审计同事务 |
 | `/settings/*` | 系统设置管理及全局范围 | 设置持久化与审计同事务；敏感值脱敏 |
-| `/security/keys/*` | tenant 0、有持久化身份且启用的系统管理员及 `security.key.rotate`；缺少身份或租户上下文拒绝 | 预检、启动、暂停、恢复、验证与成功审计同事务；数据库故障回滚，拒绝请求记录失败审计；PG 事务锁串行化全局控制 |
+| `/security/keys/*` | 有效全局系统管理员及 `security.key.rotate`，企业会话另验 Root。缺少身份或租户上下文拒绝 | 预检、启动、暂停、恢复、验证与成功审计同事务；数据库故障回滚，拒绝请求记录失败审计；PG 事务锁串行化全局控制 |
 | `/security/audit/integrity/*` | `audit.read`、当前认证租户 | 只校验本租户审计链；上下文缺失拒绝，不能固定读取 tenant 0 |
 | `/collect/browser-profiles` | `product.view` / `product.write`，profile 同租户 | 列表与逐项操作校验租户；旧数据仅按可信创建人回填归属 |
 | `/collect/rules`、规则 AI、采集入口 | 商品读/写权限、当前租户；店铺操作再校验店铺范围 | 未授权请求在调用采集端或 Provider 前拒绝 |

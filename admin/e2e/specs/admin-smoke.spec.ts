@@ -18,6 +18,15 @@ import { e2eTenant, mockTenantReads } from "../mocks/tenants";
 
 const adminVersion = `v${readFileSync(resolve(__dirname, "../../../deploy/IMAGE_VERSION"), "utf8").trim()}`;
 
+async function expectEarningsLines(page: Page, series: ('revenue' | 'profit')[]) {
+  const plot = page.locator('.tm-dash-earnings :is(.tm-dash-plot, .tm-dash-empty-plot)');
+  await expect(plot).toBeVisible();
+  await expect(plot.locator('svg path')).toHaveCount(series.length);
+  for (const line of series) {
+    await expect(plot.locator(`svg path.is-${line}`)).toHaveAttribute('d', /\S/);
+  }
+}
+
 for (const viewport of [
   { width: 1440, height: 900 },
   { width: 1280, height: 800 },
@@ -37,7 +46,7 @@ for (const viewport of [
     await expect(page.locator('.tm-dash-metrics')).toContainText('已核实费用 CNY 191.80');
     await expect(page.locator('.tm-dash-finance .tm-dash-plot')).toHaveCount(2);
     await expect(page.locator('.tm-dash-orders .tm-dash-column')).toHaveCount(30);
-    await expect(page.locator('.tm-dash-finance > .tm-dash-earnings:first-child svg path')).toHaveCount(2);
+    await expectEarningsLines(page, ['revenue', 'profit']);
     await expect(page.locator('.tm-dash-earnings .tm-dash-column').last()).toHaveAttribute('aria-label', /已核实收入 CNY 200.00.*已核实利润 CNY 8.20/);
     await expect(page.locator('.tm-dash-expenses > div')).toHaveCount(6);
     await expect(page.locator('.tm-dash-expenses')).toContainText('CNY 132.00');
@@ -439,7 +448,8 @@ test.describe("@smoke Admin route smoke", () => {
     await expect(page.locator('.tm-dash-empty-plot > span')).toHaveCount(7);
     await expect(page.locator('.tm-dash-earnings')).toContainText('收入与利润');
     await expect(page.locator('.tm-dash-earnings .tm-dash-key')).toHaveText(['已核实收入', '已核实利润']);
-    await expect(page.locator('.tm-dash-earnings svg path, .tm-dash-earnings .tm-dash-column > i')).toHaveCount(0);
+    await expectEarningsLines(page, []);
+    await expect(page.locator('.tm-dash-earnings .tm-dash-column > i')).toHaveCount(0);
     await expect(page.locator('.tm-dash')).not.toContainText(/暂无符合条件的订单|日期（UTC）|全部授权店铺/);
     await expect(page.locator('.tm-dash-metrics .tm-metric-card__value')).toHaveText(['0', '—', '—', '—']);
     await expect(page.locator('.tm-dash-finance')).toHaveCount(0);
@@ -494,9 +504,9 @@ test.describe("@smoke Admin route smoke", () => {
       expect(Object.fromEntries(url.searchParams)).toMatchObject({ ...scope, currency: 'CNY' });
       const profit = page.locator('.tm-dash-chart-head').getByRole('button', { name: '已核实利润' });
       await profit.click();
-      await expect(page.locator('.tm-dash-plot svg path')).toHaveCount(1);
+      await expectEarningsLines(page, ['profit']);
       await profit.click();
-      await expect(page.locator('.tm-dash-plot svg path')).toHaveCount(2);
+      await expectEarningsLines(page, ['revenue', 'profit']);
       await page.getByRole('button', { name: '近 7 天' }).click();
       await expect(days).toHaveCount(7);
       expect(Object.fromEntries(new URL(page.url()).searchParams)).toEqual({

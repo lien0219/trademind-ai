@@ -64,8 +64,8 @@ func AllProviderCapabilities() []ProviderCapability {
 			Difficulty: DifficultyEasy, RegionFriendly: RegionBoth,
 			RequiresAPIKey: false, RequiresSelfHosted: false,
 			SupportedTasks: []string{"resize"},
-			RecommendedFor: []string{"联调", "本地 passthrough 测试"},
-			Description:    "仅用于 resize 联调；商品图清理/编辑请配置通义万相或其他真实图片服务。",
+			RecommendedFor: []string{"本地流程测试"},
+			Description:    "仅用于测试图片缩放流程。清理或编辑商品图请配置通义万相等图片处理服务。",
 		},
 		{
 			Provider: "removebg", DisplayName: "remove.bg 去背景", Status: ProviderStatusAvailable,

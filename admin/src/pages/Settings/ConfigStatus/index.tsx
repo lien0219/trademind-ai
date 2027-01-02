@@ -12,7 +12,7 @@ import StoragePublicUrlBanner from '@/components/platform/StoragePublicUrlBanner
 import PermissionGuard from '@/components/PermissionGuard';
 import { PAGE_COPY } from '@/constants/copywriting';
 import { useListEmptyLocale } from '@/hooks/useListEmptyLocale';
-import { fetchConfigStatusOverview, type ConfigStatusItem } from '@/services/configStatus';
+import { CONFIG_STATUS, fetchConfigStatusOverview, type ConfigStatusItem } from '@/services/configStatus';
 import { PERMISSIONS } from '@/utils/permission';
 
 function isSecurityCheck(item: ConfigStatusItem) {
@@ -26,7 +26,10 @@ function statusLabel(status: string) {
     case 'ready_with_warning': return tr('有警告');
     case 'not_ready': return tr('未就绪');
     case 'manual_required': return tr('待人工验证');
-    default: return status;
+    case CONFIG_STATUS.implemented: return tr('已实现');
+    case CONFIG_STATUS.awaitingCredential: return tr('需核对凭证或授权');
+    case CONFIG_STATUS.awaitingPublicUrl: return tr('需配置公网地址');
+    default: return tr(status);
   }
 }
 
@@ -42,22 +45,28 @@ function statusColor(status: string) {
   return 'processing';
 }
 
+function summaryLabel(item: ConfigStatusItem) {
+  const summary = item.summary ?? '';
+  const shops = item.key === 'douyin_credential' && /^已授权 (\d+) 家抖店店铺$/.exec(summary);
+  return shops ? trFormat('已授权 {count} 家抖店店铺', { count: shops[1] }) : tr(summary);
+}
+
 function StatusCard({ item }: { item: ConfigStatusItem }) {
   useLanguage();
   return (
-    <Card size="small" title={<span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{item.title}</span>}
+    <Card size="small" title={<span style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }}>{tr(item.title)}</span>}
       style={{ height: '100%', overflowWrap: 'anywhere' }}
-      extra={<Tag color={statusColor(item.status)}>{statusLabel(item.status)}</Tag>}>
-      {item.summary ? <Typography.Paragraph type="secondary">{item.summary}</Typography.Paragraph> : null}
+      extra={<Tag style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }} color={statusColor(item.status)}>{statusLabel(item.status)}</Tag>}>
+      {item.summary ? <Typography.Paragraph type="secondary">{summaryLabel(item)}</Typography.Paragraph> : null}
       {item.impactScope ? (
-        <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>{trFormat("影响范围：{value0}", { value0: item.impactScope })}</Typography.Text>
+        <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>{trFormat("影响范围：{value0}", { value0: tr(item.impactScope) })}</Typography.Text>
       ) : null}
       {item.nextAction ? (
         <Typography.Text type="secondary" style={{ display: 'block', marginBottom: 8 }}>
-          {PAGE_COPY.configStatus.nextStep}：{item.nextAction}
+          {PAGE_COPY.configStatus.nextStep}：{tr(item.nextAction)}
         </Typography.Text>
       ) : null}
-      {item.settingsUrl && item.settingsUrl.startsWith('/') ? (
+      {item.settingsUrl?.startsWith('/') && item.settingsUrl !== '/settings/config-status' ? (
         <Button type="link" size="small" onClick={() => history.push(item.settingsUrl!)}>
           {PAGE_COPY.configStatus.goConfigure}
         </Button>
@@ -110,10 +119,10 @@ export default function ConfigStatusPage() {
   const overview = (
     <>
       <DouyinE2EPrecheckBanner
-        blockedByCredentials={douyinCred?.status?.includes('待') || douyinCred?.status?.includes('未配置')}
+        blockedByCredentials={douyinCred?.status === CONFIG_STATUS.awaitingCredential || douyinCred?.status === CONFIG_STATUS.notConfigured}
       />
       <StoragePublicUrlBanner
-        missing={storagePublic?.status?.includes('未配置') || storagePublic?.status?.includes('待')}
+        missing={storagePublic?.status === CONFIG_STATUS.notConfigured || storagePublic?.status === CONFIG_STATUS.awaitingPublicUrl}
         localOnly={storagePublic?.summary?.includes('本地') || storagePublic?.summary?.includes('相对')}
       />
       {list}

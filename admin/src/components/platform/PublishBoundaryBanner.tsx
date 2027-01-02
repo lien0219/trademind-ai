@@ -1,36 +1,17 @@
-import { tr, trFormat } from '@/i18n';
+import { DRAFT_CAPABILITY } from '@/constants/publishLabels';
 import { TechnicalDetails } from '@/components/ui';
-import { publishCapabilityLabel } from '@/constants/publishLabels';
-import { Alert } from 'antd';
+import { tr, trFormat } from '@/i18n';
+import { Alert, Space } from 'antd';
 
 type Props = {
-  capability?: string;
-  blockedByCredentials?: boolean;
-  showRcBadge?: boolean;
+  items: readonly { capability: string }[];
 };
 
-/** 刊登 / 发布边界：local_draft_only ≠ 真实平台成功 */
-export default function PublishBoundaryBanner({
-  capability,
-  blockedByCredentials,
-  showRcBadge = true,
-}: Props) {
-  const cap = (capability || '').trim().toLowerCase();
-  const isLocalOnly = cap === 'local_draft_only';
-  const isRealDraft = cap === 'real_draft_create';
-
-  if (!isLocalOnly && !isRealDraft && !blockedByCredentials) return null;
-
-  let message = tr("创建本地草稿不等于平台真实草稿；抖店当前仍为发布候选。");
-  if (isLocalOnly) {
-    message = trFormat("{capability}：仅在 TradeMind 内保存草稿记录，不会调用平台写接口。", {
-      capability: publishCapabilityLabel('local_draft_only'),
-    });
-  } else if (isRealDraft) {
-    message = tr("创建抖店草稿不等于商品上架；需人工在平台后台确认并提交，未完成人工验收时请勿视为已上线。");
-  } else if (blockedByCredentials) {
-    message = tr("缺少抖店真实环境凭证，当前结果仅代表配置检查，不代表平台调用成功。");
-  }
+export default function PublishBoundaryBanner({ items }: Props) {
+  const capabilities = Array.from(new Set(items.map((item) => item.capability)));
+  const local = capabilities.includes(DRAFT_CAPABILITY.local);
+  const platform = capabilities.includes(DRAFT_CAPABILITY.platform);
+  if (!local && !platform) return null;
 
   return (
     <Alert
@@ -38,19 +19,14 @@ export default function PublishBoundaryBanner({
       showIcon
       style={{ marginBottom: 16 }}
       message={
-        <>
-          {message}
-          {showRcBadge ? tr("（抖店发布候选）") : null}
-        </>
+        <Space direction="vertical" size={4}>
+          {local && <span>{tr('本地草稿仅保存在 TradeMind，不会提交到平台。')}</span>}
+          {platform && <span>{tr('创建平台草稿不会自动上架商品。请到平台后台确认并提交。')}</span>}
+        </Space>
       }
       description={
-        <TechnicalDetails label={tr("技术详情")}>
-          <div>
-            {trFormat("能力标识={capability}；真实凭证阻塞={blocked}", {
-              capability: cap || '—',
-              blocked: blockedByCredentials ? tr("是") : tr("否"),
-            })}
-          </div>
+        <TechnicalDetails label={tr('技术详情')}>
+          {trFormat('能力标识：{capability}', { capability: capabilities.join(', ') })}
         </TechnicalDetails>
       }
     />

@@ -18,7 +18,7 @@
 | `01-architecture.mdc` | 总体架构、分层边界、Provider 抽象、目录结构 |
 | `08-api-db-security.mdc` | API 规划、数据库约定、settings、加密、日志安全 |
 | `09-dev-workflow.mdc` | 生产维护优先级、实现流程、验证和禁止事项 |
-| `10-progress-sync.mdc` | 较大维护变更后更新精简的当前状态 |
+| `10-progress-sync.mdc` | 按[文档维护规范](../../docs/README.md#文档维护规范)更新当前状态与验收范围 |
 | `11-local-dev-postgres.mdc` | 本地与默认数据库统一采用 PostgreSQL |
 | `12-ai-coding-doc-sync.mdc` | AI 编程规则、配置与文档同步要求 |
 | `13-ai-workflow.mdc` | AI 工作流、三方体验改善与功能保护、界面精简与视觉自检、上下文节约和经验沉淀入口 |
@@ -35,7 +35,7 @@
 | `05-ai-provider.mdc` | AI / Image 相关后端与前端设置页面 | AI Provider、Prompt、AI 任务、图片 AI、客服 AI |
 | `06-storage-provider.mdc` | Storage 后端与存储设置页面 | Storage Provider、本地存储、云存储扩展 |
 | `07-collector-node-playwright.mdc` | `collector/**/*.{ts,tsx,js,json}` | Node / Playwright 采集服务规则 |
-| `14-ui-copywriting.mdc` | `admin/src/**`、后端用户可见 message/label | 用户可见文案中文化；见 `docs/ui-copywriting.md` |
+| `14-ui-copywriting.mdc` | 管理端、后端和采集服务 | 页面文案、状态与六语言检查，见 `docs/ui-copywriting.md` |
 | `admin-e2e-testing.mdc` | `admin/**/*.{ts,tsx,less,css,scss}` | Admin Playwright CI、五档响应式、写请求安全与人工签收 |
 
 ## 新增规则 Checklist

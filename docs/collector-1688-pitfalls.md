@@ -2,7 +2,7 @@
 
 > **用途**：记录 1688 Collector 已踩过的坑、修复方式与编码约束，供后续开发与 AI 编程时对照，避免同类 bug 回归。  
 > **关联代码**：`collector/src/providers/source1688/`、`collector/src/browser/evaluate-in-page.ts`  
-> **维护规则**：修复 1688 解析/注入/价格/SKU 类 bug 后，须在本文件追加条目，并同步 `docs/PROGRESS.md` 变更记录。
+> **维护规则**：修复 1688 解析、注入、价格或 SKU 问题后，更新对应的现象、根因和回归要点。仅当能力或限制变化时同步[当前维护状态](PROGRESS.md)。
 
 ---
 
@@ -184,4 +184,4 @@ pnpm collect:test -- --url "https://detail.1688.com/offer/1048021652334.html"
 2. **禁止**恢复 `toString` 注入；**禁止**在 `page.evaluate` 中引用 Node 模块或外部 closure。
 3. 改价格逻辑时确认 **不会**把 weight/stock/id 当 price。
 4. 改 SKU DOM 逻辑时用 **§3、§4** 两类商品各测一条。
-5. 收尾：`pnpm build:collector` + 更新 **`docs/PROGRESS.md`** 变更记录。
+5. 执行 `pnpm build:collector`，按[文档维护规范](README.md#文档维护规范)核对受影响的说明。

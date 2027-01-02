@@ -170,12 +170,12 @@ export const sourceSheinTemuProvider: CollectorProvider = {
   sourceId: "shein_temu",
   meta: {
     name: "SHEIN/Temu采集器",
-    description: "公开结构化数据解析候选，待分别完成平台预生产验收。",
+    description: "SHEIN 和 Temu 商品采集暂未开放。",
     status: "planned",
     batchSupported: false,
     urlPatterns: [],
     features: [] satisfies CollectFeature[],
-    notes: "当前不接受采集任务，需逐平台完成隔离预生产验收后再启用。",
+    notes: "暂不接受采集任务。",
   },
 
   canHandle(raw: string): boolean {

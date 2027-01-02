@@ -19,6 +19,7 @@
 - `.agents/skills/modular-architecture/SKILL.md`
 - `.agents/skills/project-testing/SKILL.md`
 - Admin UI 任务还需读取 `.agents/skills/frontend-design/SKILL.md` 与 `.agents/skills/admin-e2e-testing/SKILL.md`
+- 页面和接口用户可见文案遵循 [页面文案规范](docs/ui-copywriting.md)，按真实业务状态展示，项目验收进度写入维护记录
 - 前端单元/组件任务读取 `.agents/skills/frontend-unit-testing/SKILL.md`
 - Go、PostgreSQL 或 Redis 任务读取 `.agents/skills/backend-testing/SKILL.md`
 - API、DTO 或 envelope 任务读取 `.agents/skills/api-contract-testing/SKILL.md`
@@ -66,6 +67,8 @@
 
 ## 文档同步
 
+按[文档维护规范](docs/README.md#文档维护规范)选择更新位置。功能签收以 [当前维护状态](docs/PROGRESS.md#功能人工验收) 为准，后续变更按影响范围单独复查。清单保留步骤，具体执行结果写入 PR 或发布工单。
+
 - 新增环境变量：更新 `.env.example` 和 `docs/env.md`；Docker 使用时同步 `docker-compose.full.yml`。
 - 修改启动命令：更新 `README.md`、`README.en.md`、`docs/development.md`。
 - 修改部署：更新 `docs/docker-deployment.md`。
@@ -80,6 +83,7 @@
 ```bash
 pnpm check:dev
 pnpm check:ui-copy --strict
+pnpm --filter @trademind/admin i18n:audit:strict
 pnpm build:admin
 pnpm build:collector
 pnpm architecture:check

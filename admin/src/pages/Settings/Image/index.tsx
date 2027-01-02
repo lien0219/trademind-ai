@@ -521,9 +521,9 @@ export default function ImageSettingsPage() {
                 message={currentCap.displayName}
                 description={
                   <>
-                    <div>{currentCap.description}</div>
+                    <div>{currentCap.description && tr(currentCap.description)}</div>
                     {currentCap.recommendedFor?.length ? (
-                      <div style={{ marginTop: 4 }}>{trFormat("适合：{value0}", { value0: currentCap.recommendedFor.join('、') })}</div>
+                      <div style={{ marginTop: 4 }}>{trFormat("适合：{value0}", { value0: currentCap.recommendedFor.map((label) => tr(label)).join('、') })}</div>
                     ) : null}
                     <ProviderMetaTags cap={currentCap} />
                   </>

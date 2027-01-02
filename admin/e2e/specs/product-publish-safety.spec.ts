@@ -213,6 +213,7 @@ test.describe('@publish-safety 发布写请求安全', () => {
 
       await page.goto('/product/publish-batches/e2e-batch-permission');
       await expect(page.getByRole('button', { name: '重试失败项' })).toBeDisabled();
+      await expect(page.getByText(/可点击下方「重试失败项」|抖店连接检查受阻|创建平台草稿不会自动上架商品/)).toHaveCount(0);
       await expect(page.getByRole('button', { name: '取消等待项' })).toBeDisabled();
       expect(admin.writeGuard.allCalls()).toHaveLength(0);
     });

@@ -359,6 +359,8 @@ document.body.scrollWidth <= document.body.clientWidth;
 
 ## 13. 文案规范
 
+页面、组件与接口返回文案统一遵循[页面文案规范](../../../docs/ui-copywriting.md)。其中集中维护场景示例、术语表、六语言和静态检查要求。
+
 界面应通过布局、分组、明确命名和操作层级表达用途，文案只保留完成任务、识别状态和理解风险所必需的信息。
 
 必须：
@@ -371,12 +373,14 @@ document.body.scrollWidth <= document.body.clientWidth;
 - 按钮使用明确动词。
 - 高风险按钮明确结果。
 - 技术错误和用户可执行建议分层展示。
-- 文案修改后执行 `pnpm.cmd check:ui-copy --strict`。
+- 按接口状态和实际操作结果显示提示。没有检查结果时不推断凭证缺失，保留店铺授权、人工审核与生产环境限制。
+- 文案修改后执行 `pnpm.cmd check:ui-copy --strict` 和 `pnpm.cmd --filter @trademind/admin i18n:audit:strict`。
 
 例如：标题已是“商品草稿”时，删除“高效管理您的商品草稿”等重复说明；主操作难以定位时调整操作区布局。
 
 禁止：
 
+- 在页面展示功能验收结论、发布候选、联调进度和 CI 待办。
 - 使用夸张营销文案。
 - 使用含糊的“确定”“立即完成”替代真实动作。
 - 未完成流程写成“已完成”。

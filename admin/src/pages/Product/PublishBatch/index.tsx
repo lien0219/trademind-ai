@@ -1,11 +1,11 @@
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import PublishBoundaryBanner from '@/components/platform/PublishBoundaryBanner';
-import DouyinE2EPrecheckBanner from '@/components/platform/DouyinE2EPrecheckBanner';
 import { TmPageContainer, TechnicalDetails } from '@/components/ui';
 import type { PublishConfigLayer } from '@/constants/publishConfig';
 import { validatePublishConfigClient } from '@/constants/publishConfig';
 import {
+  DRAFT_CAPABILITY,
   publishCapabilityLabel,
   publishTargetStatusLabel,
 } from '@/constants/publishLabels';
@@ -144,17 +144,6 @@ export default function PublishBatchWizardPage() {
     [userId, productIds],
   );
   const selectedTargetList = useMemo(() => Object.values(selectedTargets), [selectedTargets]);
-  const publishBoundaryCapability = useMemo((): 'local_draft_only' | 'real_draft_create' | undefined => {
-    const items = checkResult?.items ?? [];
-    const creatable = items.filter((i) => i.canCreateDraft);
-    if (creatable.length > 0 && creatable.every((i) => i.capability === 'local_draft_only')) {
-      return 'local_draft_only' as const;
-    }
-    if (selectedTargetList.some((t) => t.platform === 'douyin_shop')) {
-      return 'real_draft_create' as const;
-    }
-    return undefined;
-  }, [checkResult?.items, selectedTargetList]);
   const expectedTasks = productIds.length * selectedTargetList.length;
   const matrixLimitError = useMemo(
     () => validatePublishBatchMatrix(productIds.length, selectedTargetList.length, batchLimits),
@@ -398,7 +387,7 @@ export default function PublishBatchWizardPage() {
       return;
     }
     const localDraftOnly =
-      creatableItems.length > 0 && creatableItems.every((i) => i.capability === 'local_draft_only');
+      creatableItems.length > 0 && creatableItems.every((i) => i.capability === DRAFT_CAPABILITY.local);
     confirmBatchPublishDraft(count, localDraftOnly, () => runCreate(onlyReady));
   };
 
@@ -520,8 +509,6 @@ export default function PublishBatchWizardPage() {
       onBack={handleBack}
     >
       <Steps current={step} items={stepItems} style={{ marginBottom: 24 }} />
-      <DouyinE2EPrecheckBanner blockedByCredentials />
-      <PublishBoundaryBanner capability={publishBoundaryCapability} blockedByCredentials />
 
       {step === 0 && (
         <Card title={tr("第 1 步：确认商品")}>
@@ -748,6 +735,7 @@ export default function PublishBatchWizardPage() {
 
       {step === 4 && checkResult && (
         <Card title={tr("第 5 步：检查并创建")}>
+          <PublishBoundaryBanner items={checkResult.items.filter((item) => item.canCreateDraft)} />
           <Descriptions bordered size="small" column={{ xs: 1, sm: 2, md: 3 }} style={{ marginBottom: 16 }}>
             <Descriptions.Item label={tr("商品数")}>{checkResult.summary.productCount}</Descriptions.Item>
             <Descriptions.Item label={tr("目标数")}>{checkResult.summary.targetCount}</Descriptions.Item>

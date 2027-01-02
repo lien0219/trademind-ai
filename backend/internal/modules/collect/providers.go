@@ -93,12 +93,12 @@ func defaultCollectProvidersFallback() []CollectProviderDTO {
 		{
 			Source:         "shein_temu",
 			Name:           "SHEIN/Temu采集器",
-			Description:    "公开结构化数据解析候选，待分别完成平台预生产验收。",
+			Description:    "SHEIN 和 Temu 商品采集暂未开放。",
 			Status:         "planned",
 			BatchSupported: false,
 			URLPatterns:    []string{},
 			Features:       []string{},
-			Notes:          "当前不接受采集任务，需逐平台完成隔离预生产验收后再启用。",
+			Notes:          "暂不接受采集任务。",
 		},
 		{
 			Source:         "custom",

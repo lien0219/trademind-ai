@@ -1,6 +1,6 @@
-# 抖店人工验收前置检查指南
+# 抖店接入与生产预检
 
-> **抖店 Release Candidate** · **Douyin Production Adapter Implemented** · 真实平台验收必须在授权环境人工执行 · 非 Production Ready
+> 真实平台检查须在授权环境中执行。现有功能的[人工签收](PROGRESS.md#功能人工验收)不改变[生产能力边界](PRODUCTION_CAPABILITY_BOUNDARY.md)。
 
 ## 边界说明
 
@@ -18,9 +18,8 @@
 | OAuth 授权 | ≥1 已授权店铺 | 未授权 |
 | Token 有效性 | 结构检查 / 可选 liveTest | 需人工确认 |
 | 类目 / 属性同步 | 有缓存数据 | 当前跳过 |
-| Storage `public_base` | 公网 HTTPS 可访问 | 待公网 Storage |
-| 抖店图片上传 | 前置检查通过 | 待公网 Storage |
-| Release Candidate 标识 | 保留 | — |
+| Storage `public_base` | 公网 HTTPS 可访问 | 需配置公网地址 |
+| 抖店图片上传 | 前置检查通过 | 需配置公网地址 |
 
 ## 页面入口
 
@@ -39,11 +38,11 @@
 - 真实平台写操作必须先取得外部生产审批；无凭证或环境时记录 `blocked_by_real_credentials` / `blocked_by_environment`。
 - 结论记录在 PR 或发布工单，不提交一次性 JSON、Markdown 报告、截图或日志。
 
-## 凭证缺失文案（统一）
+## 页面提示
 
-> 当前未配置抖店真实凭证，系统只能完成本地 Demo 与前置检查，不能执行真实抖店 E2E。
+按[页面文案规范](ui-copywriting.md)区分没有预检记录、读取失败和检查受阻。预检返回 `blockedByRealCredentials=true` 或配置状态明确缺少凭证、授权时，提示核对应用凭证和店铺授权。开启真实店铺连接测试会刷新已授权店铺的访问令牌。
 
-按钮：去配置平台凭证 · 查看 E2E 准备清单 · 查看失败任务
+商品草稿列表不预设店铺凭证状态。批量刊登检查与批次详情根据目标能力提示本地草稿或平台草稿。平台草稿不会自动上架。
 
 ## 相关文档
 
