@@ -4,6 +4,7 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- Align Admin pagination with the right edge of each list, table or drawer. On phones, show totals above the page buttons for multi-page lists.
 - Show the current Admin build version on its own sidebar row and let users check the latest stable GitHub release on demand.
 
 ## v0.3.9

@@ -126,6 +126,51 @@ test('@smoke blocks ungranted enterprise entry even for a platform operator', as
   await admin.writeGuard.expectNoUnexpectedWrites();
 });
 
+async function expectTenantPaginationRight(page: Page, total: number) {
+  const pager = page.getByRole('list').filter({ has: page.getByText(`共 ${total} 家企业`, { exact: true }) });
+  await expect(pager).toBeVisible();
+  // A full-width list can still place all its controls on the left.
+  const gap = await pager.evaluate((list) => {
+    const container = list.parentElement!;
+    const right = container.getBoundingClientRect().right - parseFloat(getComputedStyle(container).paddingRight);
+    const controls = Array.from(list.children).filter((item) => !item.textContent?.includes('家企业'))
+      .map((item) => item.getBoundingClientRect()).filter((rect) => rect.width > 0);
+    return right - Math.max(...controls.map((rect) => rect.right));
+  });
+  expect(Math.abs(gap), `tenant pagination right gap: ${gap}px`).toBeLessThanOrEqual(1);
+  return pager;
+}
+
+test('@smoke @responsive empty tenant pagination stays against the card edge on wide screens', async ({ admin, page }) => {
+  await page.setViewportSize({ width: 2560, height: 1307 });
+  await mockTenantReads(page, { platformOperator: true });
+  await page.route('**/api/v1/platform/tenants?**', (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    return route.fulfill({ json: ok({ items: [], total: 0 }) });
+  });
+  await admin.goto('/platform/tenants');
+  await expect(page.getByText('暂无企业', { exact: true })).toBeVisible();
+  await expectTenantPaginationRight(page, 0);
+  await expectNoRootOverflow(page);
+});
+
+test('@responsive tenant totals leave room for the page buttons on mobile', async ({ admin, page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await mockTenantReads(page, { platformOperator: true });
+  await page.route('**/api/v1/platform/tenants?**', (route) => {
+    if (route.request().method() !== 'GET') return route.fallback();
+    const items = Array.from({ length: 20 }, (_, i) => ({ ...e2eTenant, id: 101 + i, code: `e2e-tenant-${i}` }));
+    return route.fulfill({ json: ok({ items, total: 366 }) });
+  });
+  await admin.goto('/platform/tenants');
+  const pager = await expectTenantPaginationRight(page, 366);
+  const previous = await pager.getByTitle('上一页').boundingBox();
+  const next = await pager.getByTitle('下一页').boundingBox();
+  expect(previous).not.toBeNull();
+  expect(next?.y).toBe(previous?.y);
+  await expectNoRootOverflow(page);
+});
+
 for (const viewport of tenantViewports) {
   for (const entry of [
     { path: '/platform/tenants', title: '租户管理' },
@@ -138,6 +183,7 @@ for (const viewport of tenantViewports) {
       await mockTenantReads(page, { platformOperator: true });
       await admin.goto(entry.path);
       await expect(page.locator('.tm-page-container').getByText(entry.title, { exact: true }).first()).toBeVisible();
+      if (entry.path === '/platform/tenants') await expectTenantPaginationRight(page, 1);
       await expect(page.locator('.ant-spin-spinning')).toHaveCount(0);
       await expectHeaderContentAligned(page);
       await expectNoRootOverflow(page);

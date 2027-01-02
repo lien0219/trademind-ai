@@ -41,6 +41,7 @@ import { useLanguage } from "@/i18n/useLanguage";
 import {
   applyThemeMode,
   createAdminDrawerConfig,
+  createAdminPaginationConfig,
   createAdminThemeConfig,
   getStoredThemeMode,
   persistThemeMode,
@@ -131,6 +132,7 @@ export const antd = (memo: ConfigProviderProps): ConfigProviderProps => {
   return {
     ...memo,
     drawer: createAdminDrawerConfig(memo.drawer),
+    pagination: createAdminPaginationConfig(memo.pagination),
     locale: localeMap[language],
     theme: createAdminThemeConfig(mode),
   };

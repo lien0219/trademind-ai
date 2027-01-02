@@ -1,7 +1,8 @@
 import { Link } from '@umijs/max';
 import { Alert, Button, Card, Empty, Input, Modal, Pagination, Select, Skeleton, Space, Tag } from 'antd';
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { ErrorAlert } from '@/components/ui';
+import { ErrorAlert, OperationToolbar } from '@/components/ui';
+import { layoutTokens } from '@/constants/layoutTokens';
 import { useTenantRead } from '@/hooks/useTenantRead';
 import { tr } from '@/i18n';
 import { compareForecast, listForecasts, saveForecast, type Comparison } from '@/services/cashFlow';
@@ -28,7 +29,8 @@ function Review({ data, page, patch }: Pick<Props, 'page' | 'patch'> & { data: C
           {r.stillOpen && <Tag>{tr('未结清')} {money(r.stillOpen)}</Tag>}{!!r.early && <Tag>{tr('提前')} {r.early}</Tag>}{!!r.delayed && <Tag>{tr('延迟')} {r.delayed}</Tag>}</div>
       </div><span>{tr('预计')} {money(r.expected)} · {tr('实际')} {money(r.actual)}</span>
     </div>)}
-    <Pagination responsive current={page} pageSize={20} total={data.total} showSizeChanger={false} onChange={(n) => patch({ page: String(n) })} />
+    <Pagination responsive current={page} pageSize={20} total={data.total} showSizeChanger={false}
+      style={{ marginTop: layoutTokens.fieldGroupGap }} onChange={(n) => patch({ page: String(n) })} />
   </Card>;
 }
 export default function Forecasts({ id, page, historyPage, writable, patch }: Props) {
@@ -72,14 +74,19 @@ export default function Forecasts({ id, page, historyPage, writable, patch }: Pr
     }
   };
   return <>
-    <Card size="small"><Space wrap>
-      {writable && <Button type="primary" onClick={() => { setOpen(true); setFailed(false); }}>{tr('保存资金预测')}</Button>}
-      <Select style={{ minWidth: 230, maxWidth: '100%' }} aria-label={tr('历史预测')} placeholder={tr('历史预测')} value={id} loading={history.loading}
-        options={history.data?.map((r) => ({ value: r.id, label: `${r.currency} · ${stamp(r.createdAt)} · ${r.end}` }))} onChange={(snapshot) => patch({ snapshot })} />
-      <Button disabled={historyPage <= 1} onClick={() => patch({ historyPage: String(historyPage - 1), snapshot: undefined })}>{tr('上一页')}</Button>
-      <Button disabled={history.data?.length !== 20} onClick={() => patch({ historyPage: String(historyPage + 1), snapshot: undefined })}>{tr('下一页')}</Button>
-      <Button onClick={() => { history.retry(); report.retry(); }}>{tr('刷新')}</Button>
-    </Space></Card>
+    <Card size="small">
+      <OperationToolbar context={
+        <Space wrap>
+          {writable && <Button type="primary" onClick={() => { setOpen(true); setFailed(false); }}>{tr('保存资金预测')}</Button>}
+          <Select style={{ minWidth: 230, maxWidth: '100%' }} aria-label={tr('历史预测')} placeholder={tr('历史预测')} value={id} loading={history.loading}
+            options={history.data?.map((r) => ({ value: r.id, label: `${r.currency} · ${stamp(r.createdAt)} · ${r.end}` }))} onChange={(snapshot) => patch({ snapshot })} />
+          <Button onClick={() => { history.retry(); report.retry(); }}>{tr('刷新')}</Button>
+        </Space>
+      }>
+        <Button disabled={historyPage <= 1} onClick={() => patch({ historyPage: String(historyPage - 1), snapshot: undefined })}>{tr('上一页')}</Button>
+        <Button disabled={history.data?.length !== 20} onClick={() => patch({ historyPage: String(historyPage + 1), snapshot: undefined })}>{tr('下一页')}</Button>
+      </OperationToolbar>
+    </Card>
     {(history.failed || report.failed) && <ErrorAlert title={tr('收支查询失败')} />}
     {(history.loading || report.loading) && <Skeleton active />}
     {!id && history.data?.length === 0 && <Empty description={tr('暂无历史预测')} />}

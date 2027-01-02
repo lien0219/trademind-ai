@@ -835,6 +835,17 @@ html.tm-theme-switching body #root *::after {
 
 @import './components/ui/filters.less';
 
+/* 多页时单独放置总数，让翻页按钮和页码在手机上尽量保持同一行。 */
+@media (max-width: 576px) {
+  .tm-pagination:has(> .ant-pagination-item ~ .ant-pagination-item) > .ant-pagination-total-text {
+    flex-basis: 100%;
+    height: auto;
+    margin-inline-end: 0;
+    text-align: end;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* ProTable：表格区域内部横向滚动，不撑破页面 */
 .ant-pro-table {
   min-width: 0;

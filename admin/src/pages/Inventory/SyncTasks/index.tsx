@@ -5,7 +5,7 @@ import { usePermission } from '@/hooks/usePermission';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { type ActionType, type ProColumns, type ProFormInstance } from '@ant-design/pro-components';
-import { TmPageContainer, TechnicalDetails, TaskJsonBlock, TmProTable as ProTable } from '@/components/ui';
+import { OperationToolbar, TmPageContainer, TechnicalDetails, TaskJsonBlock, TmProTable as ProTable } from '@/components/ui';
 import { Button, Drawer, Space, Spin, Tag, Typography, message } from 'antd';
 import { confirmFailureTaskRetry } from '@/constants/sensitiveActions';
 import { formatDateTime } from '@/utils/formatTime';
@@ -82,13 +82,12 @@ function ListingHistory({ task, onOpen }: { task: InventorySyncTaskDTO; onOpen: 
               {row.errorMessage && <Typography.Text type="warning">{inventorySyncError(row.errorMessage)}</Typography.Text>}
             </div>
           )) : <Typography.Text type="secondary">{tr('当前页没有其他同刊登任务')}</Typography.Text>}
-          <Space wrap>
-            {trFormat('店铺规格任务第 {value0} 页', { value0: page })}
-            <Space>
-              <Button size="small" disabled={page === 1} onClick={() => setPage(page - 1)}>{tr('上一页')}</Button>
-              <Button size="small" disabled={page * 20 >= result.pagination.total} onClick={() => setPage(page + 1)}>{tr('下一页')}</Button>
-            </Space>
-          </Space>
+          <OperationToolbar extra={<>
+            <Button size="small" disabled={page === 1} onClick={() => setPage(page - 1)}>{tr('上一页')}</Button>
+            <Button size="small" disabled={page * 20 >= result.pagination.total} onClick={() => setPage(page + 1)}>{tr('下一页')}</Button>
+          </>}>
+            <Typography.Text type="secondary">{trFormat('店铺规格任务第 {value0} 页', { value0: page })}</Typography.Text>
+          </OperationToolbar>
         </>
       ))}
     </Space>

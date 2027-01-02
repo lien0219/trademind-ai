@@ -28,6 +28,7 @@ import {
 import type { TableColumnsType } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, ErrorAlert, SectionCard, StatusTag, TmPageContainer } from '@/components/ui';
+import { layoutTokens } from '@/constants/layoutTokens';
 import {
   createPlatformTenant,
   createTenantIdempotencyKey,
@@ -407,13 +408,14 @@ export default function PlatformTenantsPage() {
           />
         )}
         <Pagination
+          responsive
           current={page}
           pageSize={pageSize}
           total={total}
           showSizeChanger
           showTotal={(value) => trFormat('共 {count} 家企业', { count: value })}
           onChange={(nextPage, nextPageSize) => { setPage(nextPage); if (nextPageSize !== pageSize) setPageSize(nextPageSize); }}
-          style={{ marginTop: 16, textAlign: 'right' }}
+          style={{ marginTop: layoutTokens.fieldGroupGap }}
         />
       </SectionCard>
 
