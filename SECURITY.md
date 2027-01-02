@@ -32,6 +32,8 @@ Please do not include real API keys, platform tokens, cookies, passwords, or oth
 
 ## Security Scope
 
+The read-only `GET /api/v1/version/latest` endpoint requires authentication and works without a selected tenant. On a cache miss, the backend checks the public TradeMind GitHub release without sending credentials, tenant data or the installed version. This endpoint cannot install updates.
+
 Console accounts must be provisioned by an authorized administrator. Public registration and registration-code endpoints deny account creation. Sensitive RBAC, password, session-revocation and shop-credential changes must commit with their SQL audit evidence; audit failures return errors and roll back the associated local mutation. Tokens are bound to persisted security versions and, when applicable, server-side sessions. See `docs/RBAC_PERMISSION_DESIGN.md` and `docs/SECURITY_PERMISSION_CHECKLIST.md` for the permission matrix, verification limits and recovery boundaries.
 
 Root operators with platform settings permission can tighten session lifetimes and login lockout controls in [Runtime settings](docs/env.md#运行参数). The backend enforces deployment limits on save and at startup. A stricter deployment takes precedence over older overrides. Changes require a backend restart and leave existing token expiry times and lockout deadlines unchanged.

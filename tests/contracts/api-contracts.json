@@ -327,6 +327,15 @@
     },
     {
       "method": "GET",
+      "path": "/api/v1/version/latest",
+      "auth": true,
+      "readonly": true,
+      "externalWrites": false,
+      "responseData": "LatestRelease",
+      "requiredResponseFields": ["version"]
+    },
+    {
+      "method": "GET",
       "path": "/api/v1/image/providers",
       "auth": true,
       "responseData": "ImageProviderList"

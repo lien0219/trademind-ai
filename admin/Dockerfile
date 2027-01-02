@@ -6,6 +6,7 @@ WORKDIR /workspace
 RUN npm install --global pnpm@10.34.6
 
 COPY package.json pnpm-lock.yaml pnpm-workspace.yaml .npmrc ./
+COPY deploy/IMAGE_VERSION ./deploy/
 COPY admin ./admin
 COPY collector ./collector
 COPY scripts/patch-pro-field-antd-select.mjs ./scripts/

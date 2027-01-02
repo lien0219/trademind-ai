@@ -20,6 +20,7 @@ describe("TradeMind API contract registry", () => {
         "DELETE /api/v1/tenant/invitations/:id",
         "GET /api/v1/auth/tenants",
         "GET /api/v1/auth/profile",
+        "GET /api/v1/version/latest",
         "GET /api/v1/platform/tenants",
         "GET /api/v1/platform/tenants/:id",
         "GET /api/v1/platform/tenants/:id/audit",

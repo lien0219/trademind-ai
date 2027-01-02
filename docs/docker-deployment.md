@@ -50,6 +50,10 @@ backend、admin、collector 仍是三个独立镜像，各自拥有多架构 man
 
 所有镜像均构建 `linux/amd64` 与 `linux/arm64`。工作流验证索引、镜像层、各架构服务名称、版本和源码提交，核对 SBOM 与 provenance，再按子 manifest digest 分别执行 Trivy OS、library 与 secret 扫描。可修复的 CRITICAL/HIGH 漏洞、secret 命中或扫描器错误均阻断发布。诊断只上传脱敏白名单字段，不保留原始扫描报告。镜像版本唯一来源是 [`deploy/IMAGE_VERSION`](../deploy/IMAGE_VERSION)，格式为不含 `+build` 元数据、最长 48 字符的 Docker tag 安全 SemVer。
 
+管理端侧栏底部显示构建时从 `deploy/IMAGE_VERSION` 读取的版本号。更改版本后需重新构建管理端，后端和采集服务的实际版本请分别核对部署的镜像摘要。
+
+点击版本号右侧的“检查更新”可查询 GitHub 最新正式版。此功能需要后端能通过 HTTPS 访问 `api.github.com`。查询不会更改当前版本或自动升级，网络不可用时仍可查看当前版本。
+
 只有 `release.yml` 可写 GHCR。它会在写入前重新核对同次运行的三个完整 OCI 布局、提交与摘要。三个版本标签全部写入并回读验证后，才允许更新别名。历史镜像不清理，不迁移。
 
 Admin 运行镜像固定 Nginx Alpine 版本，在运行阶段升级 Alpine 软件包，并对 BusyBox 及其拆分包、OpenSSL 运行库、Brotli 和 curl 设定已修复的最低版本。`apk --no-cache` 不会使 BuildKit 跳过层缓存；更新最低版本约束会让包安装层重新构建。

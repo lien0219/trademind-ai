@@ -181,6 +181,24 @@ body:has(.tm-app-layout)::-webkit-scrollbar,
     justify-content: flex-start;
   }
 
+  &__version {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+    padding-inline: 10px 2px;
+    color: var(--ant-color-text-secondary);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__version-number {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
   &.is-collapsed {
     align-items: center;
     padding-inline: 8px;

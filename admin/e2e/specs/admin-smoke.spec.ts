@@ -1,3 +1,5 @@
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
 import { test, expect } from "../fixtures/admin.fixture";
 import type { Locator, Page } from "@playwright/test";
 import type { WriteRecord } from "../utils/network-guard";
@@ -12,6 +14,8 @@ import { ok } from "../mocks/envelope";
 import { e2eUser } from "../mocks/auth";
 import { EMPTY_SUMMARY } from "../../src/constants/dashboardDefaults";
 import { e2eTenant, mockTenantReads } from "../mocks/tenants";
+
+const adminVersion = `v${readFileSync(resolve(__dirname, "../../../deploy/IMAGE_VERSION"), "utf8").trim()}`;
 
 for (const viewport of [
   { width: 1440, height: 900 },
@@ -879,6 +883,33 @@ test.describe("@smoke Admin route smoke", () => {
     await admin.writeGuard.expectRequestCount("unexpected", 0);
   });
 
+  test("checks the latest release from its own row without changing the current version", async ({ admin, page }) => {
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const latest = adminVersion === "v2.3.4" ? "2.3.5" : "2.3.4";
+    let checks = 0;
+    await page.route("**/api/v1/version/latest", (route) => {
+      if (route.request().method() !== "GET") return route.fallback();
+      checks++;
+      return route.fulfill({ json: ok({ version: latest }) });
+    });
+    await admin.goto("/ops/task-center/alerts");
+    const current = page.getByText(adminVersion, { exact: true });
+    const check = page.getByRole("button", { name: "检查更新" });
+    await expect(current).toBeVisible();
+    await expect(check).toBeVisible();
+    const collapse = await page.getByRole("button", { name: "收起侧栏" }).boundingBox();
+    const number = await current.boundingBox();
+    if (!collapse || !number) throw new Error("Expected both sidebar rows to be visible");
+    expect(number.y).toBeGreaterThanOrEqual(collapse.y + collapse.height);
+    expect(checks).toBe(0);
+    await check.click();
+    await expect(page.getByText(`最新正式版：v${latest}`, { exact: true })).toBeVisible();
+    await expect(current).toBeVisible();
+    expect(checks).toBe(1);
+    await expectNoRootOverflow(page);
+    await admin.writeGuard.expectRequestCount("unexpected", 0);
+  });
+
   test("centers the selected navigation icon after the desktop sider collapses", async ({
     admin,
     page,
@@ -886,7 +917,10 @@ test.describe("@smoke Admin route smoke", () => {
     await page.setViewportSize({ width: 1440, height: 900 });
     await admin.goto("/ops/task-center/alerts");
 
+    const version = page.getByText(adminVersion, { exact: true });
+    await expect(version).toBeVisible();
     await page.getByRole("button", { name: "收起侧栏" }).click();
+    await expect(version).toBeHidden();
     await expect(page.locator(".ant-pro-sider-collapsed")).toBeVisible();
     await expect(
       page.locator(".ant-pro-sider-collapsed .tm-app-brand-header--collapsed"),
@@ -926,6 +960,7 @@ test.describe("@smoke Admin route smoke", () => {
       page.locator(".ant-pro-sider .tm-app-brand-header"),
     ).toBeVisible();
     await expect(page.locator(".ant-pro-sider-collapsed")).toHaveCount(0);
+    await expect(version).toBeVisible();
 
     await expectNoRootOverflow(page);
     await admin.writeGuard.expectRequestCount("unexpected", 0);
@@ -1108,6 +1143,8 @@ test.describe("@smoke Admin route smoke", () => {
     const drawer = page.locator(".ant-drawer-content:visible").first();
     await expect(drawer).toBeVisible();
     await expect(drawer.locator(".tm-app-brand-header")).toHaveCount(0);
+    await expect(drawer.getByText(adminVersion, { exact: true })).toBeVisible();
+    await expect(drawer.getByRole("button", { name: "检查更新" })).toBeVisible();
     await expect(page.locator(".tm-app-brand-logo")).toHaveCount(1);
     await expect(
       page.getByRole("button", { name: "搜索功能或页面" }),

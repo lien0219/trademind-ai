@@ -183,6 +183,8 @@ docker compose -f docker-compose.full.yml up -d --no-build
 
 Only an unpublished `deploy/IMAGE_VERSION` on `main` can publish images. All three local OCI layouts must pass quality, platform, provenance, and security checks before the workflow writes immutable `<service>-main-v<version>` tags to GHCR. `<service>-sha-<full-commit>` and `<service>-main` are aliases of released images. Ordinary commits no longer move the `main` tags. Use the Release manifest's `image@sha256:<manifest-digest>` references for production. See [Docker deployment](docs/docker-deployment.md#正式发布).
 
+The Admin sidebar shows the current build version at the bottom. Select **Check for updates** to see the latest stable release on GitHub. This check never installs updates.
+
 Production uses a pull-only Compose file:
 
 ```bash

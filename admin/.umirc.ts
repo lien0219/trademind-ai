@@ -1,3 +1,5 @@
+import { readFileSync } from 'node:fs';
+import { resolve } from 'node:path';
 import { defineConfig } from '@umijs/max';
 import { createStaticLightThemeConfig } from './src/theme/themeConfig';
 import routes from './config/routes';
@@ -30,9 +32,12 @@ export default defineConfig({
     contentWidth: 'Fluid',
   },
   routes,
-  define: process.env.NODE_ENV === 'production'
-    ? { __TM_TRANSLATION_COLUMNS__: packCatalog(productionCatalog()) }
-    : {},
+  define: {
+    __TM_ADMIN_VERSION__: readFileSync(resolve(__dirname, '../deploy/IMAGE_VERSION'), 'utf8').trim(),
+    ...(process.env.NODE_ENV === 'production'
+      ? { __TM_TRANSLATION_COLUMNS__: packCatalog(productionCatalog()) }
+      : {}),
+  },
   // Emit the six bundled dictionaries directly in the app's UTF-8 encoding.
   jsMinifierOptions: { charset: 'utf8' },
   devtool: process.env.NODE_ENV === 'production' ? false : 'source-map',

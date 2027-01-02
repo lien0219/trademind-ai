@@ -24,6 +24,7 @@ import "dayjs/locale/th";
 import type { RequestConfig, RunTimeLayoutConfig } from "@/typings/umi-runtime";
 import AppGlobalSearch from "@/components/layout/AppGlobalSearch";
 import AppTopNav from "@/components/layout/AppTopNav";
+import AppVersion from "@/components/layout/AppVersion";
 import ThemeToggleButton from "@/components/layout/ThemeToggleButton";
 import AppModalBridge from "@/components/AppModalBridge";
 import AppMessageBridge from "@/components/AppMessageBridge";
@@ -432,8 +433,7 @@ function AppSiderFooter({
 }: SiderMenuLayoutProps) {
   useLanguage();
   const collapseLabel = collapsed ? tr('展开侧栏') : tr('收起侧栏');
-
-  if (isMobile) return null;
+  if (isMobile) return <div className="tm-app-sider-footer"><AppVersion /></div>;
 
   return (
     <div className={`tm-app-sider-footer${collapsed ? " is-collapsed" : ""}`}>
@@ -457,6 +457,7 @@ function AppSiderFooter({
           </>
         )}
       </button>
+      {!collapsed && <AppVersion />}
     </div>
   );
 }

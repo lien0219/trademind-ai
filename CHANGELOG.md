@@ -4,6 +4,8 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- Show the current Admin build version on its own sidebar row and let users check the latest stable GitHub release on demand.
+
 ## v0.3.9
 
 - Apply embedded, versioned PostgreSQL migrations on startup. Preserve legacy setup on first adoption and verify migration history before applying new files. See the [migration guide](docs/MIGRATION_LOCK_DESIGN.md).

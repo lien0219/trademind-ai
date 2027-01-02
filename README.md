@@ -183,6 +183,8 @@ docker compose -f docker-compose.full.yml up -d --no-build
 
 只有 `main` 上尚未发布的 `deploy/IMAGE_VERSION` 才会触发镜像发布。三个服务的临时 OCI 镜像全部通过质量、双架构、来源和安全检查后，才写入不可变的 `<service>-main-v<version>`。`<service>-sha-<full-commit>` 和 `<service>-main` 是正式镜像的别名，普通提交不再移动 `main` 标签。正式部署使用 Release 清单中的 `image@sha256:<manifest-digest>`。详见 [Docker 部署](docs/docker-deployment.md#正式发布)。
 
+管理端侧栏底部显示当前构建版本。点击右侧的“检查更新”可查看 GitHub 最新正式版，不会自动升级。
+
 生产环境使用只拉取预构建镜像的 Compose：
 
 ```bash

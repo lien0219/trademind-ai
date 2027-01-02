@@ -119,6 +119,12 @@ AI 批次、商品图片批次与图片任务的读取需要 `product.view`，�
 | `POST` | `/api/v1/auth/logout` | 退出登录，客户端丢弃 token。 |
 | `GET` | `/api/v1/auth/profile` | 当前管理员信息。 |
 
+## 版本检查
+
+登录后可调用 `GET /api/v1/version/latest`，无需选择企业，无查询参数和请求体。成功时 `data.version` 为官方 GitHub 最新正式版的版本号，格式为 `X.Y.Z`，不含 `v` 前缀。当前管理端版本由构建时注入。
+
+每个后端实例合并并发查询，成功结果缓存 1 分钟。GitHub 不可用、超时或返回无效版本时响应 HTTP 503，业务码 `50301`，`data` 为 `null`。失败结果不缓存。
+
 ## 设置
 
 系统设置沿用 Root 的平台设置管理权限和全局租户 0。GET 与 PUT 保留 `data.items`，新增可选 `data.runtimeLimits` 和 `data.collectorDefaults`。前者按[运行参数](env.md#运行参数)的环境变量名转小写索引，每项包含部署默认值 `default`、当前实例值 `active`、整数上下限 `min` / `max` 和是否需要重启 `restart`。后者只包含 1688 采集策略的五个部署默认值，类型为字符串。客户端遇到旧服务端时不展示运行参数表单。抖店读取和离线 OAuth 的数值键使用 `platform_` 前缀，旧 `P10_*` 仅用于部署兼容。密钥、回调地址、能力等级与开关均不在此组。
