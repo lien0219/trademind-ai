@@ -5,6 +5,7 @@ import {
   EyeOutlined,
   PlusOutlined,
   ReloadOutlined,
+  SafetyCertificateOutlined,
   StopOutlined,
   CheckCircleOutlined,
   LoginOutlined,
@@ -29,6 +30,8 @@ import type { TableColumnsType } from 'antd';
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { EmptyState, ErrorAlert, SectionCard, StatusTag, TmPageContainer } from '@/components/ui';
 import { layoutTokens } from '@/constants/layoutTokens';
+import { SECURITY_MANAGEMENT_PATH } from '@/constants/securitySettings';
+import { canOpenSecuritySettings } from '@/utils/menuAccess';
 import {
   createPlatformTenant,
   createTenantIdempotencyKey,
@@ -367,6 +370,11 @@ export default function PlatformTenantsPage() {
     <TmPageContainer
       title={tr("租户管理")}
       extra={[
+        canOpenSecuritySettings(initialState?.currentUser) && (
+          <Button key="security" icon={<SafetyCertificateOutlined />} onClick={() => history.push(SECURITY_MANAGEMENT_PATH)}>
+            {tr('安全管理')}
+          </Button>
+        ),
         <Button key="refresh" icon={<ReloadOutlined />} onClick={() => { void load(); void loadAuthorized(); }} loading={loading || accessLoading}>{tr("刷新")}</Button>,
         <Button key="create" type="primary" icon={<PlusOutlined />} onClick={openCreate}>{tr("创建企业")}</Button>,
       ]}

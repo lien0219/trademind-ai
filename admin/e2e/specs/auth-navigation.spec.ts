@@ -4,7 +4,7 @@ import { fail, ok } from '../mocks/envelope';
 import { AUTH_SESSION_MODE_KEY, AUTH_TOKEN_KEY } from '../../src/constants/auth';
 import { PERMISSIONS } from '../../src/utils/permission';
 import { THEME_MODE_STORAGE_KEY } from '../../src/theme';
-import { expectNoRootOverflow } from '../utils/assertions';
+import { expectHeaderContentAligned, expectNoRootOverflow } from '../utils/assertions';
 
 const loginUser = {
   id: e2eUser.id,
@@ -26,11 +26,112 @@ test('@smoke disables global key rotation when the profile lacks its grant', asy
     if (request.url().includes('/api/v1/security/keys/')) keyReads.push(request.url());
   });
   await admin.goto('/settings/security');
+  await page.getByRole('tab', { name: '安全管理' }).click();
   await expect(page.getByText('仅全局系统管理员可管理密钥轮换')).toBeVisible();
   await expect(page.getByRole('button', { name: '预检（Dry Run）' })).toBeDisabled();
   await expect(page.getByRole('button', { name: '启动轮换', exact: true })).toBeDisabled();
   expect(keyReads).toEqual([]);
   await admin.writeGuard.expectNoUnexpectedWrites();
+});
+
+const securityProfile = { ...e2eUser, tenantId: 101, isRoot: true, platformOperator: true };
+const securityOverview = {
+  authSessionMode: 'legacy_local_storage', activeSessionCount: 0,
+  accessTokenTTLMinutes: 15, refreshTokenTTLDays: 7, secureCookie: false,
+  loginMaxAttempts: 5, passwordMinLength: 12, jwtActiveKeyId: '0', appMasterActiveKeyId: 'default',
+  productionDebugSurface: false,
+};
+
+test('@smoke @contract separates sign-in policy, legacy sessions and security checks', async ({ admin, page }) => {
+  const runtimeLimits = {
+    auth_access_token_ttl_minutes: { default: 15, active: 15, min: 1, max: 15, restart: true },
+    auth_refresh_token_ttl_days: { default: 7, active: 7, min: 1, max: 7, restart: true },
+    auth_login_max_attempts: { default: 5, active: 5, min: 2, max: 5, restart: true },
+    auth_login_window_minutes: { default: 15, active: 15, min: 15, max: 1440, restart: true },
+    auth_account_lock_minutes: { default: 30, active: 30, min: 30, max: 1440, restart: true },
+    upload_max_mb: { default: 10, active: 10, min: 1, max: 100, restart: true },
+  };
+  const override = {
+    tenantId: 0, groupKey: 'runtime_limits', itemKey: 'auth_login_max_attempts',
+    itemValue: '4', valueType: 'number', isEncrypted: false, remark: '',
+  };
+  await page.route('**/api/v1/auth/profile', route => route.fulfill({ json: ok(securityProfile) }));
+  await page.route('**/api/v1/security/overview', route => route.fulfill({ json: ok(securityOverview) }));
+  await page.route('**/api/v1/auth/sessions', route => route.fulfill({ json: ok({ items: [] }) }));
+  await page.route('**/api/v1/settings', route => route.request().method() === 'GET'
+    ? route.fulfill({ json: ok({ runtimeLimits, items: [] }) }) : route.fallback());
+  await page.route('**/api/v1/settings/config-status', route => route.fulfill({ json: ok({ items: [
+    { key: 'p4.tenant_context', title: 'Tenant Context', status: 'manual_required' },
+    { key: 'storage_public_access', title: '存储服务', status: '已配置' },
+  ] }) }));
+  admin.writeGuard.allow({
+    operation: 'policy', method: 'PUT', path: /^\/api\/v1\/settings$/,
+    response: ok({ runtimeLimits, items: [override] }),
+  });
+  await admin.goto('/settings/security?tab=invalid');
+  await expect(page.getByRole('tab', { name: '登录策略' })).toHaveAttribute('aria-selected', 'true');
+  const save = page.getByRole('button', { name: '保存登录策略' });
+  await expect(save).toBeDisabled();
+  await expect(page.locator('#limits_upload_max_mb')).toHaveCount(0);
+  await expect(page.getByText('Tenant Context')).toHaveCount(0);
+  for (const [width, height] of [[2560, 1307], [1920, 1080], [1440, 900], [1280, 800], [1024, 768], [768, 900], [375, 812]]) {
+    await page.setViewportSize({ width, height });
+    await expectNoRootOverflow(page);
+    await expectHeaderContentAligned(page, '.tm-system-settings__limits > .tm-section-card');
+  }
+  const attempts = page.getByLabel('连续失败次数上限', { exact: true });
+  await attempts.fill('4');
+  await page.getByRole('tab', { name: '登录设备' }).click();
+  await expect(page.getByText(/当前登录仅保存在此浏览器/)).toBeVisible();
+  await expect(page.getByRole('button', { name: '全部登出' })).toHaveCount(0);
+  await expect(page.getByText(/0 个活跃会话/)).toHaveCount(0);
+  await page.getByRole('tab', { name: '登录策略' }).click();
+  await expect(attempts).toHaveValue('4');
+  await admin.writeGuard.expectRequestCount('policy', 0);
+  await save.click();
+  await expect(page.getByText('待重启，当前值 5', { exact: true })).toBeVisible();
+  await admin.writeGuard.expectRequestCount('policy', 1);
+  expect(admin.writeGuard.calls('policy')[0].postDataJSON).toEqual({ items: [override] });
+  await page.getByRole('button', { name: '安全检查' }).click();
+  await expect(page.getByRole('tab', { name: '安全检查' })).toHaveAttribute('aria-selected', 'true');
+  await expect(page.getByText('待人工验证')).toBeVisible();
+  await expect(page.getByText('存储服务', { exact: true })).toHaveCount(0);
+  await expectNoRootOverflow(page);
+});
+
+test('@smoke handles device lookup errors and confirms revocation for one other device', async ({ admin, page }) => {
+  await page.setViewportSize({ width: 375, height: 812 });
+  await page.route('**/api/v1/auth/profile', route => route.fulfill({ json: ok(securityProfile) }));
+  await page.route('**/api/v1/security/overview', route => route.fulfill({ json: ok({
+    ...securityOverview, authSessionMode: 'secure_session', secureCookie: true, activeSessionCount: 2,
+  }) }));
+  const current = {
+    id: 'current-device', status: 'active', isCurrent: true, deviceSummary: 'Windows', browserSummary: 'Edge',
+    createdAt: '2026-01-01T00:00:00Z', lastActivityAt: '2026-01-02T00:00:00Z',
+  };
+  let failed = true;
+  await page.route('**/api/v1/auth/sessions', route => route.fulfill({ json: failed ? fail('read failed') : ok({
+    items: [current, { ...current, id: 'second-device', isCurrent: false, deviceSummary: 'MacBook' }],
+  }) }));
+  admin.writeGuard.allow({ operation: 'revoke', method: 'DELETE', path: /^\/api\/v1\/auth\/sessions\/second-device$/, response: ok({ ok: true }) });
+  await admin.goto('/settings/security?tab=devices');
+  await expect(page.getByText('会话列表加载失败')).toBeVisible();
+  await expect(page.getByText('暂无登录设备记录')).toHaveCount(0);
+  failed = false;
+  await page.getByRole('tabpanel', { name: '登录设备' }).getByRole('button', { name: '刷新' }).click();
+  const revoke = page.getByRole('button', { name: '撤销', exact: true });
+  await expect(revoke).toHaveCount(1);
+  await expectNoRootOverflow(page);
+  await revoke.click();
+  const dialog = page.getByRole('dialog');
+  await expect(dialog.getByText('MacBook')).toBeVisible();
+  await dialog.getByRole('button', { name: /取\s*消/ }).click();
+  await expect(dialog).toBeHidden();
+  await admin.writeGuard.expectRequestCount('revoke', 0);
+  await revoke.click();
+  await dialog.getByRole('button', { name: '撤销此会话' }).click();
+  await expect(dialog).toBeHidden();
+  await admin.writeGuard.expectRequestCount('revoke', 1);
 });
 
 for (const scene of ['login'] as const) {

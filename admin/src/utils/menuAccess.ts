@@ -6,6 +6,7 @@ import {
   type PermissionKey,
 } from '@/utils/permission';
 import { groupSettingsMenu } from './settingsMenu';
+import { SECURITY_PATH } from '@/constants/securitySettings';
 
 /** Route path → minimum view permission (undefined = all authenticated users). */
 export const ROUTE_PERMISSIONS: Record<string, PermissionKey | PermissionKey[]> = {
@@ -202,4 +203,10 @@ export function canAccessPath(
   isRoot = false,
 ): boolean {
   return canAccessRoute(pathname, role, profilePerms, platformOperator, tenantId, isRoot);
+}
+
+/** Account and platform shortcuts use the same access check as the settings route. */
+export function canOpenSecuritySettings(user?: API.CurrentUser) {
+  return !!user && canAccessPath(SECURITY_PATH, user.role, user.permissions,
+    user.platformOperator === true, user.tenantId, user.isRoot === true);
 }

@@ -9,6 +9,7 @@ import {
   LoadingOutlined,
   LogoutOutlined,
   RightOutlined,
+  SafetyOutlined,
   SearchOutlined,
   TeamOutlined,
   GlobalOutlined,
@@ -16,7 +17,8 @@ import {
 import { history } from "@umijs/max";
 import { Avatar, Button, Dropdown, Empty, Input, Popover, Select, Spin, message } from "antd";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { canAccessPath } from "@/utils/menuAccess";
+import { canAccessPath, canOpenSecuritySettings } from "@/utils/menuAccess";
+import { SECURITY_DEVICES_PATH } from "@/constants/securitySettings";
 import { queryAuthTenants, switchAuthTenant, type AuthTenant } from "@/services/tenants";
 import {
   installTenantSwitchListener,
@@ -390,6 +392,14 @@ export default function AppTopNav({
       <Dropdown
         menu={{
           items: [
+            ...(canOpenSecuritySettings(user)
+              ? [{
+                  key: "account-security",
+                  icon: <SafetyOutlined aria-hidden="true" />,
+                  label: tr("账号安全"),
+                  onClick: () => closeAndNavigate(SECURITY_DEVICES_PATH),
+                }]
+              : []),
             ...(user.tenantId != null && user.tenantId > 0
               ? [
                   {

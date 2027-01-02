@@ -110,7 +110,16 @@ describe("AppTopNav", () => {
     render(<AppTopNav user={{ ...user, role: "unexpected" }} onLogout={vi.fn()} />);
     await interaction.click(screen.getByRole("button", { name: "当前用户 运营账号" }));
     expect(screen.queryByRole("menuitem", { name: "用户与权限" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "账号安全" })).not.toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "GitHub" })).toBeInTheDocument();
+  });
+
+  it("opens devices from the account menu for users with security settings access", async () => {
+    const interaction = userEvent.setup();
+    render(<AppTopNav user={{ ...user, tenantId: 101, isRoot: true }} onLogout={vi.fn()} />);
+    await interaction.click(screen.getByRole("button", { name: "当前用户 运营账号" }));
+    await interaction.click(await screen.findByRole("menuitem", { name: "账号安全" }));
+    expect(history.push).toHaveBeenCalledWith("/settings/security?tab=devices");
   });
 
   it("shows the theme action as an icon with an accessible tooltip", async () => {

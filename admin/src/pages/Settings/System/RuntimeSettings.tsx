@@ -10,10 +10,17 @@ import { runtimeChanges, runtimeSections, runtimeValues, type RuntimeValues } fr
 type Props = {
   data: SettingsListData;
   onSaved: (data: SettingsListData) => void;
+  loginOnly?: boolean;
 };
 
-export default function RuntimeSettings({ data, onSaved }: Props) {
+function loginSettings(data: SettingsListData): SettingsListData {
+  const entries = Object.entries(data.runtimeLimits ?? {}).filter(([key]) => key.startsWith('auth_'));
+  return { ...data, runtimeLimits: Object.fromEntries(entries) };
+}
+
+export default function RuntimeSettings({ data: settings, onSaved, loginOnly = false }: Props) {
   useLanguage();
+  const data = loginOnly ? loginSettings(settings) : settings;
   const [form] = Form.useForm<RuntimeValues>();
   const pending = useRef(false);
   const [saving, setSaving] = useState(false);
@@ -34,7 +41,7 @@ export default function RuntimeSettings({ data, onSaved }: Props) {
     try {
       const result = await saveSettingsItems(changes);
       onSaved(result);
-      form.setFieldsValue(runtimeValues(result));
+      form.setFieldsValue(runtimeValues(loginOnly ? loginSettings(result) : result));
       setDirty(false);
       message.success(tr('已保存'));
     } catch (error) {
@@ -45,6 +52,10 @@ export default function RuntimeSettings({ data, onSaved }: Props) {
     }
   };
 
+  if (loginOnly && !groups.length) {
+    return <Alert type="info" showIcon message={tr('当前服务未提供登录策略。')} />;
+  }
+
   return (
     <div className="tm-system-settings">
       <Form<RuntimeValues>
@@ -52,7 +63,7 @@ export default function RuntimeSettings({ data, onSaved }: Props) {
         initialValues={initial} onFinish={save} scrollToFirstError
         onValuesChange={(_, values) => setDirty(runtimeChanges(data, values).length > 0)}
       >
-        <Alert type="info" showIcon message={tr('留空沿用部署默认值。保存参数不会启用任务或真实平台访问。')} />
+        {!loginOnly && <Alert type="info" showIcon message={tr('留空沿用部署默认值。保存参数不会启用任务或真实平台访问。')} />}
         {groups.map(({ title, entries }) => (
           <SectionCard key={entries[0][0]} title={title}
             headerExtra={<Typography.Text type="secondary">
@@ -114,13 +125,14 @@ export default function RuntimeSettings({ data, onSaved }: Props) {
           </SectionCard>
         ))}
         <SectionCard className="tm-system-settings__footer" compact>
+          {loginOnly && <Typography.Text type="secondary">{tr('留空使用系统默认值')}</Typography.Text>}
           <Space wrap>
             <Button icon={<UndoOutlined />} disabled={!dirty || saving} onClick={() => {
               form.setFieldsValue(initial);
               setDirty(false);
             }}>{tr('撤销更改')}</Button>
             <Button type="primary" htmlType="submit" disabled={!dirty} loading={saving} icon={<SaveOutlined />}>
-              {tr('保存运行参数')}
+              {loginOnly ? tr('保存登录策略') : tr('保存运行参数')}
             </Button>
           </Space>
         </SectionCard>
