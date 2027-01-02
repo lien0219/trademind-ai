@@ -17,14 +17,17 @@ func (s *Service) webhookResolverItem(ctx context.Context) Item {
 		Status:      StatusCodeReady,
 		Summary:     "WebhookShopResolver 已接入；按已验签 payload/header 中的平台店铺 ID 与 appKey 解析店铺绑定",
 	}
-	if s == nil || s.DB == nil {
+	if s == nil || s.DB == nil || s.read != nil && s.read.summary {
 		return it
 	}
 	var active int64
-	_ = s.DB.WithContext(ctx).Model(&shop.Shop{}).
+	if err := s.shopQuery(ctx).
 		Where("platform IN ? AND status = ? AND auth_status IN ? AND external_shop_id <> ''",
 			[]string{"douyin_shop", "douyin"}, shop.StatusActive, []string{shop.AuthAuthorized, shop.AuthNeedCheck}).
-		Count(&active).Error
+		Count(&active).Error; err != nil {
+		it.Status = StatusConfigError
+		return it
+	}
 	it.Summary = fmt.Sprintf("%s；当前有效抖店绑定 %d 个", it.Summary, active)
 	return it
 }
@@ -79,9 +82,9 @@ func (s *Service) webhookConcurrencyItem(_ context.Context) Item {
 func (s *Service) webhookRaceVerificationItem(_ context.Context) Item {
 	return Item{
 		Key:         "p32_linux_race_verification",
-		Title:       "Linux Race 验证",
+		Title:       "并发安全检查",
 		SettingsURL: "/settings/config-status",
 		Status:      StatusCodeReady,
-		Summary:     "历史 race 记录已从工作树清理，可从 Git 历史查询；当前并发回归交由 GitHub Actions；不等于真实抖店 E2E 或 Production Ready",
+		Summary:     "请在当前版本的自动化检查记录中核对并发测试结果。",
 	}
 }

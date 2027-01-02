@@ -230,6 +230,26 @@ func mapAIProductTextItem(row *aiproducttext.AIProductTextItem, productTitles ma
 	return dto
 }
 
+// Mirror hasQualityWarnings for JSONB. Non-arrays and malformed entries
+// must not inflate a raw SQL count that skips the DTO mapper.
+const postgresQualityWarnings = `CASE WHEN jsonb_typeof(quality_warnings)='array' THEN
+ jsonb_array_length(quality_warnings)>0 AND NOT EXISTS (
+ SELECT 1 FROM jsonb_array_elements(quality_warnings) AS entries(warning)
+ WHERE jsonb_typeof(warning) NOT IN ('object','null')
+ OR jsonb_typeof(warning->'code') NOT IN ('string','null')
+ ) ELSE FALSE END`
+
+func qualityWarningsSQL(db *gorm.DB) string {
+	if db.Dialector.Name() != "sqlite" {
+		return postgresQualityWarnings
+	}
+	return `CASE WHEN json_valid(quality_warnings) THEN
+ json_type(quality_warnings)='array' AND json_array_length(quality_warnings)>0 AND NOT EXISTS (
+ SELECT 1 FROM json_each(quality_warnings) w
+ WHERE CASE WHEN w.type='object' THEN json_type(w.value,'$.code') NOT IN ('text','null')
+ ELSE w.type<>'null' END) ELSE FALSE END`
+}
+
 func aiTextFailureRowFilter(db *gorm.DB, includeResolved bool) *gorm.DB {
 	if includeResolved {
 		return db
@@ -238,8 +258,7 @@ func aiTextFailureRowFilter(db *gorm.DB, includeResolved bool) *gorm.DB {
 		status IN ?
 		OR (
 			status IN ?
-			AND quality_warnings IS NOT NULL
-			AND TRIM(quality_warnings::text) NOT IN ('null', '[]', '')
+			AND `+qualityWarningsSQL(db)+`
 		))`, []string{aiproducttext.ItemFailed, aiproducttext.ItemConflict},
 		[]string{aiproducttext.ItemPendingReview, aiproducttext.ItemSuccess})
 }

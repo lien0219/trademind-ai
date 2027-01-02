@@ -1,0 +1,93 @@
+.tm-security {
+  .ant-tabs-tabpane,
+  .ant-space-item,
+  .ant-pro-card,
+  .ant-pro-card-body {
+    min-width: 0;
+    overflow-wrap: anywhere;
+  }
+
+  .ant-tabs-content-holder,
+  .ant-pro-table,
+  .ant-space {
+    max-width: 100%;
+  }
+
+  .tm-section-card__head-main { flex-basis: auto; }
+
+  &__device {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 6px;
+    width: 100%;
+    min-width: 0;
+    overflow-wrap: anywhere;
+
+    > div { display: flex; justify-content: space-between; }
+  }
+
+  .tm-system-settings > .tm-system-settings__limits {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr);
+    gap: 16px;
+
+    .tm-system-settings__footer {
+      grid-column: 1 / -1;
+      position: static;
+      box-shadow: var(--tm-shadow-card);
+
+      > .ant-pro-card-body {
+        flex-flow: row wrap;
+        justify-content: space-between;
+        align-items: center;
+        gap: 16px;
+
+        > .ant-typography { align-self: center; }
+      }
+    }
+  }
+
+  &__advanced { margin-top: 16px; }
+
+  &__reserved,
+  &__stats,
+  &__monitoring {
+    display: grid;
+    gap: 16px;
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  &__reserved {
+    margin-top: 20px;
+    gap: 20px 24px;
+
+    .ant-form-item { margin: 0; min-width: 0; }
+    .ant-form-item-label > label { height: auto; }
+    .ant-select { width: 100%; }
+  }
+
+  &__stats { grid-template-columns: repeat(auto-fit, minmax(min(120px, 100%), 1fr)); }
+  &__stats + .ant-alert,
+  .ant-alert + .tm-pro-table { margin-top: 16px; }
+  &__monitoring {
+    margin-bottom: 16px;
+    .tm-section-card.ant-pro-card { margin-bottom: 0; }
+  }
+
+  @media (min-width: 768px) {
+    &__reserved { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+  }
+
+  @media (min-width: 1200px) {
+    &__monitoring { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+    &__reserved { grid-template-columns: 1fr 1fr 0.8fr 1.6fr; }
+  }
+
+  @media (min-width: 1440px) {
+    .tm-system-settings > .tm-system-settings__limits {
+      grid-template-columns: 2fr 3fr;
+
+      > .tm-section-card:first-child:nth-last-child(2) { grid-column: 1 / -1; }
+    }
+  }
+}

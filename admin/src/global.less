@@ -181,6 +181,24 @@ body:has(.tm-app-layout)::-webkit-scrollbar,
     justify-content: flex-start;
   }
 
+  &__version {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    min-height: 36px;
+    padding-inline: 10px 2px;
+    color: var(--ant-color-text-secondary);
+    font-size: 13px;
+    font-variant-numeric: tabular-nums;
+  }
+
+  &__version-number {
+    flex: 1;
+    min-width: 0;
+    overflow-wrap: anywhere;
+    user-select: all;
+  }
+
   &.is-collapsed {
     align-items: center;
     padding-inline: 8px;
@@ -817,6 +835,17 @@ html.tm-theme-switching body #root *::after {
 
 @import './components/ui/filters.less';
 
+/* 多页时单独放置总数，让翻页按钮和页码在手机上尽量保持同一行。 */
+@media (max-width: 576px) {
+  .tm-pagination:has(> .ant-pagination-item ~ .ant-pagination-item) > .ant-pagination-total-text {
+    flex-basis: 100%;
+    height: auto;
+    margin-inline-end: 0;
+    text-align: end;
+    overflow-wrap: anywhere;
+  }
+}
+
 /* ProTable：表格区域内部横向滚动，不撑破页面 */
 .ant-pro-table {
   min-width: 0;
@@ -1251,6 +1280,20 @@ html.tm-theme-switching body #root *::after {
 
 .tm-system-settings__panel {
   height: 100%;
+}
+
+.tm-system-settings__limits {
+  > .tm-section-card.ant-pro-card {
+    margin-block-end: 0;
+  }
+
+  .tm-section-card__head-main {
+    flex-basis: auto;
+  }
+
+  .ant-input-number {
+    scroll-margin-block: 100px;
+  }
 }
 
 .tm-system-settings__toggle-card {

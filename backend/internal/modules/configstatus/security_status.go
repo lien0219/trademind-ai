@@ -39,6 +39,6 @@ func appendSecurityItems(items []Item, cfg *config.Config) []Item {
 		debugStatus = "not_ready"
 	}
 	add("p4.debug_surface", "生产调试面", debugStatus, "production 禁用 Swagger/debug/dev routes", "")
-	add("p4.real_verification", "真实环境安全验证", "manual_required", "代码级能力已就绪", "真实预发渗透与凭证验证留待预生产验收")
+	add("p4.real_verification", "真实环境安全验证", "manual_required", "系统无法自动确认目标环境的安全检查结果。", "核对预发布环境的渗透测试和凭证验证记录")
 	return items
 }

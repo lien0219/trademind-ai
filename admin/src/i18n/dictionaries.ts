@@ -1,33 +1,6 @@
-import { mcpTranslations } from './mcpTranslations';
-import { interfaceTranslations } from './interfaceTranslations';
-import { loginTranslations } from './loginTranslations';
-import { tenantMemberTranslations } from './tenantMemberTranslations';
-import { tenantInvitationTranslations } from './tenantInvitationTranslations';
-import { tenantSettingsTranslations } from './tenantSettingsTranslations';
-import { tenantPreferenceTranslations } from './tenantPreferenceTranslations';
-import { platformTenantTranslations } from './platformTenantTranslations';
-import { commonControlTranslations } from './commonControlTranslations';
-import { workspaceTranslations } from './workspaceTranslations';
-import { aiTaskTranslations } from './aiTaskTranslations';
-import { aiPromptTranslations } from './aiPromptTranslations';
-import { sharedCopyTranslations } from './sharedCopyTranslations';
-import { aiWorkspaceTranslations } from './aiWorkspaceTranslations';
-import { collectShopTranslations } from './collectShopTranslations';
-import { settingsWorkspaceTranslations } from './settingsWorkspaceTranslations';
-import { orderTranslations } from './orderTranslations';
-import { dashboardTranslations } from './dashboardTranslations';
-import { inventoryEffectsTranslations } from './inventoryEffectsTranslations';
-import { financeTranslations } from './financeTranslations';
-import { productTranslations } from './productTranslations';
-import { siteTranslations } from './siteTranslations';
-import { customerTaskCenterTranslations } from './customerTaskCenterTranslations';
-import { inventoryWarehouseTranslations } from './inventoryWarehouseTranslations';
-import { procurementTranslations } from './procurementTranslations';
-import { remainingUiTranslations } from './remainingUiTranslations';
-import { sharedGapTranslations } from './sharedGapTranslations';
-import { rootUiTranslations } from './rootUiTranslations';
-import { productGapTranslations } from './productGapTranslations';
-import { orderProcurementGapTranslations } from './orderProcurementGapTranslations';
+import { businessCatalog, columnLookup } from './translationCatalog';
+
+declare const __TM_TRANSLATION_COLUMNS__: string[] | undefined;
 
 // Locale resources use stable Chinese source keys while feature modules migrate
 // to namespaced message IDs. Missing keys fall back to zh-CN and are tracked.
@@ -37,65 +10,9 @@ export const languageNames: Record<AppLanguage,string> = {
   'zh-CN':'简体中文', 'en-US':'English', 'ja-JP':'日本語',
   'zh-TW':'繁體中文', 'ko-KR':'한국어', 'th-TH':'ไทย',
 };
-const dictionaries: Record<AppLanguage,Record<string,string>> = {
-  "zh-CN": {
-    "工作台": "工作台",
-    "运营总览": "运营总览",
-    "商品": "商品",
-    "商品草稿": "商品草稿",
-    "商品详情": "商品详情",
-    "采集": "采集",
-    "采集中心": "采集中心",
-    "采集任务": "采集任务",
-    "店铺": "店铺",
-    "店铺管理": "店铺管理",
-    "订单": "订单",
-    "订单列表": "订单列表",
-    "库存": "库存",
-    "库存中心": "库存中心",
-    "库存预警": "库存预警",
-    "财务": "财务",
-    "采购": "采购",
-    "客服": "客服",
-    "设置": "设置",
-    "系统设置": "系统设置",
-    "安全设置": "安全设置",
-    "邮箱设置": "邮箱设置",
-    "用户与权限": "用户与权限",
-    "企业工作台": "企业工作台",
-    "企业信息与设置": "企业信息与设置",
-    "企业业务配置": "企业业务配置",
-    "个人偏好": "个人偏好",
-    "企业成员与邀请": "企业成员与邀请",
-    "平台管理": "平台管理",
-    "操作日志": "操作日志",
-    "告警中心": "告警中心",
-    "文件管理": "文件管理",
-    "运维": "运维",
-    "AI 工具": "AI 工具",
-    "AI 技能模板": "AI 技能模板",
-    "图片任务": "图片任务",
-    "商品运营工作台": "商品运营工作台",
-    "失败任务中心": "失败任务中心",
-    "订单详情": "订单详情",
-    "订单预估利润": "订单预估利润",
-    "仓库管理": "仓库管理",
-    "供应商管理": "供应商管理",
-    "AI 自动回复": "AI 自动回复",
-    "语言": "语言",
-    "简体中文": "简体中文",
-    "繁体中文": "繁体中文",
-    "英语": "英语",
-    "日语": "日语",
-    "韩语": "韩语",
-    "泰语": "泰语",
-    "保存个人偏好": "保存个人偏好",
-    "首选语言": "首选语言",
-    "退出登录": "退出登录",
-    "搜索功能或页面": "搜索功能或页面"
-  },
+type TargetLanguage = Exclude<AppLanguage, 'zh-CN'>;
+const dictionaries: Record<TargetLanguage, Record<string, string>> = {
   "en-US": {
-    "工作台": "Workspace",
     "运营总览": "Operations Overview",
     "商品": "Products",
     "商品草稿": "Product Drafts",
@@ -151,7 +68,6 @@ const dictionaries: Record<AppLanguage,Record<string,string>> = {
     "搜索功能或页面": "Search pages or features"
   },
   "ja-JP": {
-    "工作台": "ワークスペース",
     "运营总览": "運営概要",
     "商品": "商品",
     "商品草稿": "商品下書き",
@@ -207,7 +123,6 @@ const dictionaries: Record<AppLanguage,Record<string,string>> = {
     "搜索功能或页面": "ページ・機能を検索"
   },
   "zh-TW": {
-    "工作台": "工作臺",
     "运营总览": "營運總覽",
     "商品": "商品",
     "商品草稿": "商品草稿",
@@ -263,7 +178,6 @@ const dictionaries: Record<AppLanguage,Record<string,string>> = {
     "搜索功能或页面": "搜尋功能或頁面"
   },
   "ko-KR": {
-    "工作台": "작업 공간",
     "运营总览": "운영 개요",
     "商品": "상품",
     "商品草稿": "상품 초안",
@@ -319,7 +233,6 @@ const dictionaries: Record<AppLanguage,Record<string,string>> = {
     "搜索功能或页面": "페이지 또는 기능 검색"
   },
   "th-TH": {
-    "工作台": "พื้นที่ทำงาน",
     "运营总览": "ภาพรวมการดำเนินงาน",
     "商品": "สินค้า",
     "商品草稿": "ร่างสินค้า",
@@ -909,11 +822,6 @@ const additionalTranslations: Record<string,[string,string,string,string,string]
     "สถานะการตั้งค่า"
   ]
 };
-for (const [source, translations] of Object.entries(additionalTranslations)) {
-  (['en-US','ja-JP','zh-TW','ko-KR','th-TH'] as const).forEach((language,index)=>{
-    dictionaries[language][source]=translations[index];
-  });
-}
 const commonUITranslations: Record<string,[string,string,string,string,string]> = {
   "界面主题": [
     "Interface Theme",
@@ -1084,12 +992,6 @@ const commonUITranslations: Record<string,[string,string,string,string,string]> 
     "พิมพ์ชื่อหน้า เช่น ร่างสินค้าหรือคำสั่งซื้อผิดปกติ"
   ]
 };
-for (const [source, translations] of Object.entries(commonUITranslations)) {
-  (['en-US','ja-JP','zh-TW','ko-KR','th-TH'] as const).forEach((language,index)=>{
-    dictionaries[language][source]=translations[index];
-  });
-}
-// Organization configuration messages. Other unconverted pages retain their original copy.
 export const tenantBusinessTranslations: Record<string,[string,string,string,string,string]> = {
   "基础偏好": [
     "General preferences",
@@ -1414,29 +1316,41 @@ export const tenantBusinessTranslations: Record<string,[string,string,string,str
     "รูปแบบวันที่ที่ต้องการ"
   ]
 };
-for (const [source, translated] of Object.entries({...tenantBusinessTranslations, ...interfaceTranslations, ...loginTranslations, ...tenantMemberTranslations, ...tenantInvitationTranslations, ...tenantSettingsTranslations, ...tenantPreferenceTranslations, ...platformTenantTranslations, ...commonControlTranslations, ...workspaceTranslations, ...aiTaskTranslations, ...aiPromptTranslations, ...sharedCopyTranslations, ...aiWorkspaceTranslations, ...collectShopTranslations, ...settingsWorkspaceTranslations, ...orderTranslations, ...dashboardTranslations, ...inventoryEffectsTranslations, ...financeTranslations, ...siteTranslations, ...customerTaskCenterTranslations, ...productTranslations, ...inventoryWarehouseTranslations, ...procurementTranslations, ...remainingUiTranslations, ...sharedGapTranslations, ...rootUiTranslations, ...productGapTranslations, ...orderProcurementGapTranslations, ...mcpTranslations})) {
-  (['en-US','ja-JP','zh-TW','ko-KR','th-TH'] as const).forEach((language,index)=>{
-    dictionaries[language][source] = translated[index];
-  });
-}
-
 const tenantSafetyTranslations: Record<string,[string,string,string,string,string]> = {
   '操作失败，请重试': ['Operation failed. Try again.', '操作に失敗しました。再試行してください。', '操作失敗，請重試', '작업에 실패했습니다. 다시 시도하세요.', 'ดำเนินการไม่สำเร็จ โปรดลองอีกครั้ง'],
   '保存失败；请刷新以避免覆盖其他管理员的更改': ['Save failed. Refresh to avoid overwriting changes by another administrator.', '保存できませんでした。ほかの管理者の変更を上書きしないよう更新してください。', '儲存失敗；請重新整理以免覆蓋其他管理員的變更', '저장에 실패했습니다. 다른 관리자의 변경 내용을 덮어쓰지 않도록 새로고침하세요.', 'บันทึกไม่สำเร็จ รีเฟรชเพื่อหลีกเลี่ยงการเขียนทับการเปลี่ยนแปลงของผู้ดูแลคนอื่น'],
 };
-for (const [source, translations] of Object.entries(tenantSafetyTranslations)) {
-  (['en-US','ja-JP','zh-TW','ko-KR','th-TH'] as const).forEach((language,index)=>{
-    dictionaries[language][source] = translations[index];
-  });
+const column: Record<TargetLanguage, number> = { 'en-US': 0, 'ja-JP': 1, 'zh-TW': 2, 'ko-KR': 3, 'th-TH': 4 };
+// Resolve overrides once during the production build. Keep the small base
+// dictionaries as the fallback for keys that exist in only some locales.
+export function productionCatalog(): Record<string, readonly string[]> {
+  return Object.assign(Object.create(null), additionalTranslations, commonUITranslations,
+    tenantBusinessTranslations, businessCatalog(), tenantSafetyTranslations);
+}
+let businessLookup: ReturnType<typeof columnLookup> | undefined;
+function createBusinessLookup() {
+  if (typeof __TM_TRANSLATION_COLUMNS__ !== 'undefined') {
+    return columnLookup(__TM_TRANSLATION_COLUMNS__);
+  }
+  const rows = productionCatalog();
+  return (source: string, locale: number) => rows[source]?.[locale];
+}
+function lookup(language: TargetLanguage, source: string): string | undefined {
+  const locale = column[language];
+  businessLookup ??= createBusinessLookup();
+  const value = businessLookup(source, locale);
+  if (value !== undefined) return value;
+  const base = dictionaries[language];
+  return Object.prototype.hasOwnProperty.call(base, source) ? base[source] : undefined;
 }
 export function isAppLanguage(value: unknown): value is AppLanguage {
   return typeof value === 'string' && (supportedLanguages as readonly string[]).includes(value);
 }
 export function translateMessage(language: AppLanguage, source: string): string {
   if (language === 'zh-CN') return source;
-  return hasTranslation(language, source) ? dictionaries[language][source] : source;
+  return lookup(language, source) ?? source;
 }
 
 export function hasTranslation(language: AppLanguage, source: string): boolean {
-  return language === 'zh-CN' || Object.prototype.hasOwnProperty.call(dictionaries[language], source);
+  return language === 'zh-CN' || lookup(language, source) !== undefined;
 }

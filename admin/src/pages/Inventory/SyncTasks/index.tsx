@@ -1,17 +1,17 @@
+import { permissionScopeKey, hasShopWriteScope } from '@/utils/shopActionAccess';
+import { apiErrorReason } from '@/services/request';
+import { inventoryDiagnostics, inventoryDispatchWarning, inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
+import { usePermission } from '@/hooks/usePermission';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { type ActionType, type ProColumns, type ProFormInstance } from '@ant-design/pro-components';
-import { TmPageContainer, TechnicalDetails, TaskJsonBlock, TmProTable as ProTable } from '@/components/ui';
-import { Button, Drawer, Space, Tag, Typography, Alert, message } from 'antd';
+import { OperationToolbar, TmPageContainer, TechnicalDetails, TaskJsonBlock, TmProTable as ProTable } from '@/components/ui';
+import { Button, Drawer, Space, Spin, Tag, Typography, message } from 'antd';
 import { confirmFailureTaskRetry } from '@/constants/sensitiveActions';
 import { formatDateTime } from '@/utils/formatTime';
 import dayjs from 'dayjs';
 import { useEffect, useMemo, useRef, useState } from 'react';
-import InventorySyncDisabledBanner from '@/components/inventory/InventorySyncDisabledBanner';
-import {
-  INVENTORY_SKU_AMBIGUOUS_MESSAGE,
-  INVENTORY_SKU_NOT_BOUND_MESSAGE,
-} from '@/constants/inventoryLabels';
+import InventorySettingsLinks from '@/components/inventory/InventorySettingsLinks';
 import { PAGE_COPY } from '@/constants/copywriting';
 import { useListEmptyLocale } from '@/hooks/useListEmptyLocale';
 import { useUrlQueryState } from '@/hooks/useUrlState';
@@ -49,7 +49,59 @@ function tagFromStatus(raw: string) {
 
 const BATCH_RETRY_LIMIT = 100;
 
+// Page the authorized shop/SKU query on demand. A page with no matching
+// listing does not establish that an earlier attempt has been resolved.
+function ListingHistory({ task, onOpen }: { task: InventorySyncTaskDTO; onOpen: (id: string) => void }) {
+  const [page, setPage] = useState(0);
+  const [result, setResult] = useState<Awaited<ReturnType<typeof queryInventorySyncTasks>>>();
+  const [failed, setFailed] = useState(false);
+  useEffect(() => {
+    if (!page) return;
+    let active = true;
+    setFailed(false);
+    setResult(undefined);
+    void queryInventorySyncTasks({ shopId: task.shopId, productSkuId: task.productSkuId, page, pageSize: 20 })
+      .then((data) => { if (active) setResult(data); })
+      .catch(() => { if (active) setFailed(true); });
+    return () => { active = false; };
+  }, [page, task.shopId, task.productSkuId]);
+
+  const rows = result?.list.filter((row) => row.id !== task.id && row.shopId === task.shopId &&
+    row.productSkuId === task.productSkuId && row.publicationSkuId === task.publicationSkuId);
+  return (
+    <Space direction="vertical" style={{ width: '100%' }}>
+      <Button type="link" style={{ padding: 0, whiteSpace: 'normal', height: 'auto' }}
+        aria-expanded={!!page} onClick={() => setPage(page ? 0 : 1)}>{tr('同刊登规格的其他任务')}</Button>
+      {!!page && (failed ? <Typography.Text role="alert" type="danger">{tr('加载失败')}</Typography.Text> : !result ? <Spin size="small" /> : (
+        <>
+          {rows?.length ? rows.map((row) => (
+            <div key={row.id}>
+              <Button type="link" style={{ padding: 0, height: 'auto', whiteSpace: 'normal', overflowWrap: 'anywhere', maxWidth: '100%' }}
+                onClick={() => onOpen(row.id)}>{row.id}</Button>
+              <div>{tagFromStatus(row.status)} {formatDateTime(row.createdAt)} · {tr('目标库存：')} {row.targetStock}</div>
+              {row.errorMessage && <Typography.Text type="warning">{inventorySyncError(row.errorMessage)}</Typography.Text>}
+            </div>
+          )) : <Typography.Text type="secondary">{tr('当前页没有其他同刊登任务')}</Typography.Text>}
+          <OperationToolbar extra={<>
+            <Button size="small" disabled={page === 1} onClick={() => setPage(page - 1)}>{tr('上一页')}</Button>
+            <Button size="small" disabled={page * 20 >= result.pagination.total} onClick={() => setPage(page + 1)}>{tr('下一页')}</Button>
+          </>}>
+            <Typography.Text type="secondary">{trFormat('店铺规格任务第 {value0} 页', { value0: page })}</Typography.Text>
+          </OperationToolbar>
+        </>
+      ))}
+    </Space>
+  );
+}
+
 export default function InventorySyncTasksPage() {
+  const { user } = usePermission();
+  return <Workspace key={permissionScopeKey(user)} />;
+}
+
+function Workspace() {
+  const { user, canWriteInventory, readonly } = usePermission();
+  const canRetry = (row: InventorySyncTaskDTO) => row.status === 'failed' && !isUnconfirmed(row.errorMessage) && canWriteInventory && !readonly && hasShopWriteScope(user, row.shopId);
   const language = useLanguage();
   const emptyLocale = useListEmptyLocale('inventorySyncTasks', { permissionScoped: true });
   const { state: urlState, setState: setUrlState, clearState: clearUrlState } =
@@ -58,69 +110,89 @@ export default function InventorySyncTasksPage() {
     );
   const actionRef = useRef<ActionType>();
   const formRef = useRef<ProFormInstance>();
-  const [tablePage, setTablePage] = useState(1);
-  const [tablePageSize, setTablePageSize] = useState(20);
+  const generation = useRef(0);
+  const locked = useRef(false);
+  const confirmation = useRef(0);
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => () => { ++generation.current; ++confirmation.current; }, []);
+  const [tablePage, setTablePage] = useState(() => parsePositiveInt(urlState.page, 1));
+  const [tablePageSize, setTablePageSize] = useState(() => parsePositiveInt(urlState.pageSize, 20));
 
   const batchIdFromUrl = urlState.batchId;
   const taskIdFromUrl = urlState.id;
   const skuIdFromUrl = urlState.productSkuId;
   const statusFromUrl = urlState.status || urlState.syncStatus;
+  // Only submitted URL filters drive the list. Drawer navigation must not
+  // refetch it, and browser history must replace stale ProTable values.
+  const listFilters = useMemo(() => ({
+    batchId: batchIdFromUrl,
+    status: statusFromUrl,
+    productSkuId: skuIdFromUrl,
+    platform: urlState.platform,
+    shopId: urlState.shopId,
+  }), [batchIdFromUrl, statusFromUrl, skuIdFromUrl, urlState.platform, urlState.shopId]);
 
-  const [detailOpen, setDetailOpen] = useState(false);
+  const [detailRevision, setDetailRevision] = useState(0);
+  const [detailFailed, setDetailFailed] = useState(false);
   const [detail, setDetail] = useState<InventorySyncTaskDTO | null>(null);
   const [failedSelectedIds, setFailedSelectedIds] = useState<string[]>([]);
 
   useEffect(() => {
+    ++confirmation.current;
+    setFailedSelectedIds([]);
     setTablePage(parsePositiveInt(urlState.page, 1));
     setTablePageSize(parsePositiveInt(urlState.pageSize, 20));
-    formRef.current?.setFieldsValue?.({
-      batchId: batchIdFromUrl,
-      status: statusFromUrl,
-      productSkuId: skuIdFromUrl,
-      platform: urlState.platform,
-      shopId: urlState.shopId,
-      keyword: urlState.keyword,
-    });
-  }, [
-    batchIdFromUrl,
-    skuIdFromUrl,
-    statusFromUrl,
-    urlState.keyword,
-    urlState.page,
-    urlState.pageSize,
-    urlState.platform,
-    urlState.shopId,
-  ]);
+    formRef.current?.setFieldsValue?.(listFilters);
+  }, [listFilters, urlState.page, urlState.pageSize]);
 
   useEffect(() => {
-    if (!batchIdFromUrl && !statusFromUrl && !skuIdFromUrl) return;
-    actionRef.current?.reload?.();
-  }, [batchIdFromUrl, skuIdFromUrl, statusFromUrl]);
+    let active = true;
+    ++confirmation.current;
+    setDetail(null);
+    setDetailFailed(false);
+    if (taskIdFromUrl) {
+      void getInventorySyncTask(taskIdFromUrl).then((data) => {
+        if (!active) return;
+        if (data?.id === taskIdFromUrl) setDetail(data);
+        else setDetailFailed(true);
+      }).catch(() => {
+        if (active) setDetailFailed(true);
+      });
+    }
+    return () => { active = false; };
+  }, [taskIdFromUrl, detailRevision]);
 
-  useEffect(() => {
-    if (!taskIdFromUrl) return;
-    void (async () => {
-      try {
-        const d = await getInventorySyncTask(taskIdFromUrl);
-        setDetail(d);
-        setDetailOpen(true);
-      } catch {
-        /* ignore invalid id */
-      }
-    })();
-  }, [taskIdFromUrl]);
-
-  const openTaskDetail = async (taskId: string) => {
-    const d = await getInventorySyncTask(taskId);
-    setDetail(d);
-    setDetailOpen(true);
-    setUrlState({ drawer: 'task', id: taskId });
-  };
+  const openTaskDetail = (taskId: string) => setUrlState({ drawer: 'task', id: taskId });
 
   const closeTaskDetail = () => {
-    setDetailOpen(false);
     setDetail(null);
     setUrlState({ drawer: undefined, id: undefined }, { replace: true });
+  };
+
+  const confirmRetry = (ids: string[], batch: boolean) => {
+    const sequence = generation.current;
+    const current = ++confirmation.current;
+    confirmFailureTaskRetry(ids.length, async () => {
+      if (current !== confirmation.current || sequence !== generation.current || locked.current) return;
+      locked.current = true;
+      setRetrying(true);
+      try {
+        const result = batch ? await retryInventorySyncTasksBatch(ids) : await retryInventorySyncTask(ids[0]);
+        if (sequence !== generation.current) return;
+        message.success(batch ? trFormat("已创建批次 {value0}", { value0: result.batchNo ?? result.id }) : tr("已提交重试"));
+      } catch (e) {
+        if (sequence === generation.current) message.warning(inventoryDispatchWarning(apiErrorReason(e), batch ? undefined : ids[0]), 8);
+      } finally {
+        locked.current = false;
+        setRetrying(false);
+        if (sequence === generation.current) {
+          ++generation.current;
+          setFailedSelectedIds([]);
+          if (taskIdFromUrl && ids.includes(taskIdFromUrl)) setDetailRevision((current) => current + 1);
+          actionRef.current?.reload();
+        }
+      }
+    });
   };
 
   const columns: ProColumns<InventorySyncTaskDTO>[] = useMemo(
@@ -189,6 +261,31 @@ export default function InventorySyncTasksPage() {
         render: (_, r) => r.skuCode || '—',
       },
       {
+        title: tr("目标库存"),
+        dataIndex: 'targetStock',
+        width: 92,
+        search: false,
+      },
+      {
+        title: tr("状态"),
+        dataIndex: 'status',
+        width: 96,
+        order: -1,
+        valueType: 'select',
+        valueEnum: COLLECT_TASK_STATUS,
+        render: (_, r) => tagFromStatus(r.status),
+      },
+      {
+        title: tr("错误"),
+        dataIndex: 'errorMessage',
+        width: 240,
+        ellipsis: false,
+        search: false,
+        render: (_, r) => isUnconfirmed(r.errorMessage)
+          ? <Typography.Text type="warning">{inventorySyncError(r.errorMessage)}</Typography.Text>
+          : inventorySyncError(r.errorMessage),
+      },
+      {
         title: tr("批次号"),
         dataIndex: 'batchNo',
         width: 132,
@@ -201,20 +298,6 @@ export default function InventorySyncTasksPage() {
         dataIndex: 'platform',
         width: 100,
         render: (_, r) => platformLabel(r.platform),
-      },
-      {
-        title: tr("目标库存"),
-        dataIndex: 'targetStock',
-        width: 92,
-        search: false,
-      },
-      {
-        title: tr("状态"),
-        dataIndex: 'status',
-        width: 96,
-        valueType: 'select',
-        valueEnum: COLLECT_TASK_STATUS,
-        render: (_, r) => tagFromStatus(r.status),
       },
       {
         title: tr("开始"),
@@ -231,18 +314,11 @@ export default function InventorySyncTasksPage() {
         render: (_, r) => (r.finishedAt ? formatDateTime(r.finishedAt) : '—'),
       },
       {
-        title: tr("错误"),
-        dataIndex: 'errorMessage',
-        ellipsis: true,
-        search: false,
-        render: (_, r) => r.errorMessage || '—',
-      },
-      {
         title: tr("操作"),
         valueType: 'option',
         width: 140,
         render: (_, r) => (
-          <Space>
+          <Space wrap>
             <a
               onClick={() => {
                 void openTaskDetail(r.id);
@@ -250,18 +326,13 @@ export default function InventorySyncTasksPage() {
             >
               {tr("查看")}
             </a>
-            {r.status === 'failed' || r.status === 'partial_success' ? (
+            {canRetry(r) ? (
               <Button
                 type="link"
                 size="small"
                 style={{ padding: 0 }}
-                onClick={() =>
-                  confirmFailureTaskRetry(1, async () => {
-                    await retryInventorySyncTask(r.id);
-                    message.success(tr("已提交重试"));
-                    actionRef.current?.reload();
-                  })
-                }
+                disabled={retrying}
+                onClick={() => confirmRetry([r.id], false)}
               >
                 {tr("重试")}
               </Button>
@@ -270,37 +341,35 @@ export default function InventorySyncTasksPage() {
         ),
       },
     ],
-    [language],
+    [language, user, canWriteInventory, readonly, retrying, taskIdFromUrl],
   );
 
   return (
     <TmPageContainer title={PAGE_COPY.inventorySyncTasks.title}>
-      <InventorySyncDisabledBanner />
-      <Alert
-        showIcon
-        type="info"
-        style={{ marginBottom: 16 }}
-        message={tr("库存同步前置条件")}
-        description={
-          <>
-            {INVENTORY_SKU_NOT_BOUND_MESSAGE} {INVENTORY_SKU_AMBIGUOUS_MESSAGE}
-            {tr("须开启「启用库存同步」后，可在商品详情 → 库存 Tab 或库存预警页人工发起同步；失败任务支持重试。")}
-          </>
-        }
-      />
-      <Typography.Paragraph type="secondary" style={{ marginBottom: 16 }}>
-        {tr("可用平台由店铺授权与平台能力状态决定；仅已开放库存同步能力的平台可以创建任务。")}
-      </Typography.Paragraph>
       <ProTable<InventorySyncTaskDTO>
+        scroll={{ x: 1800 }}
         rowKey="id"
         actionRef={actionRef}
         formRef={formRef}
         columns={columns}
+        params={listFilters}
         search={{ labelWidth: 'auto', defaultCollapsed: false }}
+        onSubmit={(values) => {
+          const field = (key: keyof typeof listFilters) => (values[key] as string | undefined)?.trim() || undefined;
+          setTablePage(1);
+          setUrlState({
+            page: undefined,
+            batchId: field('batchId'),
+            productSkuId: field('productSkuId'),
+            platform: field('platform'),
+            shopId: field('shopId'),
+            status: field('status'),
+            syncStatus: field('status'),
+          }, { replace: true });
+        }}
         onReset={() => {
           setTablePage(1);
           setTablePageSize(20);
-          closeTaskDetail();
           clearUrlState(SYNC_TASK_QUERY_KEYS, { replace: true });
         }}
         pagination={{
@@ -316,104 +385,79 @@ export default function InventorySyncTasksPage() {
             });
           },
         }}
-        headerTitle={tr("任务列表")}
+        headerTitle={<InventorySettingsLinks />}
         rowSelection={{
           selectedRowKeys: failedSelectedIds,
-          onChange: (keys) => setFailedSelectedIds(keys.map(String)),
+          onChange: (keys) => {
+            ++confirmation.current;
+            setFailedSelectedIds(keys.map(String));
+          },
           getCheckboxProps: (record) => ({
-            disabled: record.status !== 'failed',
+            disabled: retrying || !canRetry(record),
           }),
         }}
         tableAlertRender={false}
         locale={emptyLocale}
-        toolBarRender={() => [
+        toolBarRender={() => !canWriteInventory || readonly ? [] : [
           <Button
             key="batch-retry"
-            disabled={failedSelectedIds.length === 0}
+            disabled={retrying || failedSelectedIds.length === 0}
             onClick={() => {
               if (failedSelectedIds.length > BATCH_RETRY_LIMIT) {
                 message.warning(trFormat("单次最多选择 {value0} 条失败任务", { value0: BATCH_RETRY_LIMIT }));
                 return;
               }
-              confirmFailureTaskRetry(failedSelectedIds.length, async () => {
-                try {
-                  const batch = await retryInventorySyncTasksBatch(failedSelectedIds);
-                  message.success(trFormat("已创建批次 {value0}", { value0: batch.batchNo }));
-                  setFailedSelectedIds([]);
-                  actionRef.current?.reload();
-                } catch (e: unknown) {
-                  message.error((e as Error)?.message || tr('批量重试失败'));
-                  throw e;
-                }
-              });
+              confirmRetry(failedSelectedIds, true);
             }}
           >
             {trFormat("批量重试失败（最多 {value0} 条）", { value0: BATCH_RETRY_LIMIT })}
           </Button>,
         ]}
         request={async (params) => {
-          const bid =
-            typeof params.batchId === 'string' && params.batchId.trim()
-              ? params.batchId.trim()
-              : batchIdFromUrl;
+          const sequence = ++generation.current;
+          setFailedSelectedIds([]);
           const qp = {
+            ...listFilters,
             page: params.current ?? tablePage,
             pageSize: params.pageSize ?? tablePageSize,
-            batchId: bid,
-            shopId: (params.shopId as string | undefined)?.trim(),
             productId: (params.productId as string | undefined)?.trim(),
-            productSkuId:
-              (params.productSkuId as string | undefined)?.trim() || skuIdFromUrl,
-            platform: (params.platform as string | undefined)?.trim(),
-            status:
-              (params.status as string | undefined)?.trim() || statusFromUrl,
             start: typeof params.start === 'string' ? params.start : undefined,
             end: typeof params.end === 'string' ? params.end : undefined,
           };
-          setUrlState(
-            {
-              page: Number(qp.page) > 1 ? qp.page : undefined,
-              pageSize: Number(qp.pageSize) !== 20 ? qp.pageSize : undefined,
-              batchId: qp.batchId,
-              shopId: qp.shopId,
-              productSkuId: qp.productSkuId,
-              platform: qp.platform,
-              status: qp.status,
-              syncStatus: qp.status,
-              source: urlState.source,
-              drawer: urlState.drawer,
-              id: urlState.id,
-            },
-            { replace: true },
-          );
-          const res = await queryInventorySyncTasks({
-            page: qp.page,
-            pageSize: qp.pageSize,
-            batchId: qp.batchId,
-            shopId: qp.shopId,
-            productId: qp.productId,
-            productSkuId: qp.productSkuId,
-            platform: qp.platform,
-            status: qp.status,
-            start: qp.start,
-            end: qp.end,
-          });
-          return { data: res.list, total: res.pagination.total, success: true };
+          try {
+            const res = await queryInventorySyncTasks(qp);
+            if (sequence !== generation.current) return { data: [], success: false, total: 0 };
+            return { data: res.list, total: res.pagination.total, success: true };
+          } catch {
+            if (sequence === generation.current) message.error(tr('加载失败'));
+            return { data: [], success: false, total: 0 };
+          }
         }}
       />
 
       <Drawer
-        width={560}
-        title={detail ? `${tr("库存同步")} ${detail.id}` : tr("详情")}
-        open={detailOpen}
+        width="min(560px, 100vw)"
+        title={tr('库存同步')}
+        open={!!taskIdFromUrl}
         destroyOnHidden
         onClose={closeTaskDetail}
       >
-        {detail && (
-          <Space direction="vertical" style={{ width: '100%' }} size="middle">
+        {detailFailed && <Typography.Text type="danger">{tr('加载失败')}</Typography.Text>}
+        {!detailFailed && !detail && <Spin />}
+        {detail && detail.id === taskIdFromUrl && (
+          <Space direction="vertical" style={{ width: '100%', overflowWrap: 'anywhere' }} size="middle">
             <div>
               <Typography.Text strong>{tr("状态：")}</Typography.Text> {tagFromStatus(detail.status)}
+              {isUnconfirmed(detail.errorMessage) && <Tag color="warning">{tr('不可重试')}</Tag>}
+              {detail.errorMessage && (
+                <div style={{ marginTop: 8 }}>{inventorySyncError(detail.errorMessage)}</div>
+              )}
             </div>
+            <Space wrap size="middle" style={{ width: '100%', justifyContent: 'space-between' }}>
+              <div>{tr('创建时间')}<br />{formatDateTime(detail.createdAt)}</div>
+              <div>{tr('开始')}<br />{detail.startedAt ? formatDateTime(detail.startedAt) : '—'}</div>
+              <div>{tr('结束')}<br />{detail.finishedAt ? formatDateTime(detail.finishedAt) : '—'}</div>
+            </Space>
             <Typography.Paragraph style={{ marginBottom: 0 }}>
               <Typography.Text strong>{tr("店铺：")}</Typography.Text> {detail.shopName || detail.shopId}{' '}
               <Typography.Text type="secondary">({detail.platform})</Typography.Text>
@@ -430,14 +474,22 @@ export default function InventorySyncTasksPage() {
             <Typography.Paragraph copyable={{ text: detail.id }}>
               <Typography.Text strong>{tr("任务编号：")}</Typography.Text> {detail.id}
             </Typography.Paragraph>
-            {detail.errorMessage ? (
-              <Typography.Paragraph>
-                <Typography.Text strong>{tr("失败原因：")}</Typography.Text> {detail.errorMessage}
+            {detail.batchId && (
+              <Typography.Link href={'/inventory/sync-tasks?batchId=' + encodeURIComponent(detail.batchId)}>
+                {tr('批次 ID')} {detail.batchId}
+              </Typography.Link>
+            )}
+            {detail.publicationSkuId && (
+              <Typography.Paragraph copyable={{ text: detail.publicationSkuId }} style={{ marginBottom: 0 }}>
+                <Typography.Text strong>{tr('刊登规格 ID')}</Typography.Text> {detail.publicationSkuId}
               </Typography.Paragraph>
-            ) : null}
+            )}
+            {detail.shopId && detail.productSkuId && detail.publicationSkuId && (
+              <ListingHistory key={detail.id} task={detail} onOpen={openTaskDetail} />
+            )}
             <TechnicalDetails>
-              <TaskJsonBlock title={tr("任务输入")} value={detail.input} />
-              <TaskJsonBlock title={tr("任务输出")} value={detail.output} last />
+              <TaskJsonBlock title={tr("任务输入")} value={inventoryDiagnostics(detail.input)} />
+              <TaskJsonBlock title={tr("任务输出")} value={inventoryDiagnostics(detail.output)} last />
             </TechnicalDetails>
           </Space>
         )}

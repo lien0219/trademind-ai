@@ -35,6 +35,21 @@ describe('urlState helpers', () => {
     expect(historyMock.replace).toHaveBeenCalledWith('/product/drafts?source=dashboard&operationStep=sku_review&productSource=1688');
   });
 
+  it('keeps the operations queue filters when toggling zero-count tasks', () => {
+    historyMock.location.pathname = '/dashboard/product-operations';
+    historyMock.location.search = '?view=todos';
+    writeQueryState({ queueDomain: 'product', queuePriority: 'improve', queueZero: '1' }, { replace: true });
+    expect(historyMock.replace).toHaveBeenCalledWith(
+      '/dashboard/product-operations?view=todos&queueDomain=product&queuePriority=improve&queueZero=1',
+    );
+
+    historyMock.location.search = '?view=todos&queueDomain=product&queuePriority=improve&queueZero=1';
+    writeQueryState({ queueZero: undefined }, { replace: true });
+    expect(historyMock.replace).toHaveBeenLastCalledWith(
+      '/dashboard/product-operations?view=todos&queueDomain=product&queuePriority=improve',
+    );
+  });
+
   it('switches profit views without losing the shop or currency and resets pagination', () => {
     historyMock.location.pathname = '/finance/order-profits';
     historyMock.location.search = '?shopId=main&page=3';

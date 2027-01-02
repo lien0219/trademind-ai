@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log/slog"
 	"net/http"
 	"strconv"
 	"strings"
@@ -167,18 +168,17 @@ func (h *Handler) Summary(c *gin.Context) {
 		Platform:        strings.TrimSpace(c.Query("platform")),
 		ShopID:          strings.TrimSpace(c.Query("shopId")),
 		Keyword:         strings.TrimSpace(c.Query("keyword")),
-		IncludeResolved: strings.EqualFold(c.Query("includeResolved"), "true"),
-		IncludeMarked:   strings.EqualFold(c.Query("includeMarked"), "true") || c.Query("includeMarked") == "1",
-		Start:           startPtr,
-		End:             endPtr,
+		IncludeResolved: strings.EqualFold(c.Query("includeResolved"), "true") || c.Query("includeResolved") == "1",
+		Status:          strings.TrimSpace(c.Query("status")), NormalizedStatus: strings.TrimSpace(c.Query("normalizedStatus")),
+		Severity: strings.TrimSpace(c.Query("severity")), FailureCategory: strings.TrimSpace(c.Query("failureCategory")), RecoveryStatus: strings.TrimSpace(c.Query("recoveryStatus")),
+		IncludeMarked: strings.EqualFold(c.Query("includeMarked"), "true") || c.Query("includeMarked") == "1",
+		Start:         startPtr,
+		End:           endPtr,
 	}
-	var mf ListFailureParams
-	if !applyMarkFiltersFromQuery(c, &mf) {
+	if !applyMarkFiltersFromQuery(c, &p) {
 		response.Fail(c, 400, response.CodeBadRequest, "ignored and handled filters are mutually exclusive")
 		return
 	}
-	p.RequireIgnored = mf.RequireIgnored
-	p.RequireHandled = mf.RequireHandled
 	if !h.setFailureScope(c, &p) {
 		return
 	}
@@ -531,9 +531,13 @@ func (h *Handler) GenerateAlertFromFailure(c *gin.Context) {
 		taskFailureResponse(c, err)
 		return
 	}
-	badges := h.Svc.notificationBadgeMap(c.Request.Context(), []uuid.UUID{al.ID})
+	badges, err := h.Svc.notificationBadgeMap(c.Request.Context(), []uuid.UUID{al.ID})
 	st := badges[al.ID]
-	if st == "" {
+	if err != nil {
+		// The alert is already committed. A badge read must not prompt a replay.
+		slog.WarnContext(c.Request.Context(), "task alert notification status unavailable", "operation", "generate_alert")
+		st = ""
+	} else if st == "" {
 		st = "none"
 	}
 	response.OK(c, toAlertDTO(*al, st))

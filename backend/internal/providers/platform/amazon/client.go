@@ -9,6 +9,8 @@ import (
 	"net/http"
 	"net/url"
 	"strings"
+
+	platformp "github.com/trademind-ai/trademind/backend/internal/providers/platform"
 )
 
 func doSPAPI(ctx context.Context, cfg RuntimeConfig, method, relPath string, query url.Values, body []byte, lwaAccess string) (int, []byte, error) {
@@ -45,6 +47,9 @@ func doSPAPIFull(ctx context.Context, cfg RuntimeConfig, method, relPath string,
 	req.Header.Set("x-amz-access-token", tok)
 
 	if err := signSPAPIRequest(ctx, req, cfg, body); err != nil {
+		if method == http.MethodPatch {
+			return 0, nil, nil, platformp.InventoryNotSent(err)
+		}
 		return 0, nil, nil, err
 	}
 	client := &http.Client{Timeout: cfg.HTTPTimeout}
@@ -53,7 +58,14 @@ func doSPAPIFull(ctx context.Context, cfg RuntimeConfig, method, relPath string,
 		return 0, nil, nil, fmt.Errorf("amazon: sp-api request: %w", err)
 	}
 	defer resp.Body.Close()
-	raw, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	limit := int64(4 << 20)
+	if method == http.MethodPatch {
+		limit++
+	}
+	raw, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if len(raw) > 4<<20 {
+		return resp.StatusCode, nil, resp.Header, platformp.ErrInventoryUnconfirmed
+	}
 	if err != nil {
 		return resp.StatusCode, nil, resp.Header, err
 	}

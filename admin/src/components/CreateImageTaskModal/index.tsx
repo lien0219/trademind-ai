@@ -125,7 +125,7 @@ export function CreateImageTaskModal({
 }: Props) {
   const language = useLanguage();
   const [form] = Form.useForm<FormValues>();
-  const { caps, optionsForTask } = useImageProviders();
+  const { caps, optionsForTask } = useImageProviders(open);
   const [uploadedSource, setUploadedSource] = useState<{ id: string; url: string } | null>(null);
   const [uploading, setUploading] = useState(false);
   const [loadedImages, setLoadedImages] = useState<ProductImageRow[]>([]);

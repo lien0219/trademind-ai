@@ -1,10 +1,12 @@
-import { act, cleanup, render, screen, waitFor } from '@testing-library/react';
+import { act, cleanup, fireEvent, render, screen, waitFor } from '@testing-library/react';
+import { message } from 'antd';
 import { request, useModel } from '@umijs/max';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { resetTenantSwitchState } from '@/utils/tenantContext';
 import { getBusinessSettings, putBusinessSettings, restoreBusinessSettings } from '@/services/tenantBusinessSettings';
 import { setLanguage } from '@/i18n';
 import { layout } from './app';
+import AppVersion from '@/components/layout/AppVersion';
 
 vi.mock('@/services/tenantBusinessSettings', async () => ({
   ...await vi.importActual<typeof import('@/services/tenantBusinessSettings')>('@/services/tenantBusinessSettings'),
@@ -42,7 +44,75 @@ afterEach(() => {
   setLanguage('zh-CN');
 });
 
+describe('workspace sidebar version', () => {
+  afterEach(() => vi.unstubAllGlobals());
+
+  it('shows the build version in the expanded sidebar and mobile drawer only', () => {
+    vi.stubGlobal('__TM_ADMIN_VERSION__', '1.2.3-rc.1');
+    const renderFooter = layout({}).menuFooterRender as (
+      props: { collapsed?: boolean; isMobile?: boolean },
+    ) => React.ReactElement;
+    const { rerender } = render(renderFooter({ collapsed: false }));
+    expect(screen.getByText('v1.2.3-rc.1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '收起侧栏' })).toBeInTheDocument();
+
+    rerender(renderFooter({ collapsed: true }));
+    expect(screen.queryByText('v1.2.3-rc.1')).not.toBeInTheDocument();
+    expect(screen.queryByRole('button', { name: '检查更新' })).not.toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '展开侧栏' })).toBeInTheDocument();
+
+    rerender(renderFooter({ isMobile: true }));
+    expect(screen.getByText('v1.2.3-rc.1')).toBeInTheDocument();
+    expect(screen.getByRole('button', { name: '检查更新' })).toBeEnabled();
+    expect(screen.queryByRole('button', { name: '收起侧栏' })).not.toBeInTheDocument();
+    expect(request).not.toHaveBeenCalled();
+  });
+
+  it('checks on demand, suppresses duplicate clicks and keeps the installed version on failure', async () => {
+    vi.stubGlobal('__TM_ADMIN_VERSION__', '1.2.3');
+    const success = vi.spyOn(message, 'success').mockImplementation(vi.fn());
+    const error = vi.spyOn(message, 'error').mockImplementation(vi.fn());
+    vi.mocked(request)
+      .mockResolvedValueOnce({ code: 0, message: 'ok', data: { version: '1.2.3' } })
+      .mockResolvedValueOnce({ code: 50301, message: 'unavailable', data: null })
+      .mockResolvedValueOnce({ code: 0, message: 'ok', data: { version: 'invalid' } });
+    render(<AppVersion />);
+    const button = screen.getByRole('button', { name: '检查更新' });
+    fireEvent.click(button);
+    expect(button).toBeDisabled();
+    fireEvent.click(button);
+    await waitFor(() => expect(success).toHaveBeenCalledWith(expect.objectContaining({ content: '已是最新版本' })));
+    expect(request).toHaveBeenCalledTimes(1);
+    expect(request).toHaveBeenCalledWith('/api/v1/version/latest', { method: 'GET', params: undefined, signal: expect.any(AbortSignal) });
+    for (const count of [1, 2]) {
+      fireEvent.click(button);
+      await waitFor(() => expect(error).toHaveBeenCalledTimes(count));
+      expect(button).toBeEnabled();
+      expect(screen.getByText('v1.2.3')).toBeInTheDocument();
+    }
+  });
+});
+
 describe('workspace header branding', () => {
+  it('reuses the same profile during a responsive remount and invalidates after a settings change', async () => {
+    const user = currentUser(42);
+    const original = { module: 'branding' as const, version: 1, inherited: false, values: { displayName: 'First brand' } };
+    const updated = { ...original, version: 2, values: { displayName: 'Second brand' } };
+    vi.mocked(getBusinessSettings).mockResolvedValueOnce(original).mockResolvedValueOnce(updated);
+    const desktop = render(renderWorkspaceBrand(user));
+    expect(await screen.findByText('First brand')).toBeInTheDocument();
+    desktop.unmount();
+    const mobile = render(renderWorkspaceBrand(user));
+    expect(await screen.findByText('First brand')).toBeInTheDocument();
+    expect(getBusinessSettings).toHaveBeenCalledTimes(1);
+    mobile.unmount();
+    vi.mocked(request).mockResolvedValueOnce({ code: 0, message: 'ok', data: updated });
+    await putBusinessSettings('branding', { expectedVersion: 1, values: updated.values });
+    render(renderWorkspaceBrand(user));
+    expect(await screen.findByText('Second brand')).toBeInTheDocument();
+    expect(getBusinessSettings).toHaveBeenCalledTimes(2);
+  });
+
   it('shows tenant branding from the read-only tenant settings endpoint', async () => {
     vi.mocked(getBusinessSettings).mockResolvedValue({
       module: 'branding',

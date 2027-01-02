@@ -1,6 +1,7 @@
 package procurement
 
 import (
+	"bytes"
 	"context"
 	"database/sql"
 	"errors"
@@ -98,32 +99,55 @@ func readPayables(tx *gorm.DB, tenantID int64, orders []PurchaseOrder, writing b
 		return nil, err
 	}
 	var entries []PayableEntry
-	if err := base().Order("sequence").Find(&entries).Error; err != nil {
+	entryQuery := base()
+	if len(ids) > 1 {
+		entryQuery = entryQuery.Order("purchase_order_id")
+	}
+	if err := entryQuery.Order("sequence").Find(&entries).Error; err != nil {
 		return nil, err
 	}
 	goods := map[uuid.UUID][]GoodsReceipt{}
 	credits := map[uuid.UUID][]PurchaseReturn{}
-	ledger := map[uuid.UUID][]PayableEntry{}
+	ledger := groupPayableEntryRows(entries)
 	for _, r := range receipts {
 		goods[r.PurchaseOrderID] = append(goods[r.PurchaseOrderID], r)
 	}
 	for _, r := range returns {
 		credits[r.PurchaseOrderID] = append(credits[r.PurchaseOrderID], r)
 	}
-	for _, e := range entries {
-		e.CreatedAt, e.UpdatedAt = e.CreatedAt.UTC(), e.UpdatedAt.UTC()
-		ledger[e.PurchaseOrderID] = append(ledger[e.PurchaseOrderID], e)
-	}
+	ctx := tx.Statement.Context
 	for i := range orders {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 		po := &orders[i]
-		sort.Slice(po.Items, func(i, j int) bool { return po.Items[i].ID.String() < po.Items[j].ID.String() })
+		sort.Slice(po.Items, func(i, j int) bool { return bytes.Compare(po.Items[i].ID[:], po.Items[j].ID[:]) < 0 })
 		row, ok := payableSources(po, goods[po.ID], credits[po.ID], now)
-		if !ok || !row.replay(ledger[po.ID], now) {
+		if !ok || !row.replay(ctx, ledger[po.ID], now) {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
 			row = Payable{PurchaseOrderID: po.ID, PurchaseOrderNo: po.PurchaseOrderNo, SupplierID: po.SupplierID, Currency: po.Currency, Status: "blocked"}
 		}
 		result = append(result, row)
 	}
 	return result, nil
+}
+
+// Rows are ordered by purchase_order_id, sequence. Cap each slice at
+// its own boundary so appending cannot overwrite the next ledger.
+func groupPayableEntryRows(entries []PayableEntry) map[uuid.UUID][]PayableEntry {
+	ledger := make(map[uuid.UUID][]PayableEntry)
+	start := 0
+	for i := range entries {
+		e := &entries[i]
+		e.CreatedAt, e.UpdatedAt = e.CreatedAt.UTC(), e.UpdatedAt.UTC()
+		if i+1 == len(entries) || entries[i+1].PurchaseOrderID != e.PurchaseOrderID {
+			ledger[e.PurchaseOrderID] = entries[start : i+1 : i+1]
+			start = i + 1
+		}
+	}
+	return ledger
 }
 
 func (s *Service) SupplierStatement(ctx context.Context, tenantID int64, id uuid.UUID) (*SupplierStatement, error) {
@@ -239,15 +263,28 @@ func (s *Service) RecordPayable(ctx context.Context, tenantID int64, id, actor u
 			return err
 		}
 		var prior PayableEntry
-		result := tx.Where("tenant_id = ? AND idempotency_key = ?", tenantID, in.IdempotencyKey).Limit(1).Find(&prior)
+		result := tx.Select("id", "purchase_order_id", "sequence").Where("tenant_id = ? AND idempotency_key = ?", tenantID, in.IdempotencyKey).Limit(1).Find(&prior)
 		if result.Error != nil {
 			return result.Error
 		}
 		if result.RowsAffected > 0 {
-			if !prior.validCommand() || prior.RequestHash != hash || prior.PurchaseOrderID != id || prior.ActorID != actor {
+			if prior.ID == uuid.Nil || prior.Sequence < 1 || prior.PurchaseOrderID != id {
 				return ErrIdempotencyConflict
 			}
-			out = prior
+			// Reuse the balance reader's historical validation, including
+			// the immutable receipt basis, sequence and cumulative returns.
+			rows, err := readPayables(tx, tenantID, []PurchaseOrder{*po}, true, time.Now().UTC())
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || prior.Sequence > len(rows[0].Entries) || rows[0].Entries[prior.Sequence-1].ID != prior.ID {
+				return ErrIdempotencyConflict
+			}
+			// Return only the immutable entry verified by full ledger replay.
+			out = rows[0].Entries[prior.Sequence-1]
+			if out.ActorID != actor || out.IdempotencyKey != in.IdempotencyKey || out.RequestHash != hash {
+				return ErrIdempotencyConflict
+			}
 			return nil
 		}
 		now := time.Now().UTC()
@@ -267,7 +304,10 @@ func (s *Service) RecordPayable(ctx context.Context, tenantID int64, id, actor u
 		}
 		out.ID = uuid.New()
 		out.CreatedAt = now
-		if !row.replay(append(row.Entries, out), now) {
+		if !row.replay(ctx, append(row.Entries, out), now) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return ErrPayableConflict
 		}
 		created := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&out)

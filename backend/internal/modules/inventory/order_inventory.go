@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"sort"
 	"strings"
 	"time"
@@ -163,7 +164,6 @@ type deductLineOutcome struct {
 	synced             bool
 	skipped            bool
 	failedInsufficient bool
-	job                *deductAcquire
 	completion         *deductCompletion
 }
 
@@ -375,8 +375,10 @@ func (s *Service) createOrderInventoryFactTx(tx *gorm.DB, o orderMirror, it orde
 	if err := tx.Create(&logRow).Error; err != nil {
 		return nil, err
 	}
-	_ = tx.Where("tenant_id = ? AND order_item_id = ? AND product_sku_id = ? AND effect_type = ? AND status = ?", o.TenantID, it.ID, sku.ID, effectType, InventoryEffectFailed).
-		Delete(&OrderInventoryEffect{}).Error
+	if err := tx.Where("tenant_id = ? AND order_item_id = ? AND product_sku_id = ? AND effect_type = ? AND status = ?", o.TenantID, it.ID, sku.ID, effectType, InventoryEffectFailed).
+		Delete(&OrderInventoryEffect{}).Error; err != nil {
+		return nil, err
+	}
 	effect := OrderInventoryEffect{
 		TenantID: o.TenantID, OrderID: o.ID, OrderItemID: it.ID, WarehouseID: ptrUUID(warehouseID), ProductID: productIDForEffect(it, sku),
 		ProductSKUID: sku.ID, EffectType: effectType, Quantity: it.Quantity, Status: InventoryEffectSuccess,
@@ -428,7 +430,6 @@ func (s *Service) applyOrderLineTx(ctx context.Context, tx *gorm.DB, o orderMirr
 		if err != nil {
 			return out, err
 		}
-		out.job = deductJob
 		if deductJob == nil && s.Idempotency != nil && (deductResult == nil || !deductResult.Replay) {
 			return out, fmt.Errorf("%w: deduct idempotency succeeded without a warehouse effect", ErrOrderInventoryState)
 		}
@@ -438,8 +439,19 @@ func (s *Service) applyOrderLineTx(ctx context.Context, tx *gorm.DB, o orderMirr
 		return out, err
 	}
 	if existing != nil {
+		if existing.Quantity != it.Quantity || existing.OrderID != o.ID {
+			return out, ErrOrderInventoryState
+		}
+		if deductResult != nil && deductResult.Replay && existing.LogID != nil && deductResult.ResourceID != existing.LogID.String() {
+			return out, fmt.Errorf("%w: inconsistent deduction evidence", ErrOrderInventoryState)
+		}
+		if existing.WarehouseID != nil && *existing.WarehouseID != warehouseID {
+			return out, ErrOrderWarehouseConflict
+		}
 		if existing.WarehouseID == nil {
-			_ = tx.Model(&OrderInventoryEffect{}).Where("id = ? AND tenant_id = ?", existing.ID, o.TenantID).Updates(map[string]any{"tenant_id": o.TenantID, "warehouse_id": warehouseID}).Error
+			if err := tx.Model(&OrderInventoryEffect{}).Where("id = ? AND tenant_id = ?", existing.ID, o.TenantID).Updates(map[string]any{"tenant_id": o.TenantID, "warehouse_id": warehouseID}).Error; err != nil {
+				return out, err
+			}
 		}
 		if deductJob != nil {
 			logID := existing.ID
@@ -450,6 +462,9 @@ func (s *Service) applyOrderLineTx(ctx context.Context, tx *gorm.DB, o orderMirr
 		}
 		out.skipped = true
 		return out, nil
+	}
+	if deductResult != nil && deductResult.Replay {
+		return out, fmt.Errorf("%w: missing deduction evidence", ErrOrderInventoryState)
 	}
 	if action == orderInventoryDeduct {
 		if released, err := successfulOrderEffectTx(tx, o.TenantID, it.ID, skuID, EffectTypeRelease); err != nil {
@@ -500,6 +515,9 @@ func (s *Service) applyOrderLineTx(ctx context.Context, tx *gorm.DB, o orderMirr
 			out.failedInsufficient = true
 			return out, nil
 		}
+		if beforeReserved > math.MaxInt-it.Quantity {
+			return out, ErrOrderInventoryState
+		}
 		afterReserved += it.Quantity
 	} else {
 		reservation, err := successfulOrderEffectTx(tx, o.TenantID, it.ID, skuID, EffectTypeReserve)
@@ -510,12 +528,18 @@ func (s *Service) applyOrderLineTx(ctx context.Context, tx *gorm.DB, o orderMirr
 			if reservation.WarehouseID != nil && *reservation.WarehouseID != warehouseID {
 				return out, ErrOrderWarehouseConflict
 			}
+			if reservation.OrderID != o.ID || reservation.Quantity != it.Quantity {
+				return out, fmt.Errorf("%w: reservation quantity changed", ErrOrderInventoryState)
+			}
 			if beforeReserved < it.Quantity {
 				return out, fmt.Errorf("%w: reserved stock is below order quantity", ErrOrderInventoryState)
 			}
 			afterReserved -= it.Quantity
 		}
-		if beforeOnHand < it.Quantity && !allowNeg {
+		// Only the reservation belonging to this order can be consumed.
+		available := balance
+		available.Reserved = afterReserved
+		if available.Available() < it.Quantity && !allowNeg {
 			if err := s.upsertFailedOrderEffect(tx, o, it, warehouseID, skuID, effectType, reason, "insufficient warehouse on-hand stock", opts.CreatedBy); err != nil {
 				return out, err
 			}
@@ -524,6 +548,9 @@ func (s *Service) applyOrderLineTx(ctx context.Context, tx *gorm.DB, o orderMirr
 				out.completion = &deductCompletion{Job: deductJob}
 			}
 			return out, nil
+		}
+		if min(beforeOnHand, beforeStock) < math.MinInt+it.Quantity {
+			return out, ErrOrderInventoryState
 		}
 		afterOnHand -= it.Quantity
 		afterStock -= it.Quantity
@@ -551,7 +578,44 @@ func (s *Service) applyOrderLineTx(ctx context.Context, tx *gorm.DB, o orderMirr
 	return out, nil
 }
 
-func (s *Service) syncOrderSKUStocks(ctx context.Context, orderID uuid.UUID, items []orderLineMirror, actor *uuid.UUID, action string) {
+func verifyOrderEffectBindings(tx *gorm.DB, o orderMirror) error {
+	q := tx.Table("order_inventory_effects e").
+		Joins("LEFT JOIN order_items i ON i.id=e.order_item_id AND i.order_id=e.order_id").
+		Where("e.order_id=? AND e.tenant_id IN (0,?) AND e.status=?", o.ID, o.TenantID, InventoryEffectSuccess).
+		Where("e.effect_type IN ?", []string{EffectTypeReserve, EffectTypeDeduct, EffectTypeRestore, EffectTypeRelease})
+	return checkOrderEvidence(q, o.TenantID)
+}
+
+// Legacy effects may predate warehouse logging. When an effect references
+// a log, both it and the signed warehouse movement must still agree.
+func checkOrderEvidence(q *gorm.DB, tenant int64) error {
+	var invalid []uuid.UUID
+	err := q.Joins(`LEFT JOIN inventory_change_logs l ON l.id=e.log_id AND l.tenant_id=?
+			AND l.ref_order_id=e.order_id AND l.ref_order_item_id=e.order_item_id AND l.product_sku_id=e.product_sku_id
+			AND l.before_stock=e.before_stock AND l.after_stock=e.after_stock AND l.after_stock-l.before_stock=l.delta`, tenant).
+		Joins(`LEFT JOIN inventory_movements m ON m.tenant_id=l.tenant_id AND m.business_event_key=l.business_event_key
+			AND m.product_sku_id=e.product_sku_id AND m.warehouse_id=e.warehouse_id AND m.product_id=l.product_id
+			AND m.source_type='order_item' AND m.source_id=e.order_item_id AND m.movement_type=l.change_type
+			AND m.after_on_hand-m.before_on_hand=l.delta`).
+		Where(`(i.product_sku_id IS NULL OR i.product_sku_id<>e.product_sku_id OR e.quantity<=0 OR
+			(e.log_id IS NOT NULL AND (m.id IS NULL OR (e.product_id IS NOT NULL AND m.product_id<>e.product_id) OR NOT (
+				(e.effect_type=? AND m.movement_type=? AND m.quantity=e.quantity AND l.delta=0 AND m.after_reserved-m.before_reserved=e.quantity) OR
+				(e.effect_type=? AND m.movement_type=? AND m.quantity=-e.quantity AND l.delta=0 AND m.before_reserved-m.after_reserved=e.quantity) OR
+				(e.effect_type=? AND m.movement_type=? AND m.quantity=-e.quantity AND l.delta=-e.quantity AND m.before_reserved-m.after_reserved IN (0,e.quantity)) OR
+				(e.effect_type=? AND m.movement_type=? AND m.quantity=e.quantity AND l.delta=e.quantity AND m.before_reserved=m.after_reserved)
+			))))`, EffectTypeReserve, MovementOrderReserve, EffectTypeRelease, MovementOrderRelease,
+			EffectTypeDeduct, MovementOrderDeduct, EffectTypeRestore, MovementOrderRestore).
+		Limit(1).Pluck("e.id", &invalid).Error
+	if err != nil {
+		return err
+	}
+	if len(invalid) != 0 {
+		return fmt.Errorf("%w: verify inventory effect %s", ErrOrderInventoryState, invalid[0])
+	}
+	return nil
+}
+
+func (s *Service) syncOrderSKUStocks(ctx context.Context, tenant int64, orderID uuid.UUID, items []orderLineMirror, actor *uuid.UUID, action string) {
 	seen := map[uuid.UUID]struct{}{}
 	for _, it := range items {
 		if it.ProductSKUID == nil || *it.ProductSKUID == uuid.Nil {
@@ -560,14 +624,21 @@ func (s *Service) syncOrderSKUStocks(ctx context.Context, orderID uuid.UUID, ite
 		if _, ok := seen[*it.ProductSKUID]; ok {
 			continue
 		}
-		var sku product.ProductSKU
-		if err := s.DB.WithContext(ctx).First(&sku, "id = ?", *it.ProductSKUID).Error; err != nil {
-			continue
+		if ctx.Err() != nil {
+			s.syncAudit(ctx, operationlog.WriteOpts{TenantID: tenant, AdminUserID: actor, Action: action, Resource: "order", ResourceID: orderID.String(), Status: "failed", Message: "inventory sync scheduling interrupted after stock commit"})
+			return
 		}
-		seen[sku.ID] = struct{}{}
-		if _, err := s.CreateInventorySyncTasksForSKUStock(ctx, sku.ProductID, sku.ID, derefStock(sku.Stock), actor); err != nil && s.OpLog != nil {
-			_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
-				AdminUserID: actor, Action: action, Resource: "order", ResourceID: orderID.String(), Status: "failed", Message: clampStr(err.Error(), 480),
+		seen[*it.ProductSKUID] = struct{}{}
+		var sku product.ProductSKU
+		err := s.DB.WithContext(ctx).Joins("JOIN products p ON p.id=product_skus.product_id AND p.deleted_at IS NULL").
+			Where("product_skus.id=? AND p.tenant_id=?", *it.ProductSKUID, tenant).First(&sku).Error
+		if err == nil {
+			_, err = s.CreateInventorySyncTasksForSKUStock(ctx, sku.ProductID, sku.ID, derefStock(sku.Stock), actor)
+		}
+		if err != nil {
+			s.syncAudit(ctx, operationlog.WriteOpts{TenantID: tenant,
+				AdminUserID: actor, Action: action, Resource: "order", ResourceID: orderID.String(), Status: "failed",
+				Message: fmt.Sprintf("skuId=%s category=%s", *it.ProductSKUID, classifyInventoryError(err.Error())),
 			})
 		}
 	}
@@ -600,12 +671,15 @@ func (s *Service) DeductInventoryForOrder(ctx context.Context, orderID uuid.UUID
 		}
 		opts.SyncPlatforms = opts.SyncPlatforms || policy.AutoSyncPlatformInventoryAfterDeduct
 		restored, restoreErr := s.RestoreInventoryForOrder(ctx, orderID, opts)
+		if restoreErr != nil {
+			return nil, restoreErr
+		}
 		summary := &DeductionSummary{Action: restored.Action, LinesSynced: restored.LinesSynced, Message: restored.Message, Error: restored.Error}
 		if restored.LinesSynced == 0 {
 			summary.Skipped = true
 			summary.SkipReason = "no order inventory effect requires compensation"
 		}
-		return summary, restoreErr
+		return summary, nil
 	}
 	if opts.CompensationOnly {
 		return &DeductionSummary{Skipped: true, SkipReason: "order has no terminal inventory compensation"}, nil
@@ -631,9 +705,9 @@ func (s *Service) DeductInventoryForOrder(ctx context.Context, orderID uuid.UUID
 	allowNeg := allowNegative(policy, opts.AllowNegativeStock)
 	var warehouseID uuid.UUID
 	var items []orderLineMirror
-	var outcomes []deductLineOutcome
 	var expectedBalanceVersions map[uuid.UUID]int
 	var synced, skipped, failed int
+	var changed []orderLineMirror
 	txErr := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Serialize lifecycle changes for the same order. The line and balance
 		// locks below then protect cross-order SKU contention deterministically.
@@ -649,6 +723,9 @@ func (s *Service) DeductInventoryForOrder(ctx context.Context, orderID uuid.UUID
 		}
 		if action == orderInventoryNone {
 			return nil
+		}
+		if err := verifyOrderEffectBindings(tx, o); err != nil {
+			return err
 		}
 		if err := tx.WithContext(ctx).Where("order_id = ?", orderID).Order("created_at ASC, id ASC").Find(&items).Error; err != nil {
 			return err
@@ -671,13 +748,28 @@ func (s *Service) DeductInventoryForOrder(ctx context.Context, orderID uuid.UUID
 		if err != nil {
 			return err
 		}
+		// Bind idempotency to the ledger connection. A rollback must also
+		// release the claim, even after cancellation or a failed AfterApply.
+		scoped := *s
+		if s.Idempotency != nil {
+			scoped.Idempotency = s.Idempotency.WithDB(tx)
+		}
 		for _, it := range items {
-			outcome, applyErr := s.applyOrderLineTx(ctx, tx, o, it, warehouseID, action, reason, allowNeg, expectedBalanceVersions, opts)
-			outcomes = append(outcomes, outcome)
+			outcome, applyErr := scoped.applyOrderLineTx(ctx, tx, o, it, warehouseID, action, reason, allowNeg, expectedBalanceVersions, opts)
 			if applyErr != nil {
 				return applyErr
 			}
+			if c := outcome.completion; c != nil && c.Job != nil {
+				if outcome.failedInsufficient {
+					if err := scoped.Idempotency.Fail(ctx, c.Job.RecordID, c.Job.Owner, "INSUFFICIENT_STOCK", true); err != nil {
+						return err
+					}
+				} else if err := scoped.completeDeductLine(ctx, c.Job, c.LogID); err != nil {
+					return err
+				}
+			}
 			if outcome.synced {
+				changed = append(changed, it)
 				synced++
 			} else if outcome.failedInsufficient {
 				failed++
@@ -701,32 +793,13 @@ func (s *Service) DeductInventoryForOrder(ctx context.Context, orderID uuid.UUID
 		return nil
 	})
 	if txErr != nil {
-		for _, outcome := range outcomes {
-			if outcome.job != nil {
-				s.failDeductLine(ctx, outcome.job, "INVENTORY_TRANSACTION_FAILED", true)
-			}
-		}
-		return &DeductionSummary{Action: string(action), LinesSynced: synced, LinesSkipped: skipped, LinesFailed: failed, Error: txErr.Error()}, txErr
+		return &DeductionSummary{Action: string(action), LinesSkipped: skipped, LinesFailed: failed, Error: txErr.Error()}, txErr
 	}
 	if action == orderInventoryNone {
 		return &DeductionSummary{Skipped: true, SkipReason: "order is not eligible for reservation or deduction"}, nil
 	}
-	for _, outcome := range outcomes {
-		if outcome.completion == nil || outcome.completion.Job == nil {
-			continue
-		}
-		if outcome.failedInsufficient {
-			// Insufficient stock is a recoverable business failure: inventory
-			// adjustment or a later manual retry must be able to reacquire the key.
-			s.failDeductLine(ctx, outcome.completion.Job, "INSUFFICIENT_STOCK", true)
-			continue
-		}
-		if err := s.completeDeductLine(ctx, outcome.completion.Job, outcome.completion.LogID); err != nil {
-			return &DeductionSummary{Action: string(action), LinesSynced: synced, LinesSkipped: skipped, LinesFailed: failed, Error: err.Error()}, err
-		}
-	}
 	if action == orderInventoryDeduct && synced > 0 && (opts.SyncPlatforms || (opts.PlatformAuto && policy.AutoSyncPlatformInventoryAfterDeduct)) {
-		s.syncOrderSKUStocks(ctx, orderID, items, opts.CreatedBy, "inventory.order_deduct.sync_enqueue_failed")
+		s.syncOrderSKUStocks(ctx, o.TenantID, orderID, changed, opts.CreatedBy, "inventory.order_deduct.sync_enqueue_failed")
 	}
 	summary := &DeductionSummary{Action: string(action), LinesSynced: synced, LinesSkipped: skipped, LinesFailed: failed, Message: "ok"}
 	if failed > 0 {
@@ -769,6 +842,7 @@ func (s *Service) RestoreInventoryForOrder(ctx context.Context, orderID uuid.UUI
 	}
 
 	var restored, released int
+	var changed []orderLineMirror
 	txErr := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
 		// Restore competes with deduction and order-line edits. Lock the order
 		// first, then each line and SKU in the deterministic order above so every
@@ -779,7 +853,15 @@ func (s *Service) RestoreInventoryForOrder(ctx context.Context, orderID uuid.UUI
 			return err
 		}
 		o = lockedOrder
+		if opts.PlatformAuto && !orderInventoryTerminal(o) {
+			return ErrOrderInventoryState
+		}
 		if err := tx.WithContext(ctx).Where("order_id = ?", orderID).Order("created_at ASC, id ASC").Find(&items).Error; err != nil {
+			return err
+		}
+		// A removed or rebound line must not silently lose its original
+		// deduction. Locking the order serializes against order import.
+		if err := verifyOrderEffectBindings(tx, o); err != nil {
 			return err
 		}
 		// Keep the same deterministic SKU lock order as reservation/deduction.
@@ -790,7 +872,7 @@ func (s *Service) RestoreInventoryForOrder(ctx context.Context, orderID uuid.UUI
 				Where("id = ? AND order_id = ?", requestedItem.ID, orderID).First(&it).Error; err != nil {
 				return err
 			}
-			if it.ProductSKUID == nil || *it.ProductSKUID == uuid.Nil || it.Quantity <= 0 {
+			if it.ProductSKUID == nil || *it.ProductSKUID == uuid.Nil {
 				continue
 			}
 			skuID := *it.ProductSKUID
@@ -810,13 +892,26 @@ func (s *Service) RestoreInventoryForOrder(ctx context.Context, orderID uuid.UUI
 			if sourceEffect == nil {
 				continue
 			}
+			if deductEffect != nil && reserveEffect != nil && (deductEffect.Quantity != reserveEffect.Quantity ||
+				(reserveEffect.WarehouseID != nil && deductEffect.WarehouseID != nil && *reserveEffect.WarehouseID != *deductEffect.WarehouseID)) {
+				return ErrOrderInventoryState
+			}
 			existing, err := successfulOrderEffectForOrderTx(tx, o.TenantID, o.ID, it.ID, skuID, effectType)
 			if err != nil {
 				return err
 			}
 			if existing != nil {
+				if existing.Quantity != sourceEffect.Quantity || (existing.WarehouseID != nil && sourceEffect.WarehouseID != nil && *existing.WarehouseID != *sourceEffect.WarehouseID) {
+					return ErrOrderInventoryState
+				}
 				continue
 			}
+			// Compensation reverses the immutable source effect even if a
+			// later import has changed the quantity on the mutable order line.
+			if sourceEffect.Quantity <= 0 {
+				return ErrOrderInventoryState
+			}
+			it.Quantity = sourceEffect.Quantity
 			warehouseID := uuid.Nil
 			if sourceEffect.WarehouseID != nil {
 				warehouseID = *sourceEffect.WarehouseID
@@ -855,6 +950,35 @@ func (s *Service) RestoreInventoryForOrder(ctx context.Context, orderID uuid.UUI
 				}
 				afterReserved -= it.Quantity
 			} else {
+				// The full-order command must not assume zero receipts if both
+				// inventory projections are missing. Check the after-sales
+				// records once, then check each line under its own SKU lock
+				// for a concurrent receipt, including a zero-delta damaged one.
+				if restored == 0 {
+					var received bool
+					err := tx.Raw(`SELECT EXISTS (SELECT 1 FROM sales_return_inventory_effects WHERE tenant_id=? AND order_id=?)
+						OR EXISTS (SELECT 1 FROM sales_returns WHERE tenant_id=? AND order_id=? AND type='return_refund' AND status='completed')`,
+						o.TenantID, o.ID, o.TenantID, o.ID).Row().Scan(&received)
+					if err != nil {
+						return err
+					}
+					if received {
+						return fmt.Errorf("%w: verify physical returns for order %s", ErrOrderInventoryState, o.ID)
+					}
+				}
+				var receipts []uuid.UUID
+				if err := tx.Model(&InventoryChangeLog{}).Where("tenant_id=? AND ref_order_id=? AND ref_order_item_id=? AND change_type=?", o.TenantID, o.ID, it.ID, ChangeSalesReturn).Limit(1).Pluck("id", &receipts).Error; err != nil {
+					return err
+				}
+				if len(receipts) != 0 {
+					return fmt.Errorf("%w: physical return already recorded", ErrOrderInventoryState)
+				}
+				if err := checkReturnLogLinks(tx, o.TenantID, warehouseID, skuID); err != nil {
+					return err
+				}
+				if max(beforeOnHand, beforeStock) > math.MaxInt-it.Quantity {
+					return ErrOrderInventoryState
+				}
 				afterOnHand += it.Quantity
 				afterStock += it.Quantity
 				quantity = it.Quantity
@@ -871,6 +995,7 @@ func (s *Service) RestoreInventoryForOrder(ctx context.Context, orderID uuid.UUI
 				return err
 			}
 			if effectType == EffectTypeRestore {
+				changed = append(changed, it)
 				restored++
 			} else {
 				released++
@@ -882,7 +1007,7 @@ func (s *Service) RestoreInventoryForOrder(ctx context.Context, orderID uuid.UUI
 		return &RestorationSummary{Error: txErr.Error()}, txErr
 	}
 	if opts.SyncPlatforms && restored > 0 {
-		s.syncOrderSKUStocks(ctx, orderID, items, opts.CreatedBy, "inventory.order_restore.sync_enqueue_failed")
+		s.syncOrderSKUStocks(ctx, o.TenantID, orderID, changed, opts.CreatedBy, "inventory.order_restore.sync_enqueue_failed")
 	}
 	action := ""
 	if restored > 0 {
@@ -918,7 +1043,7 @@ type OrderInventoryUISummary struct {
 	HasReleaseSuccess     bool `json:"hasReleaseSuccess"`
 	HasDeductionSuccess   bool `json:"hasDeductionSuccess"`
 	HasRestoreSuccess     bool `json:"hasRestoreSuccess"`
-	FullyRestored         bool `json:"fullyRestored"` // heuristic: restore success exists for every deduct-success line with sku
+	FullyRestored         bool `json:"fullyRestored"` // matching line, SKU, quantity and known warehouse for each deduction
 }
 
 func (s *Service) SummarizeOrderInventoryEffects(ctx context.Context, orderID uuid.UUID) (*OrderInventoryUISummary, error) {
@@ -927,32 +1052,36 @@ func (s *Service) SummarizeOrderInventoryEffects(ctx context.Context, orderID uu
 		return sum, fmt.Errorf("inventory: no db")
 	}
 
-	var reserveN, releaseN, deductN, deductSKUN int64
-	_ = s.DB.WithContext(ctx).Model(&OrderInventoryEffect{}).
-		Where("order_id = ? AND effect_type = ? AND status = ?", orderID, EffectTypeReserve, InventoryEffectSuccess).
-		Count(&reserveN).Error
-	sum.HasReservationSuccess = reserveN > 0
-	_ = s.DB.WithContext(ctx).Model(&OrderInventoryEffect{}).
-		Where("order_id = ? AND effect_type = ? AND status = ?", orderID, EffectTypeRelease, InventoryEffectSuccess).
-		Count(&releaseN).Error
-	sum.HasReleaseSuccess = releaseN > 0
-	_ = s.DB.WithContext(ctx).Model(&OrderInventoryEffect{}).
-		Where("order_id = ? AND effect_type = ? AND status = ?", orderID, EffectTypeDeduct, InventoryEffectSuccess).
-		Count(&deductN).Error
-	sum.HasDeductionSuccess = deductN > 0
-
-	_ = s.DB.WithContext(ctx).Model(&OrderInventoryEffect{}).
-		Where("order_id = ? AND effect_type = ? AND status = ? AND product_sku_id <> ?", orderID, EffectTypeDeduct, InventoryEffectSuccess, NilInventorySKUUID).
-		Count(&deductSKUN).Error
-
-	var restoreSKU int64
-	_ = s.DB.WithContext(ctx).Model(&OrderInventoryEffect{}).
-		Where("order_id = ? AND effect_type = ? AND status = ?", orderID, EffectTypeRestore, InventoryEffectSuccess).
-		Count(&restoreSKU).Error
-	sum.HasRestoreSuccess = restoreSKU > 0
-	if deductSKUN > 0 && restoreSKU >= deductSKUN {
-		sum.FullyRestored = true
+	var rows []struct {
+		EffectType string
+		BoundCount int64
+		OpenCount  int64
 	}
+	err := s.DB.WithContext(ctx).Table("order_inventory_effects AS e").
+		Select("e.effect_type, COUNT(CASE WHEN e.product_sku_id<>? THEN 1 END) AS bound_count, SUM(CASE WHEN e.product_sku_id<>? AND r.id IS NULL THEN 1 ELSE 0 END) AS open_count", NilInventorySKUUID, NilInventorySKUUID).
+		Joins("JOIN orders o ON o.id=e.order_id AND e.tenant_id IN (0, o.tenant_id)").
+		Joins(`LEFT JOIN order_inventory_effects r ON r.order_id=e.order_id AND r.tenant_id IN (0, o.tenant_id)
+            AND r.order_item_id=e.order_item_id AND r.product_sku_id=e.product_sku_id AND r.quantity=e.quantity
+            AND (r.warehouse_id IS NULL OR e.warehouse_id IS NULL OR r.warehouse_id=e.warehouse_id)
+            AND r.effect_type=? AND r.status=?`, EffectTypeRestore, InventoryEffectSuccess).
+		Where("e.order_id=? AND e.status=?", orderID, InventoryEffectSuccess).Group("e.effect_type").Scan(&rows).Error
+	if err != nil {
+		return nil, err
+	}
+	for _, r := range rows {
+		switch r.EffectType {
+		case EffectTypeReserve:
+			sum.HasReservationSuccess = true
+		case EffectTypeRelease:
+			sum.HasReleaseSuccess = true
+		case EffectTypeDeduct:
+			sum.HasDeductionSuccess = true
+			sum.FullyRestored = r.BoundCount > 0 && r.OpenCount == 0
+		case EffectTypeRestore:
+			sum.HasRestoreSuccess = true
+		}
+	}
+	sum.FullyRestored = sum.FullyRestored && sum.HasRestoreSuccess
 	return sum, nil
 }
 
@@ -979,18 +1108,23 @@ func (s *Service) HasUncompensatedOrderInventory(ctx context.Context, orderID uu
 	err := s.DB.WithContext(ctx).Raw(`
 		SELECT COUNT(*)
 		FROM order_inventory_effects source
+		JOIN orders o ON o.id=source.order_id AND source.tenant_id IN (0, o.tenant_id)
 		WHERE source.order_id = ? AND source.status = ? AND (
 			(source.effect_type = ? AND NOT EXISTS (
 				SELECT 1 FROM order_inventory_effects release_effect
-				WHERE release_effect.order_item_id = source.order_item_id
+				WHERE release_effect.order_id = source.order_id AND release_effect.order_item_id = source.order_item_id AND release_effect.quantity=source.quantity
 				  AND release_effect.product_sku_id = source.product_sku_id
+				  AND release_effect.tenant_id IN (0, o.tenant_id)
+				  AND (release_effect.warehouse_id IS NULL OR source.warehouse_id IS NULL OR release_effect.warehouse_id=source.warehouse_id)
 				  AND release_effect.effect_type IN (?, ?)
 				  AND release_effect.status = ?
 			)) OR
 			(source.effect_type = ? AND NOT EXISTS (
 				SELECT 1 FROM order_inventory_effects restore_effect
-				WHERE restore_effect.order_item_id = source.order_item_id
+				WHERE restore_effect.order_id = source.order_id AND restore_effect.order_item_id = source.order_item_id AND restore_effect.quantity=source.quantity
 				  AND restore_effect.product_sku_id = source.product_sku_id
+				  AND restore_effect.tenant_id IN (0, o.tenant_id)
+				  AND (restore_effect.warehouse_id IS NULL OR source.warehouse_id IS NULL OR restore_effect.warehouse_id=source.warehouse_id)
 				  AND restore_effect.effect_type = ?
 				  AND restore_effect.status = ?
 			))

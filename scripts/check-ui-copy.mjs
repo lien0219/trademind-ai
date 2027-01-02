@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 /**
- * 扫描用户可见路径中的常见英文/技术混排与内部码直出。
+ * 扫描用户可见路径中的内部交付用语、技术混排与内部码直出。
  * 用法: node scripts/check-ui-copy.mjs [--strict] [--report docs/COPYWRITING_AUDIT.auto.md]
  */
 import { readFileSync, readdirSync, statSync, writeFileSync, mkdirSync } from 'fs';
@@ -46,11 +46,6 @@ const RULES = [
   },
   { pattern: /\bStale\b/, hint: '→ 停滞', allow: /stale24h|StaleTasks|recoveryStatus.*stale|\/\*\*|\/\// },
   {
-    pattern: /\bRelease Candidate\b/,
-    hint: '→ 发布候选',
-    allow: /RELEASE_GATE|RELEASE_GATE_CONCLUSION|'Release Candidate':|\/\*\*|\/\//,
-  },
-  {
     pattern: /\bblocked_by_/i,
     hint: '→ 中文说明',
     allow: /blocked_by_[a-z_]+:\s*['"`]|get\s+blocked_by_[a-z_]+\s*\(\)\s*\{\s*return\s+tr\(/i,
@@ -91,7 +86,13 @@ const SCAN_DIRS = [
   join(ROOT, 'admin/src/components'),
 ];
 
-const ALL_RULES = RULES;
+// 交付进度只写入维护记录。保留实际业务审核、邀请接受和环境安全检查。
+const DELIVERY_COPY = [
+  /(?:待|尚未|已|仍需|未完成|需要|通过|已完成|人工|手动|最终|功能|页面|环境|上线|预生产)[验驗]收|[验驗]收(?:中|通过|通過|完成)/,
+  /发布候选|發[佈布]候選|联调|聯調|等待真实凭证|待\s*CI\s*执行|交由\s*(?:CI|GitHub Actions)/i,
+  /\b(?:release candidate|publishing candidate|manual acceptance|production ready)\b/i,
+];
+const DELIVERY_DIRS = ['admin/src', 'backend/internal/modules', 'backend/internal/providers', 'collector/src'];
 
 /** @type {{ file: string; line: number; text: string; hint: string; term: string }[]} */
 const internalHits = [];
@@ -116,6 +117,21 @@ function walk(dir) {
 
 /** @type {{ file: string; line: number; text: string; hint: string }[]} */
 const hits = [];
+
+for (const dir of DELIVERY_DIRS) {
+  for (const file of walk(join(ROOT, dir))) {
+    const path = relative(ROOT, file).replace(/\\/g, '/');
+    if (/\/__tests__\/|\.(?:test|spec)\.tsx?$|_test\.go$/.test(path)) continue;
+    readFileSync(file, 'utf8').split('\n').forEach((line, i) => {
+      const text = line.trim();
+      if (!text || /^(?:\/\/|\/\*|\*)/.test(text) || !DELIVERY_COPY.some((pattern) => pattern.test(text))) return;
+      // 仅排除接口常量定义和映射输入，返回给用户的标签仍逐行检查。
+      if (path === 'backend/internal/modules/douyinruntime/release_gate.go' && text === 'const ReleaseCandidateConclusion = "发布候选"') return;
+      if (path === 'admin/src/constants/platformRuntime.ts' && /^case '(?:发布候选|Release Candidate)':$/.test(text)) return;
+      hits.push({ file: path, line: i + 1, text: text.slice(0, 120), hint: '请改用当前业务状态、操作限制或可执行的下一步' });
+    });
+  }
+}
 
 const INTERNAL_TERMS = [
   'pending_review',
@@ -150,7 +166,7 @@ for (const dir of SCAN_DIRS) {
       if (trimmed.startsWith('//') || trimmed.startsWith('*') || trimmed.startsWith('import ')) return;
       if (trimmed.startsWith('/**') || trimmed.endsWith('*/')) return;
       if (trimmed.includes('TechnicalDetails') || trimmed.includes('JSON.stringify')) return;
-      for (const rule of ALL_RULES) {
+      for (const rule of RULES) {
         if (!rule.pattern.test(line)) continue;
         if (rule.allow && rule.allow.test(line)) continue;
         hits.push({
@@ -198,7 +214,7 @@ for (const dir of INTERNAL_SCAN_DIRS) {
 const allHits = [...hits, ...internalHits.map(({ term, ...rest }) => rest)];
 
 if (allHits.length === 0) {
-  console.log('check-ui-copy: 未发现常见混排英文术语或内部码直出。');
+  console.log('check-ui-copy: 未发现已知的交付用语、混排英文术语或内部码直出。');
   if (REPORT_FILE) {
     writeReport([]);
   }
@@ -208,7 +224,7 @@ if (allHits.length === 0) {
   process.exit(0);
 }
 
-console.log(`check-ui-copy: 发现 ${allHits.length} 处可能需中文化的用户文案：\n`);
+console.log(`check-ui-copy: 发现 ${allHits.length} 处需检查的用户文案：\n`);
 for (const h of allHits.slice(0, 80)) {
   console.log(`${h.file}:${h.line}  ${h.hint}`);
   console.log(`  ${h.text}\n`);
@@ -255,14 +271,14 @@ function writeReport(items) {
     /* exists */
   }
   const lines = [
-    '# Demo Release 中文文案自动审计（Phase R1.2-Auto）',
+    '# 用户可见文案检查',
     '',
     `> 生成时间：${new Date().toISOString()}`,
     `> 工具：\`node scripts/check-ui-copy.mjs --strict --report\``,
     '',
     `## 结论：${items.length === 0 ? '✅ 通过' : '❌ 未通过'}`,
     '',
-    `共发现 **${items.length}** 处可能直出内部码/英文术语。`,
+    `共发现 **${items.length}** 处需检查的用户文案。`,
     '',
   ];
   if (items.length === 0) {

@@ -65,7 +65,7 @@ func (s *Service) Run(c *gin.Context, req RunRequest) (*Result, error) {
 	if credentialsErr != nil {
 		checks = append(checks, checkFailed(
 			"live.credentials",
-			"真实接口联调",
+			"真实店铺连接检查",
 			"无法确认抖店应用凭证或授权状态",
 			"检查数据库连接后重新运行预检",
 			nil,
@@ -77,9 +77,9 @@ func (s *Service) Run(c *gin.Context, req RunRequest) (*Result, error) {
 	} else if req.LiveTest && credentialsErr == nil && blocked {
 		checks = append(checks, checkWarning(
 			"live.auth_test",
-			"真实接口联调",
-			"当前环境缺少真实凭证，已跳过访问令牌刷新与店铺信息联调",
-			"配置真实应用 Key/密钥并完成店铺授权后重新运行预检（开启「真实联调」）",
+			"真实店铺连接检查",
+			"凭证或店铺授权不完整，已跳过令牌刷新和店铺信息读取。",
+			"配置应用凭证并完成店铺授权后，开启真实店铺连接测试并重新运行预检。",
 			map[string]any{"skipped": true},
 		))
 	}
@@ -293,7 +293,7 @@ func (s *Service) checkAppConfig(ctx context.Context) []CheckItem {
 	} else {
 		out = append(out, checkPassed("app.config_valid", "配置完整性", "平台配置字段校验通过", nil))
 		if !cfg.RealAPIEnabled {
-			out = append(out, checkWarning("app.real_api_enabled", "真实接口开关", "真实接口开关未开启", "生产联调前请在平台配置中开启 real_api_enabled", nil))
+			out = append(out, checkWarning("app.real_api_enabled", "真实接口开关", "真实接口开关未开启", "请在平台接入设置中核对「使用真实平台接口」开关。", nil))
 		} else {
 			out = append(out, checkPassed("app.real_api_enabled", "真实接口开关", "真实接口开关已开启", nil))
 		}
@@ -482,7 +482,7 @@ func (s *Service) checkDataState(ctx context.Context, tenantID int64) []CheckIte
 	if err := q.Where("tenant_id = ?", tenantID).Count(&productCount).Error; err != nil {
 		out = append(out, checkFailed("data.products", "测试商品", "无法统计商品草稿", "检查数据库与商品服务", nil))
 	} else if productCount == 0 {
-		out = append(out, checkWarning("data.products", "测试商品", "尚无可用商品草稿", "采集或手工创建至少 1 个商品用于端到端联调", map[string]any{"count": 0}))
+		out = append(out, checkWarning("data.products", "测试商品", "尚无可用商品草稿", "请采集或手动创建至少 1 个商品草稿。", map[string]any{"count": 0}))
 	} else {
 		out = append(out, checkPassed("data.products", "测试商品", fmt.Sprintf("已有 %d 个可编辑商品草稿", productCount), map[string]any{"count": productCount}))
 	}
@@ -552,31 +552,31 @@ func (s *Service) checkDataState(ctx context.Context, tenantID int64) []CheckIte
 func (s *Service) checkLiveAuth(c *gin.Context, tenantID int64) []CheckItem {
 	out := make([]CheckItem, 0, 4)
 	if s.Shops == nil {
-		out = append(out, checkFailed("live.auth", "真实联调", "店铺服务不可用", "", nil))
+		out = append(out, checkFailed("live.auth", "真实店铺连接检查", "店铺服务不可用", "", nil))
 		return out
 	}
 	ctx := c.Request.Context()
 	var sh shop.Shop
 	if err := s.DB.WithContext(ctx).Where("tenant_id = ? AND platform = ? AND auth_status = ?", tenantID, douyinPlatform, shop.AuthAuthorized).First(&sh).Error; err != nil {
-		out = append(out, checkFailed("live.auth", "真实联调", "没有可用于联调的已授权店铺", "先完成 店铺授权", nil))
+		out = append(out, checkFailed("live.auth", "真实店铺连接检查", "尚无已授权的抖店店铺", "请先完成店铺授权。", nil))
 		return out
 	}
 	var adminID *uuid.UUID
 	res, err := s.Shops.DouyinOAuthTest(c, sh.ID, adminID)
 	if err != nil {
-		out = append(out, checkFailed("live.token_refresh", "令牌刷新联调", "店铺连接测试失败", "查看店铺管理中的错误提示并重新授权", map[string]any{
+		out = append(out, checkFailed("live.token_refresh", "访问令牌刷新", "店铺连接测试失败", "查看店铺管理中的错误提示并重新授权", map[string]any{
 			"shopId": sh.ID.String(),
 		}))
 		return out
 	}
 	if res != nil && res.OK {
-		out = append(out, checkPassed("live.token_refresh", "令牌刷新联调", "令牌刷新与店铺信息读取成功", map[string]any{
+		out = append(out, checkPassed("live.token_refresh", "访问令牌刷新", "令牌刷新与店铺信息读取成功", map[string]any{
 			"shopName":       res.ShopName,
 			"externalShopId": res.ExternalShopID,
 			"expiresAt":      res.ExpiresAt,
 		}))
 	} else {
-		out = append(out, checkFailed("live.token_refresh", "令牌刷新联调", "店铺连接测试未通过", "重新授权或检查应用权限", nil))
+		out = append(out, checkFailed("live.token_refresh", "访问令牌刷新", "店铺连接测试未通过", "重新授权或检查应用权限", nil))
 	}
 	return out
 }

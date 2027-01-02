@@ -69,6 +69,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/taskcenter"
 	"github.com/trademind-ai/trademind/backend/internal/modules/tenantconfig"
 	"github.com/trademind-ai/trademind/backend/internal/modules/tenantmgmt"
+	"github.com/trademind-ai/trademind/backend/internal/modules/version"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehouse"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehousefee"
 	"github.com/trademind-ai/trademind/backend/internal/modules/webhook"
@@ -84,6 +85,7 @@ import (
 	platformlazada "github.com/trademind-ai/trademind/backend/internal/providers/platform/lazada"
 	platformshopee "github.com/trademind-ai/trademind/backend/internal/providers/platform/shopee"
 	platformtiktok "github.com/trademind-ai/trademind/backend/internal/providers/platform/tiktok"
+	"github.com/trademind-ai/trademind/backend/internal/providers/release"
 	"github.com/trademind-ai/trademind/backend/internal/rdb"
 	"gorm.io/gorm"
 )
@@ -264,6 +266,7 @@ func (a collectRuleCreatorAdapter) CreateFromAI(c *gin.Context, body collectrule
 // Deps holds process-wide dependencies for HTTP handlers.
 type Deps struct {
 	Config          *config.Config
+	RuntimeLimits   settings.RuntimeLimits
 	DB              *gorm.DB
 	Redis           *rdb.Client
 	Encrypter       *encrypt.Service
@@ -320,7 +323,11 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 	}
 	sessionSvc := &auth.SessionService{Cfg: dep.Config, DB: dep.DB, Admins: adminStore, Metrics: metricCatalog, OpLog: opLogSvc}
 	loginSvc := &auth.LoginService{Cfg: dep.Config, Admins: adminStore, Sessions: sessionSvc, Metrics: metricCatalog}
-	settingsSvc := &settings.Service{DB: dep.DB, Encrypter: dep.Encrypter}
+	settingsSvc := &settings.Service{
+		DB: dep.DB, Encrypter: dep.Encrypter, Runtime: dep.RuntimeLimits,
+		CollectorDefaults:    settings.CollectorDefaults(dep.Config),
+		AlertRecoveryDefault: alertRecovery,
+	}
 	idempotencySvc := &idempotency.Service{DB: dep.DB}
 
 	aiGateway := &aigate.Gateway{Settings: settingsSvc}
@@ -751,6 +758,7 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 
 	authed := v1.Group("")
 	authed.Use(middleware.BearerAuthWithDB(dep.Config, dep.DB, sessionSvc))
+	version.Register(authed, release.NewGitHub())
 	authH.RegisterTenantRoutes(authed)
 	authed.GET("/auth/profile", authH.Profile)
 	authed.POST("/auth/logout", authH.Logout)
@@ -990,6 +998,7 @@ func Register(r gin.IRouter, dep *Deps) (*collect.Service, *imagetask.Service, *
 	exportmod.RegisterRoutes(authed, exportH)
 
 	alertSvc := alerting.NewService(dep.DB, alertCooldown, alertRecovery)
+	alertSvc.RecoveryOverride = settingsSvc.AlertRecoveryOverride
 	obsH := &observabilitymod.Handler{DB: dep.DB, Cfg: dep.Config, Obs: dep.Obs, Alert: alertSvc, OpLog: opLogSvc}
 	observabilitymod.Register(authed, obsH)
 

@@ -11,7 +11,6 @@ import { history, Link } from '@umijs/max';
 import { Alert, Button, Col, List, Result, Row, Skeleton, Space, Tag, Typography, message } from 'antd';
 import { useCallback, useEffect, useMemo, useState } from 'react';
 import { PAGE_COPY, commonStatusLabel } from '@/constants/copywriting';
-import { layoutTokens } from '@/constants/layoutTokens';
 import { EmptyState, OperationToolbar, SectionCard, TmPageContainer } from '@/components/ui';
 import { CustomCollectModal } from '@/pages/Collect/components/CustomCollectModal';
 import { CollectResultQualityTag } from '@/pages/Collect/components/CollectResultQualityTag';
@@ -408,11 +407,7 @@ export default function CollectHubPage() {
   );
 
   return (
-    <TmPageContainer
-      title={PAGE_COPY.collectHub.title}
-      contentMaxWidth={layoutTokens.dashboardMaxWidth}
-      extra={pageExtra}
-    >
+    <TmPageContainer title={PAGE_COPY.collectHub.title} extra={pageExtra}>
       <div className="tm-collect-hub">
         <Row gutter={[16, 16]}>
           <Col xs={24}>

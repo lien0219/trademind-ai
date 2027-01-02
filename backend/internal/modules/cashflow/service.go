@@ -49,6 +49,9 @@ func (a Scope) selectSources(q Query) (Scope, error) {
 		a.Incoming = false
 	}
 	if a.Stores != nil {
+		if len(a.Stores) == 0 {
+			return Scope{}, errForbidden
+		}
 		if q.Shop != uuid.Nil && !slices.Contains(a.Stores, q.Shop) {
 			return Scope{}, errForbidden
 		}
@@ -83,19 +86,28 @@ func (s *Service) Overview(ctx context.Context, a Scope, q Query) (*Report, erro
 	if err != nil {
 		return nil, err
 	}
-	var result *Report
+	// Release the repeatable-read connection before CPU-only analysis.
+	// Keep the same database clock and total deadline for both phases.
+	ctx, cancel := context.WithTimeout(ctx, snapshotTimeout)
+	defer cancel()
+	var docs []cashplan.Document
+	var asOf time.Time
 	err = s.transaction(ctx, false, func(ctx context.Context, tx *gorm.DB, now time.Time) error {
 		if !q.valid(now) {
 			return errInvalid
 		}
-		docs, err := s.read(ctx, tx, a, q, now)
-		if err != nil {
-			return err
-		}
-		result, err = analyze(ctx, a, q, now, docs)
-		return err
+		asOf = now
+		var readErr error
+		docs, readErr = s.read(ctx, tx, a, q, now)
+		return readErr
 	})
-	return result, err
+	if err != nil {
+		return nil, err
+	}
+	if err := ctx.Err(); err != nil {
+		return nil, err
+	}
+	return analyze(ctx, a, q, asOf, docs)
 }
 
 func describe(d cashplan.Document) Detail {
@@ -163,25 +175,31 @@ func analyze(ctx context.Context, a Scope, q Query, now time.Time, docs []cashpl
 		if st == nil {
 			return nil, errConflict
 		}
-		base := describe(d)
-		key := base.Dimension
-		if q.Group == "party" {
-			if d.Direction == "in" {
-				key.Party = ""
-				key.PartyID = ""
-			} else {
-				key.Warehouse = ""
-				key.WarehouseID = ""
+		// The summary still verifies every movement, but never emits rows,
+		// groups or a trend. Only the due date is needed for cycle stats.
+		base := Detail{Due: d.Due}
+		var g *Group
+		if q.View != "summary" {
+			base = describe(d)
+			key := base.Dimension
+			if q.Group == "party" {
+				if d.Direction == "in" {
+					key.Party = ""
+					key.PartyID = ""
+				} else {
+					key.Warehouse = ""
+					key.WarehouseID = ""
+				}
 			}
-		}
-		g := groups[key]
-		if g == nil {
-			g = &Group{Dimension: key, Stats: initStats()}
-			groups[key] = g
-			out.Groups = append(out.Groups, g)
+			g = groups[key]
+			if g == nil {
+				g = &Group{Dimension: key, Stats: initStats()}
+				groups[key] = g
+				out.Groups = append(out.Groups, g)
+			}
+			g.balance(d, today)
 		}
 		st.balance(d, today)
-		g.balance(d, today)
 		if documentMatch(d, q.View, today) {
 			base.date = base.Due
 			out.Rows = append(out.Rows, base)
@@ -189,20 +207,28 @@ func analyze(ctx context.Context, a Scope, q Query, now time.Time, docs []cashpl
 		last := ""
 		unknown := false
 		for _, m := range d.Movements {
+			if err := ctx.Err(); err != nil {
+				return nil, err
+			}
+			if m.Reversal != "" && q.View != "reversed" {
+				continue
+			}
 			r := base
-			r.EntryID = m.ID.String()
-			r.Reference = m.Reference
-			r.Actor = m.Actor.String()
 			r.Amount = units(d, m.Amount)
 			r.OccurredOn = m.OccurredOn
-			r.Reversal = m.Reversal
-			r.CreatedAt = m.CreatedAt.UTC().Format("2006-01-02T15:04:05.000000000Z")
 			r.Cycle = cycle(d, m)
 			r.date = m.OccurredOn
 			if q.Basis == "registered" {
-				r.date = r.CreatedAt[:10]
+				r.date = m.CreatedAt.UTC().Format(time.DateOnly)
 			}
 			inRange := r.date >= q.Start && r.date <= q.End
+			if q.View == "missing" && m.OccurredOn == "" || inRange && (q.View == "entries" || q.View == "reversed") {
+				r.EntryID = m.ID.String()
+				r.Reference = m.Reference
+				r.Actor = m.Actor.String()
+				r.Reversal = m.Reversal
+				r.CreatedAt = m.CreatedAt.UTC().Format("2006-01-02T15:04:05.000000000Z")
+			}
 			if m.Reversal != "" {
 				if q.View == "reversed" && inRange {
 					out.Rows = append(out.Rows, r)
@@ -220,7 +246,9 @@ func analyze(ctx context.Context, a Scope, q Query, now time.Time, docs []cashpl
 			}
 			last = max(last, m.OccurredOn)
 			st.movement(r, q, previous)
-			g.movement(r, q, previous)
+			if g != nil {
+				g.movement(r, q, previous)
+			}
 			if !inRange {
 				continue
 			}
@@ -238,16 +266,15 @@ func analyze(ctx context.Context, a Scope, q Query, now time.Time, docs []cashpl
 		}
 		if d.Due != "" {
 			st.close(d, last, unknown)
-			g.close(d, last, unknown)
+			if g != nil {
+				g.close(d, last, unknown)
+			}
 		}
 	}
 	for _, s := range out.Currencies {
 		s.finish(q)
 	}
 	sort.Slice(out.Currencies, func(i, j int) bool { return out.Currencies[i].Currency < out.Currencies[j].Currency })
-	if q.View == "summary" {
-		out.Groups = []*Group{}
-	}
 	sort.Slice(out.Rows, func(i, j int) bool {
 		x, y := out.Rows[i], out.Rows[j]
 		if q.View == "largest" {

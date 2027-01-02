@@ -2,18 +2,28 @@
 
 本文件用于帮助开发者和 AI Agent 判断“改一个点时还要检查哪些关联内容”。遇到不确定的改动，先查本表，再读取对应代码和文档。
 
+## 库存与资金故障定位
+
+| 现象 | 从以下入口交叉核对 |
+| --- | --- |
+| 提交未确认或旧任务重现 | `inventory/service.go`、`batch_progress.go`、`worker_consumer.go`、`lease.go`、`pkg/taskqueue/reliable.go`，按租户、任务、版本、批次和执行 ID 对照 [回收与核对](TASK_RELIABILITY_DESIGN.md) |
+| 平台结果未知或目标变化 | `providers/platform/inventory_sync.go` 和各适配器、`shop.ProviderAuthSnapshot`、`inventory/write_target.go`、`run_worker.go`、`queries.go`、Admin `inventorySyncResult.tsx` |
+| 摘要或报表成本变化 | `testing/integration/read_plan_test.go`、`inventory_postgres_integration_test.go`、`procurement/payable_service.go`、`settlement/receivable_service.go`、`cashflow/service.go`，按相同分布对照 [隔离计划](DASHBOARD_OVERVIEW_DESIGN.md#计划和任务窗口的核验) |
+
 ## 通用原则
 
 - 改代码时同步检查配置、示例、Docker、CI、文档和前端展示。
 - 改公共契约时同步检查调用方，不只改定义处。
 - 涉及敏感字段时同步检查加密、脱敏、日志和 `SECURITY.md`。
-- 涉及较大模块或阶段性能力时同步更新 `docs/PROGRESS.md`。
+- 较大模块或能力边界发生变化时，按[文档维护规范](README.md#文档维护规范)更新[当前维护状态](PROGRESS.md)。
 
 ## 关联检查表
 
 | 改动类型 | 必须检查 / 同步 |
 | --- | --- |
+| 仪表盘 | `/overview` 与运营总览 `/dashboard/product-operations` 是并列一级路由。旧链接跳转与权限见 `admin/config/routes.ts`、`admin/src/utils/menuAccess.ts`。`admin/src/pages/Dashboard/Overview/index.tsx` 组织权限和筛选，`DateRange.tsx`、`report.ts` 处理 UTC 起止日和分组，`Performance.tsx`、`Charts.tsx` 展示经营数据及无订单时的收入图，`Operations.tsx` 和 `SnapshotCharts.tsx` 展示全部授权店铺当前数据。对照 `ProductOperations/{reportSummary,metricStatus,operatingTasks}.ts`、`services/{dashboard,profitability}.ts` 和[仪表盘口径](DASHBOARD_OVERVIEW_DESIGN.md#仪表盘)。检查缺日、末组、原币、排行按需查询和未归档商品分母。回归在 `Overview/report.test.ts`、`utils/__tests__/menuAccess.test.ts`、`admin/e2e/specs/admin-smoke.spec.ts`。 |
 | 环境变量 | `.env.example`、`docker-compose.yml`、`docker-compose.full.yml`、`docs/env.md`、`docs/development.md`、`docs/docker-deployment.md` |
+| 后台运行参数 | `backend/internal/config` 的部署默认值 → `settings/runtime_limits.go` 的数值白名单与校验 → `cmd/server/main.go` 在路由与 Worker 初始化前加载。会话和锁定策略查 `config/auth_config.go`、`auth/jwt_access.go`、`auth/session_service.go`、`auth/login_guard.go`，部署限制只可收紧。批量请求另查 `collect`、`productpublish`。心跳与超时回收查 `worker`、`taskreaper`，单次扫描时限查 `taskcenter/alert_scan_worker.go`，入站请求大小查 `api/router.go`、`webhook`。抖店读取与离线授权查 `api/production_routes.go`、`inventoryread`、`platformcredential`。管理端入口为 `admin/src/pages/Settings/System`、`Settings/Collector`、`services/settings.ts`，契约见 `docs/api.md` 与 `docs/env.md` |
 | 启动命令 / pnpm 脚本 | `package.json`、`README.md`、`README.en.md`、`docs/development.md`、`.github/workflows/*.yml` |
 | Docker 部署 / 镜像发布 | `deploy/IMAGE_VERSION`、`docker-compose.full.yml`、`deploy/production/compose.yml`、`deploy/scripts/deploy-production.sh`、`backend/internal/health`、`backend/internal/database/migration_lock.go`、服务 Dockerfile、`.env.example`、`docs/env.md`、`docs/docker-deployment.md`、`scripts/release/validate-image-version.sh`、`scripts/release/validate-release-version.mjs`、`scripts/release/resolve-release-intent.mjs`、`scripts/release/verify-oci-image.mjs`、`scripts/release/verify-image-attestations.mjs`、`tests/workflow/{container-images,verify-oci-image}.test.ts`、`.github/workflows/docker.yml`、`.github/workflows/container-images.yml`、`.github/workflows/release.yml` |
 | MCP 服务与授权 | `backend/internal/modules/mcp`（工具目录、JSON Schema、租户授权、OAuth、审计与确认）、`backend/internal/api/mcp.go`、`api/mcp_review.go`、`collect/service.go`、`api/router.go`、`database/migrate.go`、`backend/cmd/mcpstdio`、`admin/src/pages/Tenant/MCP`、`services/mcp.ts`、`i18n/mcpTranslations.ts`、`tests/contracts`、`admin/e2e/specs/tenant-management.spec.ts`、[接入指南](mcp.md)；新增工具须核对权限、返回白名单、流程依赖、默认禁用与业务写入边界。 |
@@ -26,18 +36,30 @@
 | 履约对账异常定位 | `Orders/FulfillmentReconciliation`、`Orders/Exceptions`、`WarehouseAllocations`、`Inventory/Logs`、`Inventory/Effects`、`utils/urlState.ts`。从订单 ID 定位到已有页面，不自动确认分仓、扣库存或重试。 |
 | AI 批次 / 图片任务租户隔离 | `aioperationbatch`、`aiproductimage`、`imagetask/tenant_scope.go`、`operationdashboard`、`database/migrate_ai_operation_batch_tenant.go`、`admin/src/utils/menuAccess.ts`；检查批次和子任务、商品/图片/文件、Worker/租约/评分/清理的同租户条件，未知旧归属保留隔离、文字/图片权限分别授权，数据库迁移覆盖冲突与不完整证据。 |
 | OAuth 刷新与撤销竞争 | `shop/oauth_refresh_fencing.go`、五个平台 bridge 与 Provider refresh、`platform.TestConnectionRequest.TokenVersion`、`operationlog`；凭据/状态/成功审计同事务，shop→token 锁顺序一致，过期刷新不能复活撤销结果；HTTP 和后台入口均需回归。 |
+| 页面文案 | [页面文案规范](ui-copywriting.md) → `admin/src/constants/{copywriting,userFriendly,errorMessages}.ts`、`components`、`pages` 与 `i18n`。核对 `backend/internal/modules`、`backend/internal/providers`、`collector/src/providers` 和 `tests/contracts` 的返回文案。检查入口为 `scripts/check-ui-copy.mjs` 与 `admin/scripts/i18n-audit.mjs`。 |
 | 管理端页面 | `admin/config/routes.ts`、`admin/src/pages`、`admin/src/services`、`admin/src/types`、README 能力描述、相关 docs |
+| 管理端版本与检查更新 | 当前版本从 `deploy/IMAGE_VERSION` 经 `admin/.umirc.ts` 注入 `admin/src/components/layout/AppVersion.tsx`。手动查询走 `admin/src/services/version.ts` → `GET /api/v1/version/latest` → `backend/internal/modules/version` → `backend/internal/providers/release`。 |
 | 设置侧栏与全局搜索 | `admin/config/routes.ts` 保持真实页面路径；`admin/src/utils/menuAccess.ts` 先按权限过滤，`settingsMenu.ts` 再组织可见入口。分组不建路由，单项直达；新增项检查 `i18n/settingsWorkspaceTranslations.ts`、`AppGlobalSearch`、`menuAccess.test.ts` 与 `admin-smoke.spec.ts`，覆盖普通企业账号、平台会话和 Root。 |
+| 安全设置 | `Settings/Security` 默认复用 `System/RuntimeSettings` 的 `auth_*` 参数，预留 `security` 配置单独保存。`?tab=devices` 管理当前账号会话，`?tab=management` 管理文件、审计与密钥。账号菜单和平台租户管理通过 `canOpenSecuritySettings` 检查入口权限。`/settings/config-status?view=security` 读取认证概览和隔离检查。回归见 `auth-navigation.spec.ts`。 |
 | 管理端控件与操作布局 | `admin/src/constants/layoutTokens.ts` → `theme/themeConfig.ts`、`app.tsx`；`global.less` 引入 `components/ui/filters.less`。列表用 `TmProTable.filterBar`，独立筛选行用 `Space wrap` + `tm-filter-fields`。`ActionBar`、`OperationToolbar` 和表格 `option` 列默认右对齐；左侧信息放 `context`，表单内独立操作用 `tm-action-space`。回归入口：`TmProTable.test.tsx`、`order-profits.spec.ts`、`tenant-management.spec.ts`。 |
+| 管理端分页 | [分页统一右对齐](../.agents/skills/frontend-design/SKILL.md#71-分页统一右对齐)。`admin/src/app.tsx` 通过 `theme/componentConfig.ts` 的 `createAdminPaginationConfig` 配置内置和独立分页，`global.less` 的 `.tm-pagination` 处理手机换行。自定义翻页复用 `components/ui/OperationToolbar.tsx`。回归见 `theme.test.ts`、`tenant-management.spec.ts` 和 `operation-tasks.spec.ts`。 |
 | 企业配置与个人偏好布局 | `Tenant/BusinessSettings`、`Tenant/PersonalPreferences`、`TmPageContainer`、`SectionCard`、`layoutTokens`、`admin/e2e/specs/tenant-management.spec.ts` / `localization.spec.ts`；页头与正文共用居中内容轨道，栅格必须铺满可用宽度，避免自动外边距导致收缩；检查五档视口及 1920 / 2560px 宽屏、控件最小可读宽度、标题栏上下净空与状态 / 历史操作对齐、提示与操作区间距；保留配置字段、版本、导入预览、权限与保存行为。 |
 | 六语言与个人显示偏好 | `admin/src/i18n`、`components/LocaleBoundary`、`app.tsx`、`AppTopNav`、`Tenant/PersonalPreferences`、`utils/formatTime.ts`、`services/request.ts`、`tenantconfig/schema.go` / `personal.go`、`admin/e2e/specs/localization.spec.ts`、严格 i18n 审计；检查六语言资源、插值、热切换与持久化、过期租户响应、日期格式与时区、原始币种及 API 原始错误原因。翻译不能改变改密/预检/幂等分支；局部字典通过不能代表全站严格审计通过。 |
-| 数据库模型 / 自动迁移 | `backend/internal/modules/**/model`、`backend/internal/database`、`docs/architecture.md`、`docs/PROGRESS.md` |
-| 运营总览报表与待办 | `admin/src/pages/Dashboard/ProductOperations` 下 `index.tsx` 管理入口，`PeriodReport.tsx`、`reportSummary.ts` 管日历区间与原币校验，`OperationsQueue.tsx`、`operatingTasks.ts` 管当前待办，`useDashboardRead.ts` 隔离请求。复用 `services/dashboard.ts`、`profitability.ts`、`procurement.ts` 和 `constants/profitLabels.ts`。检查 `reportDate`、时区与跨期、权限和零值，勿将商品筛选传给当前待办；见 [说明](api.md#首页经营日报周报与运营待办)、同目录 Vitest 和 `admin-smoke.spec.ts`。 |
+| 数据库模型 / 自动迁移 | 新的 PostgreSQL 变更按序追加到 `backend/migrations/*.sql`。启动与旧库兼容见 `backend/internal/database`，同步业务模型、`backend/internal/testing/integration/database_migration_test.go` 和[迁移规则](MIGRATION_LOCK_DESIGN.md)。 |
+| Admin 翻译与首屏 | `admin/.umirc.ts`、`src/i18n/{translationCatalog,dictionaries}.ts`、`src/favicon.png`、`src/hooks/useImageProviders.ts`。核对 `dictionaries.test.ts`、`admin/scripts/i18n-audit.mjs`、`product-draft-navigation.spec.ts` 和[冷载口径](DASHBOARD_OVERVIEW_DESIGN.md#前端)。 |
+| 库存投递与核对 | 查 `inventory/{service,batch_progress,lease,run_worker,worker_consumer}.go`、`pkg/taskqueue/reliable.go`、`pkg/tasklease/lease.go`、`taskcenter/{mapper,service_commands,service_list}.go`、`orderexception/{page,handler}.go`、`admin/src/utils/inventorySyncResult.tsx` 和 `pages/Inventory/SyncTasks`。先读[人工核对顺序](TASK_RELIABILITY_DESIGN.md#诊断与计数)。覆盖 `alerts_list_test.go`、`sync_worker_retry_postgres_test.go` 和 `inventory-center.spec.ts`。 |
+| 隔离计划与账本成本 | `internal/testing/integration/{read_plan_test,inventory_postgres_integration_test}.go`、`inventory/{stock_settings_batch,alert_scope}.go`、`procurement/payable_service.go`、`settlement/receivable_service.go`、`cashflow/{service,analysis,snapshot}.go`。按[计划核验口径](DASHBOARD_OVERVIEW_DESIGN.md#计划和任务窗口的核验)对照命中数、扫描与汇总范围。 |
+| 订单恢复及退货收货 | `inventory/{order_inventory,warehouse_stock}.go` 核对库存效应、变更记录和流水，`salesreturn/service.go` 核对实物收货明细和售后效应。验证订单行重绑、部分退回、残次品、冲突与重复完成。 |
+| 多店铺看板聚合 | `inventory/alert_scope.go` 集中绑定、阈值和预警条件，`alert_summary.go` 统计并限制样本，`alerts_list.go` 负责分页。修改时核对 `alerts_list_test.go` 的店铺与 SKU 计数对照及 `internal/testing/integration/inventory_postgres_integration_test.go` 的参数化执行计划。`operationdashboard/product_counts.go` 复用草稿条件，`orderexception/open_summary.go` 按来源与标记去重，`taskcenter/dashboard.go` 对齐失败数与深分页。`configstatus` 仅在单次构建内复用同组设置。见 [运营总览设计](DASHBOARD_OVERVIEW_DESIGN.md)。 |
+| 授权范围、快照与批量预警 | `pkg/adminperm/principal.go`、`pkg/repository/read.go`、`inventory/{alert_scope,alert_summary,alerts_list,center_list,queries,batch_ops,stock_settings_batch}.go`、`admin/src/pages/Inventory/Alerts/selection.ts`、`admin/src/components/inventory/StockSettingsBatchModal.tsx` 与 `utils/shopActionAccess.ts`。核查同一绑定、可写店铺、空授权、重复刊登、全局阈值和跨店批次。回归见 `alerts_list_test.go`、`warehouse_ledger_http_test.go`、`selection.test.ts` 与 `inventory_postgres_integration_test.go`。隔离库的库存和收付读取计划共用 `internal/testing/integration/read_plan_test.go`。 |
+| 异常和任务分页 | `orderexception/{open_summary,page,service,commands}.go` 与 `taskcenter/{dashboard,summary,merge,service_list,store_scope}.go` 分别复用候选集。联查 `aiopsworkbench`、`operationdashboard`、Admin 订单异常及失败任务抽屉。重点核对来源主键、同刻排序、标记、分类与游标消费位置。回归见 `orderexception/tenant_scope_test.go` 和 `taskcenter/summary_scope_test.go`。 |
+| 收付凭据到现金流 | `settlement/receivable.go`、`procurement/{payable,payable_register}.go` → 双侧 `cash_facts.go` → `pkg/cashplan/facts.go` → `cashflow/repository.go` 与 `admin/src/services/cashFlowReport.ts`。核对期初、冲正、退款及退货后多收多付、单侧权限、原币精度和趋势守恒。回归见 `analysis_test.go` 与 `cashFlowReport.test.ts`。 |
+| 运营总览报表与待办 | `admin/src/pages/Dashboard/ProductOperations` 下 `index.tsx` 管理入口，`PeriodReport.tsx`、`reportSummary.ts` 管日历区间与原币校验，`OperationsQueue.tsx`、`operatingTasks.ts` 管当前待办和 URL 筛选，`metricStatus.ts` 与 `MetricWarning.tsx` 显示受限、失败和部分结果。后端 `operationdashboard/{service,metrics,scope,overview,handler,dto}.go` 共用授权范围和 `metricIssues`，与 `customerchat/list_filters.go` 共用发送失败会话过滤，检查 `view=summary`、库存样本和派生字段，回归见 `tenant_scope_test.go` 与 `tests/contracts`。`useDashboardRead.ts` 隔离请求。复用 `services/dashboard.ts`、`profitability.ts`、`procurement.ts` 和 `constants/profitLabels.ts`。检查 `reportDate`、时区与跨期、权限和零值，勿将商品筛选传给当前待办；见 [说明](api.md#首页经营日报周报与运营待办)、同目录 Vitest 和 `admin-smoke.spec.ts`。 |
 | 按仓库查看经营建议 | `Procurement/ReplenishmentSuggestions/OperatingAdviceDrawer.tsx`、`operatingAdvice.ts` 复用补货页当页快照及 `services/profitability.ts`。`types/profitAnalysis.ts` 为共享类型，`utils/skuEvidence.ts` 和 `utils/profitPerformance.ts` 与财务共用。检查三项查看权限、时间开闭边界、当前页与全报表排名的区别、币种隔离、过期响应、`productSkuId` 跳转与清除。回归：`operatingAdvice.test.ts`、`procurement-workspace.spec.ts`，见 [口径](api.md#按仓库查看经营建议)。 |
 | 补货试算 | `Procurement/ReplenishmentSuggestions/StockAnalysisDrawer.tsx`、`StockScenarioPanel.tsx`、`stockScenario.ts`；对照 Go `stock_analysis.go` 的交期需求、缺口、参考量和 `service.go` 的数量上限。检查 `stockScenario.test.ts` 与 `procurement-workspace.spec.ts`，不能联动 `CreateDraftModal` 或更改哈希。 |
 | 库存周转与补货参考 | `HealthSummary.tsx` 与 `stockHealth` 在 `health=1` 时按风险筛选前的范围做只读估值，须检查唯一报价、币种与未知历史。 `backend/internal/modules/inventory/warehouse_flow.go` 负责期初、版本、订单效果与时间加权；`procurement/stock_analysis.go`、`replenishment.go`、`handler.go` 负责只读快照、风险筛选、权限和导出。Admin：`pages/Procurement/ReplenishmentSuggestions`、`services/procurement.ts`、`utils/urlState.ts`、`i18n/procurementTranslations.ts`。检查缺证与零值、历史窗口、调拨收货的来源仓版本、采购草稿哈希和数量不变；同步 [API](api.md#库存周转与交期参考)、`tests/contracts`、`procurement_return_postgres_integration_test.go`、`procurement-workspace.spec.ts`。 |
-| 经营现金流与资金预测复盘 | `backend/internal/modules/cashflow/{handler,service,repository,analysis,snapshot,comparison}.go`，`settlement/cash_facts.go`、`procurement/cash_facts.go` 与 `payable_register.go`，`pkg/cashplan`，`api/router.go`、`database/migrate.go`；Admin `Finance/CashFlow`、`services/cashFlow*.ts`、`utils/urlState.ts`、`Dashboard/ProductOperations/{CashPeriod,OperationsQueue}.tsx`。检查双侧原权限、实际日与历史哈希、跨月冲正、精度、可重复读、快照审计与窗口结束条件。见[接口](api.md#经营现金流)、`analysis_test.go`、`settlement_postgres_integration_test.go`、`cash-flow.spec.ts`。 |
-| 销售应收、平台回款与资金预测 | `backend/internal/modules/settlement/receivable*.go`、`repository.go`、`router.go`、`database/migrate.go`、`adminperm/matrix.go`、`procurement/payable_register.go`、`pkg/cashplan`；Admin `Finance/Receivables`、`SettlementReconciliation`、`services/receivables.ts`、`utils/cashPlan.ts`、`Dashboard/ProductOperations/OperationsQueue.tsx`。检查店铺范围、退款口径、版本与审计、复核和逆序冲正、同日全企业及币种精度。见 [接口](api.md#销售应收与资金预测)、`receivable_test.go`、`settlement_postgres_integration_test.go`、`evidence.test.ts`、`settlement-reconciliation.spec.ts`、`tests/contracts`。 |
+| 经营现金流与资金预测复盘 | `backend/internal/modules/cashflow/{handler,service,repository,analysis,snapshot,comparison}.go`，`settlement/receivable_service.go`、`procurement/payable_register.go` 固定各自的 UTC 截止时刻，`settlement/cash_facts.go`、`procurement/cash_facts.go` 与 `payable_register.go`，`pkg/cashplan`，`api/router.go`、`database/migrate.go`；Admin `Finance/CashFlow`、`services/cashFlow*.ts`（`readCashSummary` 供应收预测和运营待办共用）、`Finance/Receivables/CashForecast.tsx`、`utils/urlState.ts`、`Dashboard/ProductOperations/{CashPeriod,OperationsQueue}.tsx`。检查双侧原权限、实际日与历史哈希、跨月冲正、精度、可重复读、快照审计与窗口结束条件。见[接口](api.md#经营现金流)、`analysis_test.go`、`settlement_postgres_integration_test.go`、`cash-flow.spec.ts`。 |
+| 销售应收、平台回款与资金预测 | `backend/internal/modules/settlement/receivable*.go`、`repository.go`、`router.go`、`database/migrate.go`、`adminperm/matrix.go`、`procurement/payable_register.go`、`pkg/cashplan`；Admin `Finance/Receivables`、`SettlementReconciliation`、`services/receivables.ts`、`utils/cashPlan.ts`、`Dashboard/ProductOperations/OperationsQueue.tsx`。检查店铺范围、退款口径、版本与审计、复核和逆序冲正、单事务全企业预测及币种精度。见 [接口](api.md#销售应收与资金预测)、`receivable_test.go`、`settlement_postgres_integration_test.go`、`evidence.test.ts`、`settlement-reconciliation.spec.ts`、`tests/contracts`。 |
 | 统一应付、付款计划与登记支出 | `backend/internal/modules/procurement/payable_register.go`、`payable_handler.go`、`payable.go`（有效记录）、`adminperm.RestrictProductStores`；`admin/config/routes.ts`、`utils/menuAccess.ts`、`services/payables.ts`、`pages/Procurement/Payables/{index.tsx,register.ts,RegisterTables.tsx}`、`Dashboard/ProductOperations/OperationsQueue.tsx`、`hooks/useTenantRead.ts`。核对双权限、状态筛选、UTC 到期范围、原币及跨商品未归属、注册月份与冲正、汇总/明细一致性和超限拒绝。见 [口径](api.md#统一应付工作台)、`payable_register_test.go`、`register.test.ts`、`procurement-workspace.spec.ts`、`tests/contracts`。 |
 | 采购应付与供应商对账 | `backend/internal/modules/procurement/payable*.go`、`purchase_facts.go`、`router.go`、`database/migrate.go`、`adminperm/matrix.go`、`operationlog.WriteTx`；Admin `Procurement/Payables`、采购单详情、供应商列表、`services/payables.ts`、权限与审计文案。核对原收货行与完成退货、主动确认历史付款、整数金额与分币种、重复凭据、并发版本、冲正顺序、审计回滚、截止日与未核实排除。见 [API](api.md#采购应付与供应商对账)、`payable_test.go`、`procurement_return_postgres_integration_test.go`、迁移、契约、`evidence.test.ts` 和 `procurement-workspace.spec.ts`。 |
 | 采购跟单与供应商表现 | `backend/internal/modules/procurement/follow_up.go`、`replenishment.go`（共用待收来源）、`supplier_performance.go`、`purchase_facts.go`；`admin/src/pages/Procurement` 下的 `PurchaseOrders`、`Suppliers`、`ReplenishmentSuggestions`、`SupplierPerformanceDrawer.tsx` 与 `services/procurement.ts`、`utils/urlState.ts`。检查 `procurement.view` / `supplier.view`、审批时间、分批收货及已完成退货的来源、币种和整数金额、状态与日期筛选、原单链接及无写入。同步 [API](api.md#采购跟单和供应商表现)、`tests/contracts` 与 `procurement-workspace.spec.ts`。 |
@@ -57,6 +79,7 @@
 | Image Provider | 图片任务、队列、settings.image、任务页面、`docs/provider.md` |
 | Platform Provider | 店铺授权、Token 加密、平台配置、订单/库存/客服调用方、`docs/provider.md`、`SECURITY.md` |
 | AI 客服自动回复 | `customerchat` tenant setting/policy/run model、`customersync` 动态轮询与入站触发、独立 Redis Worker、平台客服 Provider、AI Prompt/Gateway、失败事件、操作日志、Admin 运行设置与店铺策略页、`.env.example`、`docs/env.md`、`docs/CUSTOMER_AI_REPLY_SUGGESTION_DESIGN.md` |
+| 系统告警恢复通知 | `config/observability_config.go` 提供部署默认值，`settings/alert_recovery.go` 读取全局 `system.alert_recovery_enabled`。核对 `cmd/server/main.go` 与 `internal/api/router.go` 注入、`alerting.Service.Resolve` 和 `alerting/execution.go` 的投递状态。Admin 入口为 `Settings/System/generalSettings.ts` 与「站点与告警」。外部任务通知独立使用 `alert_notify` |
 | 告警中心 / 外部通知 | 业务告警 `backend/internal/modules/taskcenter`、系统告警 `backend/internal/modules/alerting`、settings `alert_notify`、Admin `TaskCenter/Alerts`、可观测性概览、`adminperm`、`docs/api.md` |
 | 可观测性 / 指标入口 / SLO | `backend/internal/pkg/metrics` 结构化快照、`backend/internal/modules/alerting` 窗口告警、`backend/internal/modules/observabilitymod` 概览与 SLO、可信代理/CIDR 配置、`deploy/nginx/*.conf`、Admin `Ops/Observability`、API 契约、`.env.example`、`docs/env.md`、`docs/docker-deployment.md` |
 | 数据库备份 / 灾难恢复 | 云数据库自动备份、加密、保留、PITR 与告警，运维平台隔离恢复演练、RPO/RTO 证据和审批；TradeMind 仅保留 `docs/DISASTER_RECOVERY_PLAN.md`、数据库回滚边界、部署级预生产脚本与人工验收门槛，不提供 Admin/API 管理能力 |
@@ -68,6 +91,14 @@
 | CI / 分支 / PR 流程 | `.github/workflows`、`docs/branching.md`、`CONTRIBUTING.md`、`.github/PULL_REQUEST_TEMPLATE.md` |
 | 开源治理 | `README.md`、`README.en.md`、`docs/README.md`、`CHANGELOG.md`、`.github/*` |
 | AI 工作流 / Agent 规则 | `AGENTS.md`、`docs/ai-workflow.md`、`docs/ai-coding-rules.md`、`docs/README.md`、`docs/cursor-rules-usage.md`、`.cursorrules`、`.cursor/rules/README.md`、必要时新增或更新 `.cursor/rules/*.mdc`、`CONTRIBUTING.md`、PR 模板 |
+
+## 库存失败排查入口
+
+| 现象 | 核对顺序与回归 |
+| --- | --- |
+| 认领冲突、入队超时、批次计数变化 | 从 `inventory/queries.go`、`batch_ops.go` 到 `batch_progress.go`、`service.go`，按任务 ID、旧/新批次 ID 和版本核对。回归见 `alerts_list_test.go`、`sync_worker_retry_postgres_test.go`。 |
+| Worker 失联、外部结果未知 | 查 `inventory/worker_consumer.go`、`lease.go`、`run_worker.go`、`pkg/tasklease`、`taskreaper/reaper.go`，再对照 `taskcenter/{mapper,summary,merge}.go` 和 Admin `utils/inventorySyncResult.ts`。先核对外部执行证据。 |
+| 预警线变更或重复扣减 | 查 `inventory/stock_settings_batch.go`、`alert_scope.go`、`order_inventory.go`、`idempotency_deduct.go`。回归见 `inventory-center.spec.ts`、`warehouse-ledger.spec.ts`、`order_inventory_test.go` 和 `inventory_postgres_integration_test.go`。 |
 
 ## 前后端联动
 
@@ -84,15 +115,17 @@
 
 - 部署级固定配置：进入唯一模板 `.env.example`，Docker 需要时同步 Compose。
 - 可变业务配置：优先进入 settings 表和后台设置页。
+- 扩展运行参数时核对真实消费点、`runtimeBindings`、`runtimeSections`、六语言、范围与继承回归。批量上限还要核对采集来源目录和刊登目标响应。不得将完整 Config 序列化给前端。
+- 修改平台环境变量别名时同步 `config/production_capability_config.go`、三份应用 Compose、`scripts/preproduction-contract.mjs`、`tests/workflow/preproduction.test.ts` 和 [预生产清单](env.md#独立预生产)。预检核对实际注入值，保留旧名兼容与冲突拒绝。
 - 敏感业务配置：存库时必须 AES-GCM 加密，前端展示必须脱敏。
 
 ## 文档联动
 
-- README 只保留首页重点和入口。
-- 细节放入 `docs/`，并在 `docs/README.md` 增加入口。
+- 按[文档维护规范](README.md#文档维护规范)确定内容归属，按[同步清单](ai-coding-rules.md#必须同步更新文档的场景)核对受影响的入口和配置。
 - 新增 AI 规则或关联说明时，同步 `AGENTS.md`、`docs/ai-workflow.md` 和 `.cursor/rules/README.md`。
-- 重复出现的坑、质量门槛或工具协作经验，应写回对应 pitfalls、模块文档、`docs/PROGRESS.md` 或 AI 规则，避免只停留在单次对话。
-# 预生产基础设施
+- 重复出现的问题、质量门槛或工具协作经验，写回对应的常见问题、模块文档或 AI 规则。
+
+## 预生产基础设施
 
 预生产入口包括 `deploy/preproduction/compose.yml`、`deploy/scripts/*preproduction*`、`deploy/scripts/verify-application-images.sh`、`scripts/preproduction-contract.mjs` 与 `.env.example`。同时检查 `tests/workflow/preproduction.test.ts`、`Docker Config CI`、`docs/PREPRODUCTION_ARCHITECTURE.md`、`docs/env.md`、`docs/docker-deployment.md` 和生产人工验收清单。
 

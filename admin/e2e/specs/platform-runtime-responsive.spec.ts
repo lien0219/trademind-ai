@@ -68,7 +68,10 @@ test.describe("@smoke @platform-runtime-responsive 平台运行状态", () => {
         page.getByText("24 小时指标", { exact: true }),
       ).toBeVisible();
       await expect(
-        page.getByText("发布门禁清单", { exact: true }),
+        page.getByText("发布检查", { exact: true }),
+      ).toBeVisible();
+      await expect(
+        page.getByText("尚未满足发布条件", { exact: true }),
       ).toBeVisible();
       await expect(
         page.getByRole("button", { name: "刷新全部状态" }),

@@ -5,6 +5,7 @@ package integration
 import (
 	"context"
 	"errors"
+	"fmt"
 	"sync"
 	"testing"
 	"time"
@@ -157,10 +158,14 @@ func TestSettlementPostgresConcurrentImportConstraints(t *testing.T) {
 		flow := cashflow.Service{DB: db, Receipts: settlement.ReceiptFacts, Payments: procurement.PaymentFacts}
 		scope := cashflow.Scope{Tenant: tenantID, Actor: actor, Incoming: true, Outgoing: true, Save: true, Suppliers: true, Warehouses: true}
 		day := updated.Entries[1].OccurredOn
-		report, err := flow.Overview(t.Context(), scope, cashflow.Query{Start: day, End: day, View: "entries", Basis: "actual", Interval: "day", Page: 1, Size: 20})
-		require.NoError(t, err)
-		require.Len(t, report.Rows, 1)
-		require.Equal(t, "3000", report.Currencies[0].Current.Net)
+		checkLedgerRead(t, db, settlement.ReceiptEntry{}.TableName(), 2, func() {
+			report, err := flow.Overview(t.Context(), scope, cashflow.Query{Start: day, End: day, View: "entries", Basis: "actual", Interval: "day", Page: 1, Size: 20})
+			require.NoError(t, err)
+			require.Len(t, report.Rows, 1)
+			require.Equal(t, "3000", report.Currencies[0].Current.Net)
+			require.Len(t, report.Currencies[0].Trend, 1)
+			require.Equal(t, report.Currencies[0].Current.Net, report.Currencies[0].Trend[0].Net)
+		})
 		in := cashflow.SaveRequest{Currency: "CNY", Days: 7, IdempotencyKey: uuid.New()}
 		fail := errors.New("audit failed")
 		_, err = flow.Save(t.Context(), scope, in, func(*gorm.DB, cashflow.Snapshot) error { return fail })
@@ -182,6 +187,53 @@ func TestSettlementPostgresConcurrentImportConstraints(t *testing.T) {
 		require.NoError(t, err)
 		require.Equal(t, "6300", review.Expected.In)
 		require.Nil(t, review.Delta)
+		// A lost response and two distinct reversal requests must both
+		// resolve to exactly one correcting entry, without changing the snapshot.
+		commands := []settlement.ReceiptCommand{}
+		for _, key := range []string{"reverse-pg-1", "reverse-pg-2"} {
+			commands = append(commands, settlement.ReceiptCommand{Kind: "reverse", ShopID: shopRow.ID, Currency: "CNY", AmountMinor: "3000", Reference: key, Reverses: &updated.Entries[1].ID, ExpectedVersion: updated.Version, IdempotencyKey: key})
+		}
+		gate := make(chan struct{})
+		for _, command := range commands {
+			go func() { <-gate; results <- write(command) }()
+		}
+		close(gate)
+		first, second = <-results, <-results
+		require.True(t, first == nil && errors.Is(second, settlement.ErrConflict) || second == nil && errors.Is(first, settlement.ErrConflict))
+		corrected := read()
+		require.Len(t, corrected.Entries, 3)
+		require.EqualValues(t, 9300, *corrected.Outstanding)
+		for _, cmd := range commands {
+			if cmd.IdempotencyKey == corrected.Entries[2].IdempotencyKey {
+				require.NoError(t, write(cmd))
+			}
+		}
+		require.Len(t, read().Entries, 3)
+		after, err := flow.Compare(t.Context(), scope, saved.ID, 1)
+		require.NoError(t, err)
+		require.Equal(t, review.Expected, after.Expected)
+		// Build a longer history with the real validator. Keep the reversed
+		// receipt and ensure pagination never truncates the daily total.
+		const installments = 32
+		for i := range installments {
+			ref := fmt.Sprintf("TAIL-IN-%03d", i)
+			require.NoError(t, write(settlement.ReceiptCommand{Kind: "receipt", Currency: "CNY", ShopID: shopRow.ID,
+				Reference: ref, OccurredOn: day, AmountMinor: "1", ExpectedVersion: corrected.Version, IdempotencyKey: ref}))
+			corrected = read()
+		}
+		require.EqualValues(t, 9300-installments, *corrected.Outstanding)
+		checkLedgerRead(t, db, settlement.ReceiptEntry{}.TableName(), 3+installments, func() {
+			report, err := flow.Overview(t.Context(), scope, cashflow.Query{Start: day, End: day, View: "entries", Basis: "actual", Interval: "day", Page: 2, Size: 20})
+			require.NoError(t, err)
+			require.Len(t, report.Rows, installments-20)
+			require.Len(t, report.Currencies, 1)
+			require.Equal(t, "32", report.Currencies[0].Current.Net)
+			require.Len(t, report.Currencies[0].Trend, 1)
+			require.Equal(t, report.Currencies[0].Current.Net, report.Currencies[0].Trend[0].Net)
+		})
+		after, err = flow.Compare(t.Context(), scope, saved.ID, 1)
+		require.NoError(t, err)
+		require.Equal(t, review.Expected, after.Expected)
 		scope.Tenant++
 		_, err = flow.Compare(t.Context(), scope, saved.ID, 1)
 		require.Error(t, err)

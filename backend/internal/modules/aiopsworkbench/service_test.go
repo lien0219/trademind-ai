@@ -243,6 +243,15 @@ func TestTenantScopedResolvedCount(t *testing.T) {
 	if count != 1 {
 		t.Fatalf("expected one resolved item for tenant 1, got %d", count)
 	}
+	for _, query := range []Query{
+		{TenantID: 1, TenantScoped: true, denyTasks: true},
+		{TenantID: 1, TenantScoped: true, allowedShops: []uuid.UUID{}},
+	} {
+		count, err := svc.countTodayResolved(t.Context(), query)
+		if err != nil || count != 0 {
+			t.Fatalf("unexpected task marks %d, %v", count, err)
+		}
+	}
 }
 
 func TestCollectPublishBatchFailedAndPartial(t *testing.T) {

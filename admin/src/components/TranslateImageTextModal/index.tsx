@@ -101,7 +101,7 @@ export function TranslateImageTextModal({
 }: Props) {
   useLanguage();
   const [form] = Form.useForm<FormValues>();
-  const { optionsForTask } = useImageProviders();
+  const { optionsForTask } = useImageProviders(open);
   const [ocrChecking, setOcrChecking] = useState(false);
   const [ocrReady, setOcrReady] = useState(false);
   const [ocrMessage, setOcrMessage] = useState('');

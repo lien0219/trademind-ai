@@ -76,8 +76,8 @@ describe('shared site translations', () => {
 
   it('provides translations for inventory sync batch labels in every target language', () => {
     const batchCopy = [
-      '批量创建的库存同步任务会归入批次；后台任务进程完成后按任务聚合回写批次统计。单次创建上限见',
-      '中的单次创建上限',
+      '每批任务上限',
+      '对该批次内失败任务发起重试？',
       '批次列表',
       '打开任务列表（按批次筛选）',
     ];

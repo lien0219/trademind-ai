@@ -48,6 +48,19 @@ func (p *Principal) Can(perm string) bool {
 
 // AllowedStoreIDs returns nil for admin (all stores), otherwise explicit store ids.
 func (p *Principal) AllowedStoreIDs() []uuid.UUID {
+	return p.storeIDs(false)
+}
+
+// OperableStoreIDs follows CanOperateStore, including the first grant for a
+// duplicate binding. Only an active tenant admin has an unrestricted write.
+func (p *Principal) OperableStoreIDs() []uuid.UUID {
+	if p == nil || p.SystemContext || p.IsReadonly() {
+		return []uuid.UUID{}
+	}
+	return p.storeIDs(true)
+}
+
+func (p *Principal) storeIDs(write bool) []uuid.UUID {
 	if p == nil || p.IsAdmin() {
 		return nil
 	}
@@ -64,7 +77,9 @@ func (p *Principal) AllowedStoreIDs() []uuid.UUID {
 			continue
 		}
 		seen[g.StoreID] = struct{}{}
-		out = append(out, g.StoreID)
+		if !write || g.operable() {
+			out = append(out, g.StoreID)
+		}
 	}
 	return out
 }
@@ -100,10 +115,14 @@ func (p *Principal) CanOperateStore(storeID uuid.UUID) bool {
 		if g.StoreID != storeID {
 			continue
 		}
-		scope := strings.TrimSpace(strings.ToLower(g.PermissionScope))
-		return scope == "operate" || scope == "manage"
+		return g.operable()
 	}
 	return false
+}
+
+func (g StoreGrant) operable() bool {
+	scope := strings.TrimSpace(strings.ToLower(g.PermissionScope))
+	return scope == "operate" || scope == "manage"
 }
 
 func normalizeRole(role string) string {

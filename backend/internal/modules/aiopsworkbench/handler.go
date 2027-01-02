@@ -8,6 +8,7 @@ import (
 	"time"
 
 	"github.com/gin-gonic/gin"
+	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/response"
 	"gorm.io/gorm"
@@ -70,15 +71,43 @@ func parseQuery(c *gin.Context) (Query, error) {
 	}, nil
 }
 
+func (h *Handler) scopedQuery(c *gin.Context) (Query, bool) {
+	q, err := parseQuery(c)
+	if err != nil {
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid workbench query")
+		return Query{}, false
+	}
+	principal, err := adminperm.LoadPrincipal(c, h.Svc.DB)
+	if err != nil {
+		response.HandleError(c, err)
+		return Query{}, false
+	}
+	if principal == nil || principal.Disabled || principal.SystemContext || principal.TenantID != q.TenantID {
+		response.Fail(c, http.StatusForbidden, response.CodeForbidden, "permission denied")
+		return Query{}, false
+	}
+	q.denyTasks = !principal.Can(adminperm.PermTaskRetry)
+	q.allowedShops = principal.AllowedStoreIDs()
+	if q.ShopID != "" {
+		id, err := uuid.Parse(q.ShopID)
+		if err != nil || !principal.CanViewStore(id) {
+			response.Fail(c, http.StatusForbidden, response.CodeForbidden, "permission denied")
+			return Query{}, false
+		}
+		q.ShopID = id.String()
+		q.allowedShops = []uuid.UUID{id}
+	}
+	return q, true
+}
+
 // Summary GET /api/v1/ai/operation-workbench/summary
 func (h *Handler) Summary(c *gin.Context) {
 	if h == nil || h.Svc == nil {
 		response.Fail(c, 500, response.CodeInternalError, "工作台不可用")
 		return
 	}
-	q, err := parseQuery(c)
-	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid time range (RFC3339)")
+	q, ok := h.scopedQuery(c)
+	if !ok {
 		return
 	}
 	sum, err := h.Svc.GetSummary(c.Request.Context(), q)
@@ -95,9 +124,8 @@ func (h *Handler) ListTodos(c *gin.Context) {
 		response.Fail(c, 500, response.CodeInternalError, "工作台不可用")
 		return
 	}
-	q, err := parseQuery(c)
-	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid time range (RFC3339)")
+	q, ok := h.scopedQuery(c)
+	if !ok {
 		return
 	}
 	out, err := h.Svc.ListTodos(c.Request.Context(), q)
@@ -115,9 +143,8 @@ func (h *Handler) GetTodo(c *gin.Context) {
 		return
 	}
 	id := strings.TrimSpace(c.Param("id"))
-	q, err := parseQuery(c)
-	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid time range (RFC3339)")
+	q, ok := h.scopedQuery(c)
+	if !ok {
 		return
 	}
 	item, err := h.Svc.GetTodo(c.Request.Context(), id, q)
@@ -138,9 +165,8 @@ func (h *Handler) RefreshTodos(c *gin.Context) {
 		response.Fail(c, 500, response.CodeInternalError, "工作台不可用")
 		return
 	}
-	q, err := parseQuery(c)
-	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, "invalid time range (RFC3339)")
+	q, ok := h.scopedQuery(c)
+	if !ok {
 		return
 	}
 	out, err := h.Svc.RefreshTodos(c.Request.Context(), q)

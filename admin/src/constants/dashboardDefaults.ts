@@ -20,8 +20,6 @@ export const DEFAULT_QUICK_LINKS: DashboardQuickLink[] = [
   { get title() { return tr('订单异常工作台'); }, link: '/orders/exceptions', get description() { return tr('处理规格未匹配等订单问题'); } },
   { get title() { return tr('客服中心'); }, link: '/customer/hub', get description() { return tr('查看待回复会话与 AI 建议'); } },
   { get title() { return tr('配置状态中心'); }, link: '/settings/config-status', get description() { return tr('检查 AI、存储、平台等配置是否就绪'); } },
-  { get title() { return tr('客服中心'); }, link: '/customer/hub', get description() { return tr('处理买家消息与 AI 回复建议'); } },
-  { get title() { return tr('配置状态中心'); }, link: '/settings/config-status', get description() { return tr('检查 AI、存储、平台等配置是否就绪'); } },
   { get title() { return tr('AI 设置'); }, link: '/settings/ai', get description() { return tr('配置 AI 模型与接口'); } },
   { get title() { return tr('图片 AI 设置'); }, link: '/settings/image', get description() { return tr('配置图片处理服务'); } },
   { get title() { return tr('存储设置'); }, link: '/settings/storage', get description() { return tr('配置图片与文件存储'); } },
@@ -75,7 +73,7 @@ export const DEFAULT_TODOS: DashboardTodo[] = [
     severity: 'high',
     level: 'danger',
     get description() { return tr('低库存或缺货，建议尽快补货或调整'); },
-    link: '/inventory/alerts',
+    link: '/inventory/alerts?alertType=low_or_out',
   },
   {
     id: 'ai_image_failed',
@@ -182,7 +180,7 @@ export const DEFAULT_EXCEPTIONS: DashboardException[] = [
     key: 'inventory_sync_failed',
     get title() { return tr('库存同步失败'); },
     count: 0,
-    link: '/inventory/sync-tasks?status=failed',
+    link: '/inventory/alerts?alertType=inventory_sync_failed',
     get description() { return tr('平台库存同步未成功，可在同步任务页重试'); },
   },
   {

@@ -5,30 +5,24 @@ import (
 	"strings"
 	"time"
 
-	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/customerchat"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
+	"gorm.io/gorm"
 )
 
+// An event does not carry a tenant. Its conversation must belong to the
+// tenant and, for a store-scoped user, to the same authorized shop.
+func customerFailureScope(tx *gorm.DB, p ListFailureParams) *gorm.DB {
+	tx = tx.Where("EXISTS (SELECT 1 FROM customer_conversations c WHERE c.id=customer_failure_events.conversation_id AND c.tenant_id=? AND c.deleted_at IS NULL AND (c.shop_id=customer_failure_events.shop_id OR (c.shop_id IS NULL AND customer_failure_events.shop_id IS NULL)))", p.TenantID)
+	tx = tx.Where("(shop_id IS NULL OR shop_id IN (SELECT id FROM shops WHERE tenant_id=? AND deleted_at IS NULL))", p.TenantID)
+	if p.RestrictShopScope {
+		return tx.Where("(shop_id IS NULL OR shop_id IN ?)", repository.UUIDSet(tx, p.AllowedShopIDs))
+	}
+	return tx
+}
+
 func (s *Service) listCustomerFailures(ctx context.Context, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) ([]UnifiedTaskDTO, error) {
-	q := s.DB.WithContext(ctx).Model(&customerchat.CustomerFailureEvent{})
-	q = q.Where("conversation_id IN (SELECT id FROM customer_conversations WHERE tenant_id = ?)", p.TenantID)
-	q = q.Where("status = ?", customerchat.FailureEventStatusOpen)
-	if !p.IncludeResolved {
-		q = q.Where("status = ?", customerchat.FailureEventStatusOpen)
-	}
-	q = s.applyMarkFilters(q, TaskTypeCustomerFailure, "customer_failure_events.id::text", p)
-	if sid := strings.TrimSpace(p.ShopID); sid != "" {
-		if u, err := uuid.Parse(sid); err == nil {
-			q = q.Where("shop_id = ?", u)
-		}
-	}
-	if pl := strings.TrimSpace(p.Platform); pl != "" {
-		q = q.Where("LOWER(platform) = LOWER(?)", pl)
-	}
-	if lk := likePat(p.Keyword); lk != "" {
-		q = q.Where("(COALESCE(error_message,'') ILIKE ? OR category ILIKE ? OR CAST(id AS TEXT) ILIKE ? OR CAST(conversation_id AS TEXT) ILIKE ?)", lk, lk, lk, lk)
-	}
-	q = s.applyTimeRange(q, p)
+	q := s.sourceRows(ctx, TaskTypeCustomerFailure, p, now)
 	keyed, err := applySourceKeysetQuery(q, cur)
 	if err != nil {
 		return nil, err
@@ -52,7 +46,9 @@ func (s *Service) listCustomerFailures(ctx context.Context, p ListFailureParams,
 	}
 	out := make([]UnifiedTaskDTO, 0, len(rows))
 	for i := range rows {
-		out = append(out, mapCustomerFailureEvent(&rows[i], ms, now))
+		dto := mapCustomerFailureEvent(&rows[i], ms, now)
+		dto.TenantID = p.TenantID
+		out = append(out, dto)
 	}
 	return out, nil
 }

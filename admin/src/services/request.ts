@@ -10,11 +10,15 @@ export type ApiResponse<T> = {
 };
 
 export type RequestOptions = {
+  timeout?: number;
   headers?: Record<string, string>;
 };
 
 function withOptions(options?: RequestOptions) {
-  return options?.headers ? { headers: options.headers } : {};
+  return {
+    ...(options?.headers ? { headers: options.headers } : {}),
+    ...(options?.timeout ? { timeout: options.timeout } : {}),
+  };
 }
 
 export class ApiRequestError extends Error {
@@ -113,10 +117,11 @@ export async function postJSON<T, B extends object = object>(path: string, body?
 }
 
 /** GET with query params */
-export async function getWithParams<T>(path: string, params?: Record<string, string | number | undefined>): Promise<T> {
+export async function getWithParams<T>(path: string, params?: Record<string, string | number | undefined>, signal?: AbortSignal): Promise<T> {
   const res = await requestEnvelope<T>(path, {
     method: 'GET',
     params,
+    ...(signal ? { signal } : {}),
   });
   return unwrap(res);
 }

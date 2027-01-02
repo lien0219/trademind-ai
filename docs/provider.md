@@ -10,6 +10,7 @@ Storage Provider
 Image Provider
 Platform Provider
 Collector Provider
+Release Provider
 ```
 
 ## AI Provider
@@ -134,6 +135,10 @@ This repository-side implementation is not activated. `currentAllowedLevel=L0`, 
 “免登录采集”仅指从干净的匿名会话读取公开商品页实际展示的信息。不可绕过登录、验证码、反爬、访问控制或平台限制；字段不可见或无法确认时须保留缺失状态并提示，不得用猜测值补全。使用浏览器登录态时需通过受控 Profile 流程，不记录或输出 Cookie、Token 和账号凭据。
 
 采集结果的价格与来源边界：`NormalizedProduct.currency` 是商品级币种，后端若缺失会以 `CNY` 作为兼容默认值，该默认值不证明来源页面使用人民币；商品没有保证存在的顶层售价字段。已识别的 SKU 售价写入 `product_skus.price`，`raw.productPrice`、`priceMin`、`priceMax`、`priceText` 和 `priceSource` 是来源诊断信息，不作为公共商品级价格契约。若只有商品级价格而未识别到实际规格，兼容占位 SKU 会在 `product_skus.rawData` 标记 `compatibilityPlaceholder=true`、`sourceObserved=false`，采集结果为 partial，并由发布前检查阻止将它作为真实规格；操作员需删除占位行并按来源页面核对后新增规格。此改动不新增数据库列，也不改变商品主 payload。
+
+## Release Provider
+
+`backend/internal/providers/release` 仅在登录用户手动检查更新且缓存未命中时，向 `https://api.github.com/repos/lien0219/trademind-ai/releases/latest` 发起匿名 GET。请求超时为 5 秒，不跟随重定向，不转发用户凭据或企业信息。仅接受非草稿、非预发布且标签为 `vX.Y.Z` 的正式版。
 
 ## 扩展建议
 

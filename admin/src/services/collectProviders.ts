@@ -9,6 +9,7 @@ export type CollectProviderRow = {
   status: CollectProviderStatus;
   catalogOrigin?: 'live' | 'fallback';
   batchSupported: boolean;
+  batchMaxItems?: number;
   urlPatterns: string[];
   features: string[];
   notes: string;

@@ -31,13 +31,19 @@ func ReceiptFacts(ctx context.Context, tx *gorm.DB, f cashplan.Filter) ([]cashpl
 		return nil, ErrConflict
 	}
 	docs := make([]cashplan.Document, 0, n)
+	events := 0
 	for i := 0; i < len(groups); i += 200 {
 		rows, err := readReceivables(ctx, tx, f.Tenant, groups[i:min(i+200, len(groups))], f.AsOf, false)
 		if err != nil {
 			return nil, err
 		}
 		for _, r := range rows {
-			docs = append(docs, receiptDocument(r))
+			doc := receiptDocument(r)
+			events += len(doc.Movements)
+			if events > cashplan.MaxMovements {
+				return nil, cashplan.ErrLimit
+			}
+			docs = append(docs, doc)
 		}
 	}
 	return docs, nil

@@ -24,6 +24,7 @@ import "dayjs/locale/th";
 import type { RequestConfig, RunTimeLayoutConfig } from "@/typings/umi-runtime";
 import AppGlobalSearch from "@/components/layout/AppGlobalSearch";
 import AppTopNav from "@/components/layout/AppTopNav";
+import AppVersion from "@/components/layout/AppVersion";
 import ThemeToggleButton from "@/components/layout/ThemeToggleButton";
 import AppModalBridge from "@/components/AppModalBridge";
 import AppMessageBridge from "@/components/AppMessageBridge";
@@ -32,7 +33,7 @@ import BrandLogo from "@/components/BrandLogo";
 import { AUTH_TOKEN_KEY } from "@/constants/auth";
 import { layoutTokens } from "@/constants/layoutTokens";
 import { postJSON } from "@/services/request";
-import { getBusinessSettings, subscribeBrandingChanges } from "@/services/tenantBusinessSettings";
+import { currentBrandingRevision, getBusinessSettings, subscribeBrandingChanges } from "@/services/tenantBusinessSettings";
 import { validateProfile } from "@/services/auth";
 import { isAppLanguage } from "@/i18n/dictionaries";
 import { readLanguage, setLanguage, setRegionalPreferences, subscribeLanguage, tr } from "@/i18n";
@@ -40,6 +41,7 @@ import { useLanguage } from "@/i18n/useLanguage";
 import {
   applyThemeMode,
   createAdminDrawerConfig,
+  createAdminPaginationConfig,
   createAdminThemeConfig,
   getStoredThemeMode,
   persistThemeMode,
@@ -130,6 +132,7 @@ export const antd = (memo: ConfigProviderProps): ConfigProviderProps => {
   return {
     ...memo,
     drawer: createAdminDrawerConfig(memo.drawer),
+    pagination: createAdminPaginationConfig(memo.pagination),
     locale: localeMap[language],
     theme: createAdminThemeConfig(mode),
   };
@@ -313,6 +316,35 @@ type TenantBranding = {
   logoUrl?: unknown;
 };
 
+// The mobile header and desktop sider mount separate buttons on resize.
+// Share only the two display fields for the same authenticated profile.
+// Settings writes invalidate even while neither button is mounted.
+const headerReads = new WeakMap<API.CurrentUser, {
+  tenantId: number;
+  context: TenantContextSnapshot;
+  revision: number;
+  started: number;
+  request: Promise<TenantBranding>;
+}>();
+
+function headerBranding(user: API.CurrentUser, tenantId: number, context: TenantContextSnapshot) {
+  const previous = headerReads.get(user);
+  const revision = currentBrandingRevision();
+  const started = performance.now();
+  if (previous?.tenantId === tenantId && previous.revision === revision &&
+      started - previous.started < 5000 && isTenantContextCurrent(previous.context)) {
+    return previous.request;
+  }
+  const request = getBusinessSettings("branding").then(({ values }) => ({
+    displayName: values.displayName, logoUrl: values.logoUrl,
+  }));
+  headerReads.set(user, { tenantId, context, revision, started, request });
+  void request.catch(() => {
+    if (headerReads.get(user)?.request === request) headerReads.delete(user);
+  });
+  return request;
+}
+
 function safeTenantLogoUrl(value: unknown): string | undefined {
   if (typeof value !== "string" || !value.trim()) return undefined;
   try {
@@ -326,8 +358,8 @@ function safeTenantLogoUrl(value: unknown): string | undefined {
 function AppBrandButton({ collapsed = false }: { collapsed?: boolean }) {
   useLanguage();
   const { initialState } = useInitialStateModel();
-  const tenantId = initialState?.currentUser?.tenantId;
-  const userId = initialState?.currentUser?.id;
+  const user = initialState?.currentUser;
+  const tenantId = user?.tenantId;
   const [tenantBranding, setTenantBranding] = useState<{
     tenantId: number;
     context: TenantContextSnapshot;
@@ -337,7 +369,7 @@ function AppBrandButton({ collapsed = false }: { collapsed?: boolean }) {
   useEffect(() => {
     let active = true;
     const context = captureTenantContext();
-    if (typeof tenantId !== "number" || !Number.isSafeInteger(tenantId) || tenantId <= 0) {
+    if (!user || typeof tenantId !== "number" || !Number.isSafeInteger(tenantId) || tenantId <= 0) {
       setTenantBranding(undefined);
       return () => { active = false; };
     }
@@ -348,7 +380,7 @@ function AppBrandButton({ collapsed = false }: { collapsed?: boolean }) {
       if (!isTenantContextCurrent(context)) return;
       const sequence = ++readSequence;
       const isCurrent = () => active && sequence === readSequence && isTenantContextCurrent(context);
-      void getBusinessSettings("branding").then(({ values }) => {
+      void headerBranding(user, tenantId, context).then((values) => {
         if (isCurrent()) setTenantBranding({ tenantId, context, values });
       }).catch(() => {
         if (isCurrent()) setTenantBranding(undefined);
@@ -357,7 +389,7 @@ function AppBrandButton({ collapsed = false }: { collapsed?: boolean }) {
     load();
     const unsubscribe = subscribeBrandingChanges(load);
     return () => { active = false; unsubscribe(); };
-  }, [tenantId, userId]);
+  }, [tenantId, user]);
 
   const values = tenantBranding && tenantBranding.tenantId === tenantId && isTenantContextCurrent(tenantBranding.context)
     ? tenantBranding.values : undefined;
@@ -403,8 +435,7 @@ function AppSiderFooter({
 }: SiderMenuLayoutProps) {
   useLanguage();
   const collapseLabel = collapsed ? tr('展开侧栏') : tr('收起侧栏');
-
-  if (isMobile) return null;
+  if (isMobile) return <div className="tm-app-sider-footer"><AppVersion /></div>;
 
   return (
     <div className={`tm-app-sider-footer${collapsed ? " is-collapsed" : ""}`}>
@@ -428,6 +459,7 @@ function AppSiderFooter({
           </>
         )}
       </button>
+      {!collapsed && <AppVersion />}
     </div>
   );
 }

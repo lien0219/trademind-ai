@@ -498,6 +498,7 @@ export async function syncPublicationSkuInventory(
   return postJSON<InventorySyncTaskDTO>(
     `/api/v1/product-publication-skus/${publicationSkuId}/sync-inventory`,
     payload,
+    { timeout: 30000 },
   );
 }
 
@@ -543,6 +544,7 @@ export async function retryInventorySyncTask(id: string) {
   return postJSON<InventorySyncTaskDTO>(
     `/api/v1/inventory-sync/tasks/${id}/retry`,
     {},
+    { timeout: 30000 },
   );
 }
 
@@ -735,6 +737,7 @@ export async function createInventorySyncBatch(
   return postJSON<InventorySyncBatchDTO>(
     "/api/v1/inventory-sync/batches",
     payload,
+    { timeout: 30000 },
   );
 }
 
@@ -791,6 +794,7 @@ export async function retryInventorySyncBatchFailed(batchId: string) {
   return postJSON<InventorySyncBatchDTO>(
     `/api/v1/inventory-sync/batches/${encodeURIComponent(batchId)}/retry-failed`,
     {},
+    { timeout: 30000 },
   );
 }
 
@@ -798,6 +802,7 @@ export async function retryInventorySyncTasksBatch(taskIds: string[]) {
   return postJSON<InventorySyncBatchDTO>(
     "/api/v1/inventory-sync/batches/retry-failed-tasks",
     { taskIds },
+    { timeout: 30000 },
   );
 }
 
@@ -823,6 +828,8 @@ export type BatchStockSettingsSampleSku = {
 };
 
 export type BatchStockSettingsPreviewResult = {
+  batchMaxSize: number;
+  scopeDigest: string;
   matchedCount: number;
   sampleSkus: BatchStockSettingsSampleSku[];
   page: number;
@@ -836,6 +843,7 @@ export async function previewBatchStockSettings(
   return postJSON<BatchStockSettingsPreviewResult>(
     "/api/v1/inventory/stock-settings/batch-preview",
     payload,
+    { timeout: 30000 },
   );
 }
 
@@ -844,6 +852,7 @@ export type BatchStockSettingsUpdatePayload =
     warningStock: number;
     safetyStock: number;
     confirm: boolean;
+    scopeDigest?: string;
     confirmLarge?: boolean;
     confirmAll?: boolean;
   };
@@ -860,5 +869,6 @@ export async function batchUpdateStockSettings(
   return postJSON<BatchStockSettingsUpdateResult>(
     "/api/v1/inventory/stock-settings/batch-update",
     payload,
+    { timeout: 30000 },
   );
 }

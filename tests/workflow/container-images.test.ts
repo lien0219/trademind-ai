@@ -94,7 +94,7 @@ describe('container image release workflow', () => {
     }
   });
 
-  it('includes the root postinstall script in Node image dependency installation', () => {
+  it('includes the root postinstall script and Admin version before workspace installation', () => {
     expect(packageJson.scripts.postinstall).toBe(`node ${postinstallScript}`);
     expect(dockerIgnorePatterns).not.toContain('scripts');
     expect(dockerIgnorePatterns).toContain('scripts/*');
@@ -104,8 +104,11 @@ describe('container image release workflow', () => {
     for (const dockerfile of nodeDockerfiles) {
       const source = readFileSync(path.join(root, dockerfile), 'utf8');
       const copyIndex = source.indexOf(`COPY ${postinstallScript} ./scripts/`);
+      const versionIndex = source.indexOf('COPY deploy/IMAGE_VERSION ./deploy/');
       const installIndex = source.indexOf('RUN pnpm install --frozen-lockfile');
 
+      expect(versionIndex, `${dockerfile} must include the Admin version`).toBeGreaterThanOrEqual(0);
+      expect(versionIndex, `${dockerfile} must provide the version for max setup`).toBeLessThan(installIndex);
       expect(copyIndex, `${dockerfile} must copy the root postinstall script`).toBeGreaterThanOrEqual(0);
       expect(installIndex, `${dockerfile} must install dependencies after copying lifecycle scripts`).toBeGreaterThan(
         copyIndex,

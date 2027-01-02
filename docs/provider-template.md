@@ -1,12 +1,12 @@
 # Provider 开发模板
 
-新增 AI、Storage、Image、Platform、Collector Provider 时，先按本模板确认边界，再实现代码。Provider 的目标是隔离第三方差异，避免业务模块直接依赖具体 SDK 或平台细节。
+新增 Provider 时，先按本模板确认边界，再实现代码。Provider 的目标是隔离第三方差异，避免业务模块直接依赖具体 SDK 或平台细节。
 
 ## 基本信息
 
 | 项目 | 内容 |
 | --- | --- |
-| Provider 类型 | AI / Storage / Image / Platform / Collector |
+| Provider 类型 | AI / Storage / Image / Platform / Collector / Release |
 | Provider 名称 | 例如 `openai-compatible`、`local`、`tiktok` |
 | 业务入口 | 对应 handler / service / worker |
 | 配置来源 | settings / 环境变量 / Docker |
@@ -25,6 +25,8 @@
 8. 同步文档、环境模板、设置页面和测试说明。
 
 ## 配置项模板
+
+Release Provider 固定读取官方公开仓库，无需设置页字段或凭据。以下配置项适用于可配置的 Provider。
 
 | 字段 | 示例 | 是否敏感 | 存储位置 | 说明 |
 | --- | --- | --- | --- | --- |

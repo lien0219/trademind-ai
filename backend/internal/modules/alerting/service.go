@@ -5,6 +5,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"fmt"
+	"log/slog"
 	"strings"
 	"sync"
 	"time"
@@ -116,14 +117,15 @@ func (InternalChannel) Send(ctx context.Context, n AlertNotification) error {
 
 // Service manages alert lifecycle.
 type Service struct {
-	DB              *gorm.DB
-	DefaultCooldown time.Duration
-	RecoveryEnabled bool
-	Channels        []Channel
-	mu              sync.Mutex
-	cache           map[string]*AlertEvent
-	evaluationMu    sync.Mutex
-	snapshotHistory []metrics.Snapshot
+	DB               *gorm.DB
+	DefaultCooldown  time.Duration
+	RecoveryEnabled  bool
+	RecoveryOverride func(context.Context) (*bool, error)
+	Channels         []Channel
+	mu               sync.Mutex
+	cache            map[string]*AlertEvent
+	evaluationMu     sync.Mutex
+	snapshotHistory  []metrics.Snapshot
 }
 
 // NewService creates alerting service.
@@ -238,7 +240,20 @@ func (s *Service) Resolve(ctx context.Context, alertID string) error {
 	s.mu.Lock()
 	delete(s.cache, ev.Fingerprint)
 	s.mu.Unlock()
-	if s.RecoveryEnabled {
+	// A settings outage must neither undo the resolution nor send a notification
+	// that an administrator may have disabled.
+	notify := s.RecoveryEnabled
+	if s.RecoveryOverride != nil {
+		override, err := s.RecoveryOverride(ctx)
+		if err != nil {
+			slog.WarnContext(ctx, "alert_recovery_notification_skipped", "alert_id", alertID, "reason", "settings_unavailable")
+			return nil
+		}
+		if override != nil {
+			notify = *override
+		}
+	}
+	if notify {
 		s.dispatch(ctx, ev)
 	}
 	return nil

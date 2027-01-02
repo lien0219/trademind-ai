@@ -17,6 +17,7 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/modules/idempotency"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
+	"github.com/trademind-ai/trademind/backend/internal/modules/settings"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
@@ -55,6 +56,31 @@ func newBatchIntegrationDB(t *testing.T) *gorm.DB {
 		t.Fatal(err)
 	}
 	return db
+}
+
+func TestLiveLimitsApplyToPublishCheckAndCreateWithoutChangingService(t *testing.T) {
+	db := newBatchIntegrationDB(t)
+	require.NoError(t, db.AutoMigrate(&settings.Setting{}))
+	svc := newBatchTestService(db)
+	key := "publish_batch_max_products"
+	svc.Settings = &settings.Service{DB: db, Runtime: settings.RuntimeLimits{key: {Min: 1, Max: 500, Default: 100}}}
+	change := settings.PutItem{GroupKey: "runtime_limits", ItemKey: key, ItemValue: "1"}
+	require.NoError(t, svc.Settings.PutBulk(t.Context(), []settings.PutItem{change}))
+	ids := []string{uuid.NewString(), uuid.NewString()}
+	_, err := svc.CheckBatchTargets(t.Context(), BatchTargetsCheckRequest{ProductIDs: ids})
+	require.EqualError(t, err, BatchLimitExceededMsg)
+	_, err = svc.CreateBatchTargetDrafts(testGinContext(), BatchTargetsCreateDraftsRequest{ProductIDs: ids}, nil)
+	require.EqualError(t, err, BatchLimitExceededMsg)
+	require.Equal(t, 100, svc.BatchMaxProducts)
+	var count int64
+	require.NoError(t, db.Model(&ProductPublishBatch{}).Count(&count).Error)
+	require.Zero(t, count)
+	change.ItemValue = ""
+	require.NoError(t, svc.Settings.PutBulk(t.Context(), []settings.PutItem{change}))
+	scoped, err := svc.withBatchLimits(t.Context())
+	require.NoError(t, err)
+	_, err = scoped.parseBatchProductIDs(ids)
+	require.NoError(t, err)
 }
 
 func TestDouyinTargetsAreRejectedBeforeAnySingleOrBatchWrite(t *testing.T) {

@@ -9,13 +9,12 @@ import (
 
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
-	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
-	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/safefields"
 	platformp "github.com/trademind-ai/trademind/backend/internal/providers/platform"
-	"gorm.io/datatypes"
+	"gorm.io/gorm"
 )
 
 func (s *Service) shopNameLookup(ctx context.Context, tenantID int64, shopID uuid.UUID) string {
@@ -26,30 +25,97 @@ func (s *Service) shopNameLookup(ctx context.Context, tenantID int64, shopID uui
 	return sh.ShopName
 }
 
-func (s *Service) taskToDTO(ctx context.Context, t *InventorySyncTask, skuHint string, title string) TaskDTO {
-	var input any
-	if len(t.Input) > 0 {
-		_ = json.Unmarshal(t.Input, &input)
+// Enrich only the selected task page. Missing historical labels do not
+// trigger per-row fallbacks or allow linking to a foreign SKU.
+func (s *Service) taskPage(ctx context.Context, keys *gorm.DB) ([]TaskDTO, error) {
+	var rows []struct {
+		InventorySyncTask      `gorm:"embedded"`
+		Label, Code, StoreName string
 	}
-	var output any
-	if len(t.Output) > 0 {
-		_ = json.Unmarshal(t.Output, &output)
+	const columns = "id,tenant_id,product_id,product_sku_id,publication_id,publication_sku_id,shop_id,platform,task_type," +
+		"status,mode,target_stock,started_at,finished_at,error_message,input,output,created_by,batch_id,batch_no,created_at,updated_at"
+	err := s.DB.WithContext(ctx).Raw(`SELECT t.*,p.title AS label,sk.sku_code AS code,sh.shop_name AS store_name FROM (?) AS t
+		LEFT JOIN products p ON p.id=t.product_id AND p.tenant_id=t.tenant_id AND p.deleted_at IS NULL
+		LEFT JOIN product_skus sk ON sk.id=t.product_sku_id AND sk.product_id=p.id
+		LEFT JOIN shops sh ON sh.id=t.shop_id AND sh.tenant_id=t.tenant_id AND sh.deleted_at IS NULL
+		ORDER BY t.created_at DESC,t.id DESC`, keys.Select(columns)).Scan(&rows).Error
+	if err != nil {
+		return nil, err
 	}
-	code := skuHint
-	if strings.TrimSpace(code) == "" && t.ProductSKUID != nil && *t.ProductSKUID != uuid.Nil {
-		var sku product.ProductSKU
-		if err := s.DB.WithContext(ctx).Joins("JOIN products ON products.id = product_skus.product_id AND products.deleted_at IS NULL").
-			First(&sku, "product_skus.id = ? AND products.tenant_id = ?", *t.ProductSKUID, t.TenantID).Error; err == nil {
-			code = sku.SKUCode
+	items := make([]TaskDTO, 0, len(rows))
+	for i := range rows {
+		r := &rows[i]
+		items = append(items, taskToDTO(&r.InventorySyncTask, r.Code, r.Label, r.StoreName))
+	}
+	return items, nil
+}
+
+// Preserve business keys, SKU codes and complete ID arrays. Historical
+// provider summaries and options may contain nested credentials.
+func syncPayload(raw []byte) any {
+	var data any
+	if len(raw) == 0 || json.Unmarshal(raw, &data) != nil {
+		return nil
+	}
+	return maskSyncSecrets(data)
+}
+
+var syncKeySeparators = strings.NewReplacer("_", "", "-", "", ".", "")
+
+func maskSyncSecrets(value any) any {
+	switch x := value.(type) {
+	case string:
+		return SyncDiagnostic(x)
+	case []any:
+		for i, child := range x {
+			x[i] = maskSyncSecrets(child)
+		}
+	case map[string]any:
+		for k, child := range x {
+			key := strings.ToLower(strings.TrimSpace(k))
+			compact := syncKeySeparators.Replace(key)
+			sensitive := strings.Contains(compact, "token") || strings.Contains(compact, "credential") ||
+				strings.Contains(compact, "accesskey") || strings.Contains(compact, "signature") ||
+				compact == "sign" || compact == "dsn" || compact == "connectionstring"
+			for _, marker := range safefields.DefaultSensitiveKeys {
+				if key == marker || marker != "code" && strings.Contains(key, marker) {
+					sensitive = true
+					break
+				}
+			}
+			if sensitive {
+				x[k] = "****"
+			} else {
+				x[k] = maskSyncSecrets(child)
+			}
 		}
 	}
-	ptitle := title
-	if strings.TrimSpace(ptitle) == "" {
-		var p product.Product
-		if err := s.DB.WithContext(ctx).First(&p, "id = ? AND tenant_id = ?", t.ProductID, t.TenantID).Error; err == nil {
-			ptitle = p.Title
+	return value
+}
+
+// SyncDiagnostic removes credential-bearing legacy text without losing
+// the review prefix used by inventory, order exceptions and task center.
+func SyncDiagnostic(message string) string {
+	if message == "" {
+		return ""
+	}
+	lower := strings.ToLower(message)
+	for _, marker := range []string{"bearer ", "authorization:", "authorization=", "accesskey", "access_key", "access-key", "signature=", "signature:", "sign=", "sign:", "rediss://", "mysql://", "connectionstring", "dsn=", "cookie\"", "token=", "token:", "token\"", "cookie:", "cookie=", "password", "api_key", "apikey", "api-key", "secret", "postgres://", "postgresql://", "redis://"} {
+		if strings.Contains(lower, marker) {
+			switch {
+			case strings.HasPrefix(message, blockedByUnknown):
+				return blockedByUnknown
+			case SyncResultUnknown(message):
+				return UnknownInventoryResult
+			default:
+				return "[redacted sensitive content]"
+			}
 		}
 	}
+	return message
+}
+
+func taskToDTO(t *InventorySyncTask, code, ptitle, storeName string) TaskDTO {
 	return TaskDTO{
 		ID:               t.ID,
 		ProductID:        t.ProductID,
@@ -59,7 +125,7 @@ func (s *Service) taskToDTO(ctx context.Context, t *InventorySyncTask, skuHint s
 		PublicationID:    t.PublicationID,
 		PublicationSKUID: t.PublicationSKUID,
 		ShopID:           t.ShopID,
-		ShopName:         s.shopNameLookup(ctx, t.TenantID, t.ShopID),
+		ShopName:         storeName,
 		Platform:         t.Platform,
 		TaskType:         t.TaskType,
 		Status:           t.Status,
@@ -67,9 +133,9 @@ func (s *Service) taskToDTO(ctx context.Context, t *InventorySyncTask, skuHint s
 		TargetStock:      t.TargetStock,
 		StartedAt:        t.StartedAt,
 		FinishedAt:       t.FinishedAt,
-		ErrorMessage:     t.ErrorMessage,
-		Input:            input,
-		Output:           output,
+		ErrorMessage:     SyncDiagnostic(t.ErrorMessage),
+		Input:            syncPayload(t.Input),
+		Output:           syncPayload(t.Output),
 		CreatedBy:        t.CreatedBy,
 		BatchID:          t.BatchID,
 		BatchNo:          t.BatchNo,
@@ -80,29 +146,38 @@ func (s *Service) taskToDTO(ctx context.Context, t *InventorySyncTask, skuHint s
 
 // GetDTO returns one task envelope with tenant scope.
 func (s *Service) GetDTO(ctx context.Context, tenantID int64, id uuid.UUID, skuUUID uuid.UUID, skuCode string) (TaskDTO, error) {
-	var zero TaskDTO
-	var t InventorySyncTask
-	if err := repository.FindByID(ctx, s.DB, &t, tenantID, id); err != nil {
-		return zero, err
+	out, err := s.readTask(ctx, tenantID, id, nil)
+	if err == nil && strings.TrimSpace(skuCode) != "" && out.ProductSKUID != nil && *out.ProductSKUID == skuUUID {
+		out.SKUCode = skuCode
 	}
-	title := ""
-	var p product.Product
-	if err := s.DB.WithContext(ctx).First(&p, "id = ? AND tenant_id = ?", t.ProductID, tenantID).Error; err == nil {
-		title = p.Title
+	return out, err
+}
+
+func scopeSyncTasks(tx *gorm.DB, tenant int64, allowed []uuid.UUID) *gorm.DB {
+	tx = tx.Model(&InventorySyncTask{}).Where("tenant_id=?", tenant)
+	if allowed != nil {
+		tx = tx.Where("shop_id IN (SELECT id FROM shops WHERE tenant_id=? AND deleted_at IS NULL AND id IN ?)", tenant, repository.UUIDSet(tx, allowed))
 	}
-	hint := skuCode
-	if strings.TrimSpace(hint) == "" && skuUUID != uuid.Nil {
-		var sku product.ProductSKU
-		if err := s.DB.WithContext(ctx).Joins("JOIN products ON products.id = product_skus.product_id AND products.deleted_at IS NULL").
-			First(&sku, "product_skus.id = ? AND products.tenant_id = ?", skuUUID, tenantID).Error; err == nil {
-			hint = sku.SKUCode
-		}
+	return tx
+}
+
+func (s *Service) readTask(ctx context.Context, tenant int64, id uuid.UUID, allowed []uuid.UUID) (TaskDTO, error) {
+	rows, err := s.taskPage(ctx, scopeSyncTasks(s.DB.WithContext(ctx), tenant, allowed).Where("id=?", id))
+	if err != nil {
+		return TaskDTO{}, err
 	}
-	return s.taskToDTO(ctx, &t, hint, title), nil
+	if len(rows) == 0 {
+		return TaskDTO{}, gorm.ErrRecordNotFound
+	}
+	return rows[0], nil
 }
 
 // ListPublicationSKUs lists listing SKU rows mapped to one product draft.
 func (s *Service) ListPublicationSKUs(ctx context.Context, tenantID int64, productID uuid.UUID, productSKUFilter *uuid.UUID) ([]PublicationSKUListingRow, error) {
+	return s.listPublicationSKUs(ctx, tenantID, productID, productSKUFilter, nil)
+}
+
+func (s *Service) listPublicationSKUs(ctx context.Context, tenantID int64, productID uuid.UUID, productSKUFilter *uuid.UUID, allowed []uuid.UUID) ([]PublicationSKUListingRow, error) {
 	if s == nil || s.DB == nil {
 		return nil, fmt.Errorf("inventory: no db")
 	}
@@ -126,9 +201,13 @@ func (s *Service) ListPublicationSKUs(ctx context.Context, tenantID int64, produ
 		Select(`ps.id, ps.publication_id, ps.product_sku_id, ps.external_sku_id, ps.sku_code, ps.stock,
 			ps.bind_status, ps.bind_confidence, ps.bind_message, ps.last_synced_at,
 			pp.shop_id AS shop_uid, sh.shop_name, pp.platform AS plat, pp.external_product_id AS ext_pid`).
-		Joins(`JOIN product_publications pp ON pp.id = ps.publication_id AND pp.product_id = ? AND pp.deleted_at IS NULL`, productID).
+		Joins(`JOIN product_publications pp ON pp.id = ps.publication_id AND pp.product_id = ? AND pp.tenant_id=? AND pp.deleted_at IS NULL`, productID, tenantID).
 		Joins(`JOIN products p ON p.id = pp.product_id AND p.tenant_id = ? AND p.deleted_at IS NULL`, tenantID).
 		Joins(`JOIN shops sh ON sh.id = pp.shop_id AND sh.deleted_at IS NULL AND sh.tenant_id = ?`, tenantID)
+	if allowed != nil {
+		tx = tx.Where("pp.shop_id IN ?", repository.UUIDSet(tx, allowed))
+	}
+	tx = tx.Where("(ps.product_sku_id IS NULL OR EXISTS (SELECT 1 FROM product_skus sk WHERE sk.id=ps.product_sku_id AND sk.product_id=pp.product_id))")
 	if productSKUFilter != nil && *productSKUFilter != uuid.Nil {
 		tx = tx.Where("ps.product_sku_id = ?", *productSKUFilter)
 	}
@@ -272,6 +351,25 @@ func (s *Service) ListTasks(c *gin.Context, q ListQuery) (*ListTasksResult, erro
 	if s == nil || s.DB == nil {
 		return nil, fmt.Errorf("inventory: no db")
 	}
+	tid, err := adminperm.TenantIDFromGin(c)
+	if err != nil {
+		return nil, err
+	}
+	p, err := adminperm.LoadPrincipal(c, s.DB)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil || p.Disabled || p.SystemContext || p.TenantID != tid {
+		return nil, gorm.ErrRecordNotFound
+	}
+	return repository.ReadSnapshot(c.Request.Context(), s.DB, func(tx *gorm.DB) (*ListTasksResult, error) {
+		svc := *s
+		svc.DB = tx
+		return svc.listTasks(c.Request.Context(), tid, p.AllowedStoreIDs(), q)
+	})
+}
+
+func (s *Service) listTasks(ctx context.Context, tenant int64, allowed []uuid.UUID, q ListQuery) (*ListTasksResult, error) {
 	page := q.Page
 	ps := q.PageSize
 	if page < 1 {
@@ -280,12 +378,7 @@ func (s *Service) ListTasks(c *gin.Context, q ListQuery) (*ListTasksResult, erro
 	if ps < 1 || ps > 100 {
 		ps = 20
 	}
-	tx := s.DB.WithContext(c.Request.Context()).Model(&InventorySyncTask{})
-	if scoped, _, err := adminperm.ApplyTenantScope(c, tx); err != nil {
-		return nil, err
-	} else {
-		tx = scoped
-	}
+	tx := scopeSyncTasks(s.DB.WithContext(ctx), tenant, allowed)
 	if q.ProductID != nil && *q.ProductID != uuid.Nil {
 		tx = tx.Where("product_id = ?", *q.ProductID)
 	}
@@ -294,11 +387,6 @@ func (s *Service) ListTasks(c *gin.Context, q ListQuery) (*ListTasksResult, erro
 	}
 	if q.ShopID != nil && *q.ShopID != uuid.Nil {
 		tx = tx.Where("shop_id = ?", *q.ShopID)
-		if scoped, err := adminperm.ApplyStoreScope(c, s.DB, tx, "shop_id"); err != nil {
-			return nil, err
-		} else {
-			tx = scoped
-		}
 	}
 	if q.BatchID != nil && *q.BatchID != uuid.Nil {
 		tx = tx.Where("batch_id = ?", *q.BatchID)
@@ -319,32 +407,13 @@ func (s *Service) ListTasks(c *gin.Context, q ListQuery) (*ListTasksResult, erro
 	if err := tx.Count(&total).Error; err != nil {
 		return nil, err
 	}
-	offset := (page - 1) * ps
-	var rows []InventorySyncTask
-	if err := tx.Order("created_at DESC").Offset(offset).Limit(ps).Find(&rows).Error; err != nil {
-		return nil, err
-	}
-	ctx := c.Request.Context()
-	titleMap := map[uuid.UUID]string{}
-	items := make([]TaskDTO, 0, len(rows))
-	for _, t := range rows {
-		title := titleMap[t.ProductID]
-		if strings.TrimSpace(title) == "" {
-			var p product.Product
-			if err := s.DB.WithContext(ctx).First(&p, "id = ? AND tenant_id = ?", t.ProductID, t.TenantID).Error; err == nil {
-				title = p.Title
-				titleMap[t.ProductID] = title
-			}
+	items := []TaskDTO{}
+	if total > 0 && int64(page-1) <= (total-1)/int64(ps) {
+		var err error
+		items, err = s.taskPage(ctx, tx.Order("created_at DESC,id DESC").Offset((page-1)*ps).Limit(ps))
+		if err != nil {
+			return nil, err
 		}
-		skuHint := ""
-		if t.ProductSKUID != nil {
-			var sku product.ProductSKU
-			if err := s.DB.WithContext(ctx).Joins("JOIN products ON products.id = product_skus.product_id AND products.deleted_at IS NULL").
-				First(&sku, "product_skus.id = ? AND products.tenant_id = ?", *t.ProductSKUID, t.TenantID).Error; err == nil {
-				skuHint = sku.SKUCode
-			}
-		}
-		items = append(items, s.taskToDTO(ctx, &t, skuHint, title))
 	}
 	return &ListTasksResult{
 		Items:      items,
@@ -355,50 +424,48 @@ func (s *Service) ListTasks(c *gin.Context, q ListQuery) (*ListTasksResult, erro
 	}, nil
 }
 
-// retryInventorySyncTaskScoped retries with explicit tenant (internal/batch use).
-func (s *Service) retryInventorySyncTaskScoped(ctx context.Context, tenantID int64, taskID uuid.UUID, admin *uuid.UUID) (*TaskDTO, error) {
-	if s == nil || s.DB == nil {
-		return nil, fmt.Errorf("inventory: no db")
+// Retry requests operate on the exact failed attempt selected by the user.
+// Never move a concurrent winner's task to another batch, even if it failed again.
+const retryColumns = "id, tenant_id, shop_id, platform, status, batch_id, updated_at, lock_version, error_message, publication_sku_id, publication_id, product_id, product_sku_id, created_by"
+
+func claimSyncRetry(tx *gorm.DB, task InventorySyncTask, next *InventorySyncBatch) error {
+	if SyncNeedsReview(task.ErrorMessage) {
+		return fmt.Errorf("%s: verify platform stock", UnknownInventoryResult)
 	}
-	var task InventorySyncTask
-	if err := repository.FindByID(ctx, s.DB, &task, tenantID, taskID); err != nil {
-		return nil, err
+	if task.Status != StatusFailed {
+		return fmt.Errorf("only failed tasks can be retried")
 	}
-	if strings.TrimSpace(task.Status) != StatusFailed {
-		return nil, fmt.Errorf("only failed tasks can be retried")
+	q := tx.Model(&InventorySyncTask{}).
+		Where("tenant_id=? AND id=? AND shop_id=? AND status=? AND updated_at=? AND lock_version=?", task.TenantID, task.ID, task.ShopID, StatusFailed, task.UpdatedAt, task.LockVersion)
+	if task.BatchID == nil {
+		q = q.Where("batch_id IS NULL")
+	} else {
+		q = q.Where("batch_id=?", *task.BatchID)
 	}
-	reset := time.Now().UTC()
-	if err := repository.UpdateByID(ctx, s.DB, &InventorySyncTask{}, tenantID, taskID, map[string]any{
-		"status":        StatusPending,
-		"error_message": "",
-		"started_at":    nil,
-		"finished_at":   nil,
-		"output":        datatypes.JSON(nil),
-		"locked_by":     nil,
-		"locked_until":  nil,
-		"updated_at":    reset,
-	}); err != nil {
-		return nil, err
+	updates := map[string]any{
+		"status": StatusPending, "error_message": "", "started_at": nil, "finished_at": nil,
+		"lock_version": gorm.Expr("lock_version + 1"), "heartbeat_at": nil, "execution_id": nil, "locked_by": nil, "locked_until": nil, "updated_at": time.Now().UTC(),
 	}
-	if s.OpLog != nil {
-		_ = s.OpLog.WriteBackground(ctx, operationlog.WriteOpts{
-			AdminUserID: admin,
-			Action:      "inventory.sync.retry",
-			Resource:    "inventory_sync_task",
-			ResourceID:  taskID.String(),
-			Status:      "success",
-			Message:     fmt.Sprintf("taskId=%s shopId=%s platform=%s", taskID.String(), task.ShopID.String(), task.Platform),
-		})
+	if task.ErrorMessage != "" {
+		// Keep original provider output verbatim. For failures without output
+		// retain a bounded diagnostic, never a second copy of a provider body.
+		evidence, err := json.Marshal(map[string]any{"previousFailure": classifyInventoryError(task.ErrorMessage), "previousVersion": task.LockVersion, "previousBatchId": task.BatchID})
+		if err != nil {
+			return err
+		}
+		updates["output"] = gorm.Expr("COALESCE(output, ?)", string(evidence))
 	}
-	if err := s.enqueueOrRunInventoryTask(ctx, taskID); err != nil {
-		return nil, err
+	if next != nil {
+		updates["batch_id"], updates["batch_no"] = next.ID, next.BatchNo
 	}
-	var skuUUID uuid.UUID
-	if task.ProductSKUID != nil {
-		skuUUID = *task.ProductSKUID
+	result := q.Updates(updates)
+	if result.Error != nil {
+		return result.Error
 	}
-	out, err := s.GetDTO(ctx, tenantID, taskID, skuUUID, "")
-	return &out, err
+	if result.RowsAffected != 1 {
+		return fmt.Errorf("inventory task state changed")
+	}
+	return nil
 }
 
 // RetryInventorySyncTask resets a failed task to pending and enqueues / runs inline.
@@ -407,7 +474,27 @@ func (s *Service) RetryInventorySyncTask(c *gin.Context, taskID uuid.UUID, admin
 	if err != nil {
 		return nil, err
 	}
-	return s.retryInventorySyncTaskScoped(c.Request.Context(), tid, taskID, admin)
+	p, err := adminperm.LoadPrincipal(c, s.DB)
+	if err != nil {
+		return nil, err
+	}
+	if p == nil || p.Disabled || p.SystemContext || p.TenantID != tid {
+		return nil, gorm.ErrRecordNotFound
+	}
+	ctx := c.Request.Context()
+	allowed := p.OperableStoreIDs()
+	var found InventorySyncTask
+	if err := scopeSyncTasks(s.DB.WithContext(ctx), tid, allowed).Select(retryColumns).First(&found, "id=?", taskID).Error; err != nil {
+		return nil, err
+	}
+	if err := s.retryInventoryGroup(ctx, []InventorySyncTask{found}, nil, false, admin); err != nil {
+		return nil, err
+	}
+	out, err := s.readTask(ctx, tid, taskID, allowed)
+	if err != nil {
+		return nil, &committedSyncError{message: fmt.Sprintf("inventory task %s committed, refresh task list", taskID), cause: err}
+	}
+	return &out, nil
 }
 
 // RetryFailed requeues failed rows preserving Input snapshot.

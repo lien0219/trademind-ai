@@ -37,32 +37,43 @@ type ProductionCapabilityConfig struct {
 	AutomaticRetryEnabled        bool
 }
 
-func loadProductionCapabilityConfig(appEnv string) ProductionCapabilityConfig {
-	_ = appEnv
-	return ProductionCapabilityConfig{
-		CurrentAllowedLevel:          strings.ToUpper(strings.TrimSpace(firstNonEmpty(os.Getenv("P10_CURRENT_ALLOWED_LEVEL"), "L0"))),
-		OfflineOAuthEnabled:          envBool(os.Getenv("P10_OFFLINE_OAUTH_ENABLED"), false),
-		LocalCredentialKey:           strings.TrimSpace(os.Getenv("P10_LOCAL_CREDENTIAL_KEY")),
-		LocalCredentialKeyRef:        strings.TrimSpace(firstNonEmpty(os.Getenv("P10_LOCAL_CREDENTIAL_KEY_REF"), "local-development-v1")),
-		OAuthStateTTL:                time.Duration(atoiOrDefault(os.Getenv("P10_OAUTH_STATE_TTL_SECONDS"), 600)) * time.Second,
-		RedirectAllowlist:            splitCSV(os.Getenv("P10_OAUTH_REDIRECT_ALLOWLIST")),
-		DouyinAPIBaseURL:             strings.TrimRight(strings.TrimSpace(os.Getenv("P10_DOUYIN_API_BASE_URL")), "/"),
-		ProviderRequestTimeout:       time.Duration(atoiOrDefault(os.Getenv("P10_PROVIDER_REQUEST_TIMEOUT_SECONDS"), 30)) * time.Second,
-		ProviderConnectTimeout:       time.Duration(atoiOrDefault(os.Getenv("P10_PROVIDER_CONNECT_TIMEOUT_SECONDS"), 5)) * time.Second,
-		ProviderResponseHeaderTime:   time.Duration(atoiOrDefault(os.Getenv("P10_PROVIDER_RESPONSE_HEADER_TIMEOUT_SECONDS"), 15)) * time.Second,
-		ProviderMaxResponseBytes:     int64(atoiOrDefault(os.Getenv("P10_PROVIDER_MAX_RESPONSE_BYTES"), 2*1024*1024)),
-		ProviderConcurrency:          atoiOrDefault(os.Getenv("P10_PROVIDER_CONCURRENCY"), 2),
-		SKUPageSize:                  atoiOrDefault(os.Getenv("P10_SKU_PAGE_SIZE"), 50),
-		PaginationLimit:              atoiOrDefault(os.Getenv("P10_PAGINATION_LIMIT"), 100),
-		RealProviderEnabled:          envBool(os.Getenv("P10_REAL_PROVIDER_ENABLED"), false),
-		RealPlatformNetworkEnabled:   envBool(os.Getenv("P10_REAL_PLATFORM_NETWORK_ENABLED"), false),
-		RealCredentialsEnabled:       envBool(os.Getenv("P10_REAL_CREDENTIALS_ENABLED"), false),
-		RealInventoryReadEnabled:     envBool(os.Getenv("P10_REAL_INVENTORY_READ_ENABLED"), false),
-		RealProductDraftWriteEnabled: envBool(os.Getenv("P10_REAL_PRODUCT_DRAFT_WRITE_ENABLED"), false),
-		InventoryMutationEnabled:     envBool(os.Getenv("P10_INVENTORY_MUTATION_ENABLED"), false),
-		BackgroundWorkerEnabled:      envBool(os.Getenv("P10_BACKGROUND_WORKER_ENABLED"), false),
-		AutomaticRetryEnabled:        envBool(os.Getenv("P10_AUTOMATIC_RETRY_ENABLED"), false),
+// A deployment may still supply legacy P10 names. Reject ambiguous inputs
+// before validating the level and flags. Never include their values in errors.
+func loadProductionCapabilityConfig() (ProductionCapabilityConfig, error) {
+	var conflict error
+	read := func(name, legacy string) string {
+		current, old := strings.TrimSpace(os.Getenv(name)), strings.TrimSpace(os.Getenv(legacy))
+		if current != "" && old != "" && current != old && conflict == nil {
+			conflict = fmt.Errorf("%s: conflicting settings %s and %s", ErrCodeProductionBoundaryViolation, name, legacy)
+		}
+		return firstNonEmpty(current, old)
 	}
+	cfg := ProductionCapabilityConfig{
+		CurrentAllowedLevel:          strings.ToUpper(firstNonEmpty(read("PLATFORM_CAPABILITY_LEVEL", "P10_CURRENT_ALLOWED_LEVEL"), "L0")),
+		OfflineOAuthEnabled:          envBool(read("PLATFORM_OFFLINE_OAUTH_ENABLED", "P10_OFFLINE_OAUTH_ENABLED"), false),
+		LocalCredentialKey:           read("PLATFORM_LOCAL_CREDENTIAL_KEY", "P10_LOCAL_CREDENTIAL_KEY"),
+		LocalCredentialKeyRef:        firstNonEmpty(read("PLATFORM_LOCAL_CREDENTIAL_KEY_REF", "P10_LOCAL_CREDENTIAL_KEY_REF"), "local-development-v1"),
+		OAuthStateTTL:                time.Duration(atoiOrDefault(read("PLATFORM_OAUTH_STATE_TTL_SECONDS", "P10_OAUTH_STATE_TTL_SECONDS"), 600)) * time.Second,
+		RedirectAllowlist:            splitCSV(read("PLATFORM_OAUTH_REDIRECT_ALLOWLIST", "P10_OAUTH_REDIRECT_ALLOWLIST")),
+		DouyinAPIBaseURL:             strings.TrimRight(read("PLATFORM_DOUYIN_API_BASE_URL", "P10_DOUYIN_API_BASE_URL"), "/"),
+		ProviderRequestTimeout:       time.Duration(atoiOrDefault(read("PLATFORM_PROVIDER_REQUEST_TIMEOUT_SECONDS", "P10_PROVIDER_REQUEST_TIMEOUT_SECONDS"), 30)) * time.Second,
+		ProviderConnectTimeout:       time.Duration(atoiOrDefault(read("PLATFORM_PROVIDER_CONNECT_TIMEOUT_SECONDS", "P10_PROVIDER_CONNECT_TIMEOUT_SECONDS"), 5)) * time.Second,
+		ProviderResponseHeaderTime:   time.Duration(atoiOrDefault(read("PLATFORM_PROVIDER_RESPONSE_HEADER_TIMEOUT_SECONDS", "P10_PROVIDER_RESPONSE_HEADER_TIMEOUT_SECONDS"), 15)) * time.Second,
+		ProviderMaxResponseBytes:     int64(atoiOrDefault(read("PLATFORM_PROVIDER_MAX_RESPONSE_BYTES", "P10_PROVIDER_MAX_RESPONSE_BYTES"), 2*1024*1024)),
+		ProviderConcurrency:          atoiOrDefault(read("PLATFORM_PROVIDER_CONCURRENCY", "P10_PROVIDER_CONCURRENCY"), 2),
+		SKUPageSize:                  atoiOrDefault(read("PLATFORM_SKU_PAGE_SIZE", "P10_SKU_PAGE_SIZE"), 50),
+		PaginationLimit:              atoiOrDefault(read("PLATFORM_PAGINATION_LIMIT", "P10_PAGINATION_LIMIT"), 100),
+		RealProviderEnabled:          envBool(read("PLATFORM_REAL_PROVIDER_ENABLED", "P10_REAL_PROVIDER_ENABLED"), false),
+		RealPlatformNetworkEnabled:   envBool(read("PLATFORM_REAL_NETWORK_ENABLED", "P10_REAL_PLATFORM_NETWORK_ENABLED"), false),
+		RealCredentialsEnabled:       envBool(read("PLATFORM_REAL_CREDENTIALS_ENABLED", "P10_REAL_CREDENTIALS_ENABLED"), false),
+		RealInventoryReadEnabled:     envBool(read("PLATFORM_REAL_INVENTORY_READ_ENABLED", "P10_REAL_INVENTORY_READ_ENABLED"), false),
+		RealProductDraftWriteEnabled: envBool(read("PLATFORM_REAL_PRODUCT_DRAFT_WRITE_ENABLED", "P10_REAL_PRODUCT_DRAFT_WRITE_ENABLED"), false),
+		InventoryMutationEnabled:     envBool(read("PLATFORM_INVENTORY_MUTATION_ENABLED", "P10_INVENTORY_MUTATION_ENABLED"), false),
+		BackgroundWorkerEnabled:      envBool(read("PLATFORM_BACKGROUND_WORKER_ENABLED", "P10_BACKGROUND_WORKER_ENABLED"), false),
+		AutomaticRetryEnabled:        envBool(read("PLATFORM_AUTOMATIC_RETRY_ENABLED", "P10_AUTOMATIC_RETRY_ENABLED"), false),
+	}
+
+	return cfg, conflict
 }
 
 func (c ProductionCapabilityConfig) Validate(appEnv string) error {
@@ -136,7 +147,7 @@ func (c ProductionCapabilityConfig) Validate(appEnv string) error {
 	if c.DouyinAPIBaseURL != "" {
 		u, err := url.Parse(c.DouyinAPIBaseURL)
 		if err != nil || u.Scheme != "https" || !strings.EqualFold(u.Hostname(), "openapi-fxg.jinritemai.com") || (u.Port() != "" && u.Port() != "443") || u.User != nil || u.RawQuery != "" || u.Fragment != "" {
-			return fmt.Errorf("%s: P10_DOUYIN_API_BASE_URL must be a trusted HTTPS URL without userinfo", ErrCodeProductionBoundaryViolation)
+			return fmt.Errorf("%s: PLATFORM_DOUYIN_API_BASE_URL must be a trusted HTTPS URL without userinfo", ErrCodeProductionBoundaryViolation)
 		}
 	}
 	for _, raw := range c.RedirectAllowlist {

@@ -7,7 +7,6 @@ import (
 
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/modules/idempotency"
-	"gorm.io/gorm"
 )
 
 const errInventoryDeductInProgress = "INVENTORY_DEDUCT_IN_PROGRESS"
@@ -18,9 +17,7 @@ type deductAcquire struct {
 	Key      string
 }
 
-// deductCompletion is kept separate from the inventory transaction. The
-// idempotency record uses its own transaction, so completing it before the
-// ledger commit could leave a successful replay record without a stock fact.
+// deductCompletion records the immutable change to commit with the order line.
 type deductCompletion struct {
 	Job   *deductAcquire
 	LogID uuid.UUID
@@ -54,13 +51,21 @@ func (s *Service) acquireDeductLine(ctx context.Context, orderID uuid.UUID, orde
 	res, err := s.Idempotency.Acquire(ctx, idempotency.ScopeInventory, key, hash, owner, idempotency.DefaultLease)
 	decision, rec, _ := idempotency.Classify(res, err)
 	switch decision {
-	case idempotency.DecisionAlreadySucceeded:
-		return nil, res, nil
+	case idempotency.DecisionAlreadySucceeded, idempotency.DecisionRetryAllowed:
+		// Acquire reports an existing success via OpError, so res can be nil.
+		// Expiry alone does not grant a lease or invalidate a committed deduction.
+		if rec == nil || rec.Status != idempotency.StatusSucceeded {
+			return nil, nil, fmt.Errorf("%w: deduction claim unavailable", ErrOrderInventoryState)
+		}
+		return nil, &idempotency.AcquireResult{Replay: true, Record: rec, ResourceID: rec.ResourceID}, nil
 	case idempotency.DecisionInProgress:
 		return nil, res, fmt.Errorf("%s", errInventoryDeductInProgress)
 	case idempotency.DecisionKeyConflict, idempotency.DecisionPermanentFailure:
+		if rec == nil && err != nil {
+			return nil, nil, err
+		}
 		return nil, res, fmt.Errorf("INVENTORY_DEDUCT_KEY_CONFLICT")
-	case idempotency.DecisionAcquired, idempotency.DecisionRetryAllowed:
+	case idempotency.DecisionAcquired:
 		if rec == nil && res != nil {
 			rec = res.Record
 		}
@@ -84,41 +89,4 @@ func (s *Service) completeDeductLine(ctx context.Context, job *deductAcquire, ch
 		ResourceType:    "inventory_change_log",
 		ResourceID:      chgID.String(),
 	})
-}
-
-func (s *Service) failDeductLine(ctx context.Context, job *deductAcquire, code string, retryable bool) {
-	if s == nil || s.Idempotency == nil || job == nil {
-		return
-	}
-	_ = s.Idempotency.Fail(ctx, job.RecordID, job.Owner, code, retryable)
-}
-
-func (s *Service) resolveExistingDeductOutcome(ctx context.Context, tx *gorm.DB, orderItemID, skuID uuid.UUID) (deductLineOutcome, error) {
-	out := deductLineOutcome{skipped: true}
-	if tx == nil {
-		return out, fmt.Errorf("inventory: no db tx")
-	}
-	var hitSuccess int64
-	if err := tx.Model(&OrderInventoryEffect{}).
-		Where("order_item_id = ? AND product_sku_id = ? AND effect_type = ? AND status = ?", orderItemID, skuID, EffectTypeDeduct, InventoryEffectSuccess).
-		Count(&hitSuccess).Error; err != nil {
-		return out, err
-	}
-	if hitSuccess > 0 {
-		out.synced = true
-		out.skipped = false
-		return out, nil
-	}
-	var hitFailed int64
-	if err := tx.Model(&OrderInventoryEffect{}).
-		Where("order_item_id = ? AND product_sku_id = ? AND effect_type = ? AND status = ?", orderItemID, skuID, EffectTypeDeduct, InventoryEffectFailed).
-		Count(&hitFailed).Error; err != nil {
-		return out, err
-	}
-	if hitFailed > 0 {
-		out.failedInsufficient = true
-		out.skipped = false
-		return out, nil
-	}
-	return out, nil
 }

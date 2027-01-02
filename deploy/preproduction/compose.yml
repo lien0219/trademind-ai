@@ -34,7 +34,7 @@ services:
       retries: 12
 
   collector:
-    image: ${P10_COLLECTOR_IMAGE:?an immutable preproduction Collector image is required}
+    image: ${PREPRODUCTION_COLLECTOR_IMAGE:-${P10_COLLECTOR_IMAGE:?an immutable preproduction Collector image is required}}
     restart: unless-stopped
     init: true
     security_opt:
@@ -68,7 +68,7 @@ services:
       start_period: 40s
 
   backend:
-    image: ${P10_API_IMAGE:?an immutable preproduction API image is required}
+    image: ${PREPRODUCTION_API_IMAGE:-${P10_API_IMAGE:?an immutable preproduction API image is required}}
     restart: unless-stopped
     env_file:
       - ../../.env
@@ -76,7 +76,7 @@ services:
       APP_ENV: staging
       APP_HTTP_ADDR: ":8080"
       GIN_MODE: release
-      P10_ENVIRONMENT_PURPOSE: preproduction
+      PREPRODUCTION_ENVIRONMENT_PURPOSE: preproduction
       DB_DRIVER: postgres
       DB_HOST: postgres
       DB_PORT: 5432
@@ -104,10 +104,10 @@ services:
       start_period: 60s
 
   admin:
-    image: ${P10_ADMIN_IMAGE:?an immutable preproduction Admin image is required}
+    image: ${PREPRODUCTION_ADMIN_IMAGE:-${P10_ADMIN_IMAGE:?an immutable preproduction Admin image is required}}
     restart: unless-stopped
     ports:
-      - "127.0.0.1:${P10_ADMIN_BIND_PORT:-18000}:80"
+      - "127.0.0.1:${PREPRODUCTION_ADMIN_BIND_PORT:-${P10_ADMIN_BIND_PORT:-18000}}:80"
     networks: [preproduction, admin_ingress]
     depends_on:
       backend: { condition: service_healthy }

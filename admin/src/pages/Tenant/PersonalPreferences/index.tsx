@@ -70,11 +70,7 @@ export default function PersonalPreferencesPage(){
     if(e && typeof e==='object' && 'errorFields' in e)return;
     if(isTenantContextCurrent(context))message.error((e as Error)?.message||tr('保存失败，请刷新后重试'));
   }finally{mutationPending.current=false;setSaving(false)}};
-  return <TmPageContainer
-    title={tr("个人偏好")}
-    contentMaxWidth={960}
-    fluid={false}
-  >
+  return <TmPageContainer title={tr("个人偏好")}>
     <SectionCard className="tm-personal-preferences" bodyStyle={{paddingBlockStart:0}}>
       {error?<Alert className="tm-personal-preferences__error" type="error" message={error} action={<Button disabled={saving} onClick={()=>void load()}>{tr('重试')}</Button>}/>:null}
       {loading?<div className="tm-personal-preferences__loading"><Spin/></div>:snapshot?<Form form={form} layout="vertical" disabled={saving} aria-label={tr('个人偏好')}>

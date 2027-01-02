@@ -23,7 +23,18 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
 	"gorm.io/gorm"
+	"gorm.io/gorm/clause"
 )
+
+// Keep the second detail read aligned with mergeRecoveryExtra. No raw
+// vendor body is needed for these fields on PostgreSQL.
+func syncRecoveryProjection(db *gorm.DB) string {
+	if db.Dialector.Name() != "postgres" {
+		return "output"
+	}
+	return `jsonb_build_object('recoveryStatus',output->'recoveryStatus','userMessage',output->'userMessage',
+		'retryAttempts',output->'retryAttempts','lastErrorCode',output->'lastErrorCode','technicalCode',output->'technicalCode') AS output`
+}
 
 func adminFromGin(c *gin.Context) *uuid.UUID {
 	if v, ok := c.Get(ctxkey.AdminID); ok {
@@ -49,7 +60,10 @@ func (s *Service) unifiedOne(ctx context.Context, tenantID int64, taskType strin
 			return zero, err
 		}
 		pids := productIDsFromCollect(&row)
-		titles := s.batchProductTitles(ctx, pids)
+		titles, err := s.batchProductTitles(ctx, tenantID, pids)
+		if err != nil {
+			return zero, err
+		}
 		return mapCollectTask(&row, titles, ms, now), nil
 	case TaskTypeImage:
 		var row imagetask.ImageTask
@@ -60,44 +74,68 @@ func (s *Service) unifiedOne(ctx context.Context, tenantID int64, taskType strin
 		if row.ProductID != nil {
 			pids = append(pids, *row.ProductID)
 		}
-		titles := s.batchProductTitles(ctx, pids)
+		titles, err := s.batchProductTitles(ctx, tenantID, pids)
+		if err != nil {
+			return zero, err
+		}
 		return mapImageTask(&row, titles, ms, now), nil
 	case TaskTypeOrderSync:
 		var row ordersync.OrderSyncTask
-		if err := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
+		if err := syncListColumns(s.DB.WithContext(ctx), taskType).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
-		names := s.batchShopNames(ctx, []uuid.UUID{row.ShopID})
+		names, err := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
+		if err != nil {
+			return zero, err
+		}
 		return mapOrderSyncTask(&row, names, ms, now), nil
 	case TaskTypeCustomerMessageSync:
 		var row customersync.CustomerMessageSyncTask
 		if err := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
-		names := s.batchShopNames(ctx, []uuid.UUID{row.ShopID})
+		names, err := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
+		if err != nil {
+			return zero, err
+		}
 		return mapCustomerMessageSyncTask(&row, names, ms, now), nil
 	case TaskTypeProductPublish:
 		var row productpublish.ProductPublishTask
 		if err := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
-		names := s.batchShopNames(ctx, []uuid.UUID{row.ShopID})
-		titles := s.batchProductTitles(ctx, []uuid.UUID{row.ProductID})
+		names, err := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
+		if err != nil {
+			return zero, err
+		}
+		titles, err := s.batchProductTitles(ctx, tenantID, []uuid.UUID{row.ProductID})
+		if err != nil {
+			return zero, err
+		}
 		return mapProductPublishTask(&row, names, titles, ms, now), nil
 	case TaskTypeInventorySync:
 		var row inventory.InventorySyncTask
-		if err := s.DB.WithContext(ctx).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
+		if err := syncListColumns(s.DB.WithContext(ctx), taskType).Where("id = ? AND tenant_id = ?", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
-		names := s.batchShopNames(ctx, []uuid.UUID{row.ShopID})
-		titles := s.batchProductTitles(ctx, []uuid.UUID{row.ProductID})
+		names, err := s.batchShopNames(ctx, tenantID, []uuid.UUID{row.ShopID})
+		if err != nil {
+			return zero, err
+		}
+		titles, err := s.batchProductTitles(ctx, tenantID, []uuid.UUID{row.ProductID})
+		if err != nil {
+			return zero, err
+		}
 		return mapInventorySyncTask(&row, names, titles, ms, now), nil
 	case TaskTypeAIText:
 		var row aiproducttext.AIProductTextItem
 		if err := s.DB.WithContext(ctx).Where("id = ? AND product_id IN (SELECT id FROM products WHERE tenant_id = ? AND deleted_at IS NULL)", id, tenantID).First(&row).Error; err != nil {
 			return zero, err
 		}
-		titles := s.batchProductTitles(ctx, []uuid.UUID{row.ProductID})
+		titles, err := s.batchProductTitles(ctx, tenantID, []uuid.UUID{row.ProductID})
+		if err != nil {
+			return zero, err
+		}
 		dto := mapAIProductTextItem(&row, titles, ms, now)
 		dto.TenantID = tenantID
 		return dto, nil
@@ -107,13 +145,16 @@ func (s *Service) unifiedOne(ctx context.Context, tenantID int64, taskType strin
 			return zero, err
 		}
 		prodIDs := []uuid.UUID{row.ProductID}
-		titles := s.batchProductTitles(ctx, prodIDs)
+		titles, err := s.batchProductTitles(ctx, tenantID, prodIDs)
+		if err != nil {
+			return zero, err
+		}
 		dto := mapAIProductImageItem(&row, titles, ms, now)
 		dto.TenantID = tenantID
 		return dto, nil
 	case TaskTypeCustomerFailure:
 		var row customerchat.CustomerFailureEvent
-		if err := s.DB.WithContext(ctx).Where("id = ? AND conversation_id IN (SELECT id FROM customer_conversations WHERE tenant_id = ?)", id, tenantID).First(&row).Error; err != nil {
+		if err := customerFailureScope(s.DB.WithContext(ctx), ListFailureParams{TenantID: tenantID}).Where("id=?", id).First(&row).Error; err != nil {
 			return zero, err
 		}
 		dto := mapCustomerFailureEvent(&row, ms, now)
@@ -203,12 +244,14 @@ func (s *Service) GetFailureDetail(c *gin.Context, taskTypeRaw string, id uuid.U
 		}
 	case TaskTypeOrderSync:
 		var row ordersync.OrderSyncTask
-		if err := s.DB.WithContext(ctx).First(&row, "id = ?", id).Error; err == nil {
-			out.Extra["mode"] = row.Mode
-			out.Extra["successCount"] = row.SuccessCount
-			out.Extra["failedCount"] = row.FailedCount
-			mergeRecoveryExtra(out.Extra, row.Output)
+		if err := s.DB.WithContext(ctx).Select("mode,success_count,failed_count,"+syncRecoveryProjection(s.DB)).
+			Where("id=? AND tenant_id=? AND shop_id=? AND lock_version=? AND status=?", id, tenantID, base.ShopID, base.LeaseVersion, base.Status).First(&row).Error; err != nil {
+			return nil, err
 		}
+		out.Extra["mode"] = row.Mode
+		out.Extra["successCount"] = row.SuccessCount
+		out.Extra["failedCount"] = row.FailedCount
+		mergeRecoveryExtra(out.Extra, row.Output)
 	case TaskTypeCustomerMessageSync:
 		var row customersync.CustomerMessageSyncTask
 		if err := s.DB.WithContext(ctx).First(&row, "id = ?", id).Error; err == nil {
@@ -223,19 +266,30 @@ func (s *Service) GetFailureDetail(c *gin.Context, taskTypeRaw string, id uuid.U
 			out.Extra["platform"] = row.Platform
 			mergeRecoveryExtra(out.Extra, row.Output)
 			var pub productpublish.ProductPublication
-			if err := s.DB.WithContext(ctx).Where("publish_task_id = ?", id).Take(&pub).Error; err == nil {
+			if err := s.DB.WithContext(ctx).Where("publish_task_id = ? AND tenant_id=?", id, tenantID).Take(&pub).Error; err == nil {
 				out.Extra["externalProductId"] = truncateRunes(pub.ExternalProductID, 256)
 			}
 		}
 	case TaskTypeInventorySync:
 		var row inventory.InventorySyncTask
-		if err := s.DB.WithContext(ctx).First(&row, "id = ?", id).Error; err == nil {
-			out.Extra["targetStock"] = row.TargetStock
-			out.Extra["productId"] = row.ProductID.String()
+		columns := "target_stock,product_id,batch_id,product_sku_id"
+		includeRecovery := !base.ManualReviewRequired && base.Status != inventory.StatusPending && base.Status != inventory.StatusRunning
+		if includeRecovery {
+			columns += "," + syncRecoveryProjection(s.DB)
+		}
+		if err := s.DB.WithContext(ctx).Select(columns).Where("id=? AND tenant_id=? AND shop_id=? AND lock_version=? AND status=?", id, tenantID, base.ShopID, base.LeaseVersion, base.Status).First(&row).Error; err != nil {
+			return nil, err
+		}
+		out.Extra["targetStock"] = row.TargetStock
+		out.Extra["productId"] = row.ProductID.String()
+		if row.BatchID != nil {
+			out.Extra["batchId"] = row.BatchID.String()
+		}
+		if includeRecovery {
 			mergeRecoveryExtra(out.Extra, row.Output)
-			if row.ProductSKUID != nil {
-				out.Extra["productSkuId"] = row.ProductSKUID.String()
-			}
+		}
+		if row.ProductSKUID != nil {
+			out.Extra["productSkuId"] = row.ProductSKUID.String()
 		}
 	case TaskTypeAIText:
 		var row aiproducttext.AIProductTextItem
@@ -255,12 +309,12 @@ func (s *Service) GetFailureDetail(c *gin.Context, taskTypeRaw string, id uuid.U
 	return out, nil
 }
 
-func (s *Service) deleteFailureMarks(ctx context.Context, tenantID int64, taskType, sourceID string) error {
+func (s *Service) deleteFailureMarks(ctx context.Context, tenantID int64, taskType, sourceID string, before time.Time) error {
 	if s == nil || s.DB == nil {
 		return fmt.Errorf("taskcenter: no db")
 	}
 	return s.DB.WithContext(ctx).
-		Where("tenant_id = ? AND task_type = ? AND source_id = ?", tenantID, taskType, sourceID).
+		Where("tenant_id = ? AND task_type = ? AND source_id = ? AND updated_at <= ?", tenantID, taskType, sourceID, before).
 		Delete(&TaskFailureMark{}).Error
 }
 
@@ -279,30 +333,12 @@ func upsertFailureMarkTx(tx *gorm.DB, tenantID int64, taskType, sourceID, source
 	}
 	remark = truncateRunes(strings.TrimSpace(remark), 2000)
 	now := time.Now().UTC()
-	var cur TaskFailureMark
-	err := tx.
-		Where("tenant_id = ? AND task_type = ? AND source_id = ? AND mark_type = ?", tenantID, taskType, sourceID, markType).
-		First(&cur).Error
-	if errors.Is(err, gorm.ErrRecordNotFound) {
-		m := TaskFailureMark{
-			TenantID:    tenantID,
-			TaskType:    taskType,
-			SourceID:    sourceID,
-			SourceTable: sourceTable,
-			MarkType:    markType,
-			Remark:      remark,
-			CreatedBy:   admin,
-		}
-		m.CreatedAt = now
-		m.UpdatedAt = now
-		return tx.Create(&m).Error
-	}
-	if err != nil {
-		return err
-	}
-	return tx.Model(&TaskFailureMark{}).
-		Where("id = ?", cur.ID).
-		Updates(map[string]any{"remark": remark, "updated_at": now, "created_by": admin}).Error
+	m := TaskFailureMark{TenantID: tenantID, TaskType: taskType, SourceID: sourceID, SourceTable: sourceTable, MarkType: markType, Remark: remark, CreatedBy: admin}
+	m.CreatedAt, m.UpdatedAt = now, now
+	return tx.Clauses(clause.OnConflict{
+		Columns:   []clause.Column{{Name: "tenant_id"}, {Name: "task_type"}, {Name: "source_id"}, {Name: "mark_type"}},
+		DoUpdates: clause.AssignmentColumns([]string{"remark", "updated_at", "created_by"}),
+	}).Create(&m).Error
 }
 
 // RetryFailure dispatches retry to owning module then clears marks and writes audit.
@@ -319,7 +355,8 @@ func (s *Service) RetryFailure(c *gin.Context, taskTypeRaw string, id uuid.UUID)
 		return err
 	}
 	admin := adminFromGin(c)
-	base, err := s.unifiedOne(c.Request.Context(), tenantID, taskType, id, time.Now().UTC())
+	requestedAt := time.Now().UTC()
+	base, err := s.unifiedOne(c.Request.Context(), tenantID, taskType, id, requestedAt)
 	if err != nil {
 		return err
 	}
@@ -344,7 +381,7 @@ func (s *Service) RetryFailure(c *gin.Context, taskTypeRaw string, id uuid.UUID)
 		failedAudit := auditOpts
 		failedAudit.Action = "task_center.retry.completed"
 		failedAudit.Status = "failed"
-		failedAudit.Message = truncateRunes(fmt.Sprintf("taskType=%s id=%s error=%s", taskType, id.String(), err.Error()), 1000)
+		// Keep the task reference and outcome. Provider errors can contain request data.
 		if auditErr := s.writeRequiredAudit(c, failedAudit); auditErr != nil {
 			err = errors.Join(err, auditErr)
 		}
@@ -384,6 +421,9 @@ func (s *Service) RetryFailure(c *gin.Context, taskTypeRaw string, id uuid.UUID)
 			return fmt.Errorf("inventory sync unavailable")
 		}
 		_, execErr = s.Inventory.RetryFailed(c, id, admin)
+		if execErr != nil && !errors.Is(execErr, gorm.ErrRecordNotFound) {
+			return errors.New(inventory.SyncDispatchMessage(execErr))
+		}
 	case TaskTypeAIText:
 		if s.AIProductText == nil {
 			return fmt.Errorf("ai product text unavailable")
@@ -398,7 +438,7 @@ func (s *Service) RetryFailure(c *gin.Context, taskTypeRaw string, id uuid.UUID)
 	if execErr != nil {
 		return execErr
 	}
-	if err := s.deleteFailureMarks(c.Request.Context(), tenantID, taskType, id.String()); err != nil {
+	if err := s.deleteFailureMarks(c.Request.Context(), tenantID, taskType, id.String(), requestedAt); err != nil {
 		return err
 	}
 	completedAudit := auditOpts
@@ -417,6 +457,7 @@ func (s *Service) BatchRetryFailure(c *gin.Context, req BatchRetryRequest) Batch
 		}
 		return out
 	}
+	seen := make(map[string]bool, len(req.Items))
 	for _, it := range req.Items {
 		id, err := uuid.Parse(strings.TrimSpace(it.ID))
 		if err != nil {
@@ -430,6 +471,13 @@ func (s *Service) BatchRetryFailure(c *gin.Context, req BatchRetryRequest) Batch
 			out.FailedCount++
 			continue
 		}
+		key := tt + "/" + id.String()
+		if seen[key] {
+			out.Results = append(out.Results, BatchRetryOneResult{TaskType: tt, ID: id.String(), OK: false, Error: "duplicate task in retry request"})
+			out.FailedCount++
+			continue
+		}
+		seen[key] = true
 		if err := s.RetryFailure(c, tt, id); err != nil {
 			out.Results = append(out.Results, BatchRetryOneResult{TaskType: tt, ID: id.String(), OK: false, Error: err.Error()})
 			out.FailedCount++
@@ -455,6 +503,12 @@ func sourceTableForType(taskType string) string {
 		return SourceTableProductPublishTasks
 	case TaskTypeInventorySync:
 		return SourceTableInventorySyncTasks
+	case TaskTypeAIText:
+		return SourceTableAIProductTextItems
+	case TaskTypeAIImage:
+		return SourceTableAIProductImageItems
+	case TaskTypeCustomerFailure:
+		return SourceTableCustomerFailureEvents
 	default:
 		return "unknown"
 	}

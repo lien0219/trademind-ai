@@ -146,7 +146,7 @@ func (f *cashFacts) verifiedRefund(row ReconciliationRow, now time.Time) (int64,
 	return total, true
 }
 
-func receivableFor(row ReconciliationRow, facts []Transaction, cash *cashFacts, entries []ReceiptEntry, now time.Time) Receivable {
+func receivableFor(ctx context.Context, row ReconciliationRow, facts []Transaction, cash *cashFacts, entries []ReceiptEntry, now time.Time) Receivable {
 	blocked := Receivable{ReconciliationRow: row, State: "blocked"}
 	if row.Status != StatusMatched || row.OrderID == nil || row.SettlementAmountMinor == nil || *row.SettlementAmountMinor < 0 ||
 		row.OrderGrossMinor == nil || !validCurrency(row.Currency) || row.FirstSettledAt.IsZero() || row.LastSettledAt.After(now) {
@@ -168,7 +168,7 @@ func receivableFor(row ReconciliationRow, facts []Transaction, cash *cashFacts, 
 		return blocked
 	}
 	result := Receivable{ReconciliationRow: row, Refund: &refund, basis: basis}
-	if !result.replay(entries, now) {
+	if !result.replay(ctx, entries, now) {
 		return blocked
 	}
 	return result
@@ -200,16 +200,16 @@ func readReceivables(ctx context.Context, tx *gorm.DB, tenant int64, groups []gr
 		}
 	}
 	var entries []ReceiptEntry
-	if err := tx.Where("tenant_id=? AND reconciliation_id IN ?", tenant, ids).Order("sequence").Find(&entries).Error; err != nil {
+	entryQuery := tx.Where("tenant_id=? AND reconciliation_id IN ?", tenant, ids)
+	if len(ids) > 1 {
+		entryQuery = entryQuery.Order("reconciliation_id")
+	}
+	if err := entryQuery.Order("sequence").Find(&entries).Error; err != nil {
 		return nil, err
 	}
-	ledger := map[uuid.UUID][]ReceiptEntry{}
+	ledger := groupReceiptEntryRows(entries)
 	transactions := map[uuid.UUID][]Transaction{}
 	local := map[uuid.UUID][]orderFact{}
-	for _, e := range entries {
-		e.CreatedAt, e.UpdatedAt = e.CreatedAt.UTC(), e.UpdatedAt.UTC()
-		ledger[e.ReconciliationID] = append(ledger[e.ReconciliationID], e)
-	}
 	for _, t := range facts {
 		t.CreatedAt, t.UpdatedAt, t.SettledAt = t.CreatedAt.UTC(), t.UpdatedAt.UTC(), t.SettledAt.UTC()
 		transactions[t.ReconciliationID] = append(transactions[t.ReconciliationID], t)
@@ -229,9 +229,28 @@ func readReceivables(ctx context.Context, tx *gorm.DB, tenant int64, groups []gr
 		if row.OrderID != nil && g.ShopPlatform != "" && strings.EqualFold(g.ShopPlatform, row.Platform) {
 			evidence = cash[*row.OrderID]
 		}
-		rows = append(rows, receivableFor(row, transactions[g.ID], evidence, ledger[g.ID], now))
+		rows = append(rows, receivableFor(ctx, row, transactions[g.ID], evidence, ledger[g.ID], now))
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
 	}
 	return rows, nil
+}
+
+// Rows are ordered by reconciliation_id, sequence. Appending to one
+// ledger must never overwrite the next group's evidence.
+func groupReceiptEntryRows(entries []ReceiptEntry) map[uuid.UUID][]ReceiptEntry {
+	ledger := make(map[uuid.UUID][]ReceiptEntry)
+	start := 0
+	for i := range entries {
+		e := &entries[i]
+		e.CreatedAt, e.UpdatedAt = e.CreatedAt.UTC(), e.UpdatedAt.UTC()
+		if i+1 == len(entries) || entries[i+1].ReconciliationID != e.ReconciliationID {
+			ledger[e.ReconciliationID] = entries[start : i+1 : i+1]
+			start = i + 1
+		}
+	}
+	return ledger
 }
 
 func (s *Service) Receivables(ctx context.Context, tenant int64, scope Scope, q ReceivableQuery) (*ReceivableReport, error) {
@@ -242,6 +261,15 @@ func (s *Service) Receivables(ctx context.Context, tenant int64, scope Scope, q 
 	defer cancel()
 	out := &ReceivableReport{Rows: []Receivable{}, Forecast: cashplan.Plan{}, AllStores: !scope.RestrictStoreScope && q.ShopID == nil && q.ID == uuid.Nil}
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
+		// Fix the UTC day before paging through the repeatable-read snapshot.
+		if s.Clock == nil && tx.Dialector.Name() == "postgres" {
+			if err := tx.Raw("SELECT statement_timestamp()").Scan(&out.AsOf).Error; err != nil {
+				return err
+			}
+			out.AsOf = out.AsOf.UTC()
+		} else {
+			out.AsOf = s.now()
+		}
 		repo := repository{db: tx}
 		var groups []groupFact
 		if q.ID != uuid.Nil {
@@ -267,7 +295,6 @@ func (s *Service) Receivables(ctx context.Context, tenant int64, scope Scope, q 
 				return ErrConflict
 			}
 		}
-		out.AsOf = s.now()
 		out.Total = len(groups)
 		for first := 0; first < len(groups); first += 200 {
 			rows, err := readReceivables(ctx, tx, tenant, groups[first:min(first+200, len(groups))], out.AsOf, false)
@@ -324,15 +351,29 @@ func (s *Service) RecordReceipt(ctx context.Context, tenant int64, scope Scope, 
 			return gorm.ErrRecordNotFound
 		}
 		var prior ReceiptEntry
-		found := tx.Where("tenant_id=? AND idempotency_key=?", tenant, in.IdempotencyKey).Limit(1).Find(&prior)
+		found := tx.Select("id", "reconciliation_id", "sequence").Where("tenant_id=? AND idempotency_key=?", tenant, in.IdempotencyKey).Limit(1).Find(&prior)
 		if found.Error != nil {
 			return found.Error
 		}
 		if found.RowsAffected != 0 {
-			if !prior.valid() || prior.CommandHash != receiptDigest(tenant, id, actor, in, prior.Basis, prior.Net) {
+			// The v1 command digest does not cover the stored order, sequence or time.
+			if prior.ID == uuid.Nil || prior.Sequence < 1 || prior.ReconciliationID != id {
 				return ErrConflict
 			}
-			result = prior
+			// Check the stored order and sequence against the scoped chain.
+			// A later review or reversal does not invalidate the original entry.
+			rows, err := readReceivables(ctx, tx, tenant, []groupFact{*group}, s.now(), true)
+			if err != nil {
+				return err
+			}
+			if len(rows) != 1 || prior.Sequence > len(rows[0].Entries) || rows[0].Entries[prior.Sequence-1].ID != prior.ID {
+				return ErrConflict
+			}
+			result = rows[0].Entries[prior.Sequence-1]
+			if result.OrderID == uuid.Nil || result.ActorID != actor || result.IdempotencyKey != in.IdempotencyKey ||
+				result.CommandHash != receiptDigest(tenant, id, actor, in, result.Basis, result.Net) {
+				return ErrConflict
+			}
 			return nil
 		}
 		rows, err := readReceivables(ctx, tx, tenant, []groupFact{*group}, s.now(), true)
@@ -366,7 +407,10 @@ func (s *Service) RecordReceipt(ctx context.Context, tenant int64, scope Scope, 
 			CommandHash: receiptDigest(tenant, id, actor, in, r.basis, net)}
 		result.ID = uuid.New()
 		result.CreatedAt = s.now()
-		if !r.replay(append(r.Entries, result), result.CreatedAt) {
+		if !r.replay(ctx, append(r.Entries, result), result.CreatedAt) {
+			if err := ctx.Err(); err != nil {
+				return err
+			}
 			return ErrConflict
 		}
 		saved := tx.Clauses(clause.OnConflict{DoNothing: true}).Create(&result)

@@ -75,7 +75,7 @@ func (s *Service) storageProductionItem(ctx context.Context) Item {
 		Title:       "Storage 生产边界",
 		SettingsURL: "/settings/storage",
 	}
-	st, err := s.Settings.PlainByGroup(ctx, 0, "storage")
+	st, err := s.group(ctx, "storage")
 	if err != nil {
 		it.Status = StatusConfigError
 		return it

@@ -1,4 +1,5 @@
 import SettingsMessage from '../SettingsMessage';
+import { useSettingsRead } from '../useSettingsRead';
 import { tr, trFormat } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { ApiOutlined, LinkOutlined, ReloadOutlined, SafetyCertificateOutlined, SaveOutlined, SyncOutlined } from '@ant-design/icons';
@@ -327,28 +328,15 @@ function DouyinPreflightPanel() {
   useLanguage();
   const [running, setRunning] = useState(false);
   const [liveTest, setLiveTest] = useState(false);
-  const [result, setResult] = useState<DouyinPreflightResult | null>(null);
-
-  const loadLatest = useCallback(async () => {
-    try {
-      const res = await getDouyinProductionPreflightLatest();
-      if (res && 'checks' in res && Array.isArray(res.checks)) {
-        setResult(res);
-      }
-    } catch {
-      /* ignore */
-    }
-  }, []);
-
-  useEffect(() => {
-    void loadLatest();
-  }, [loadLatest]);
+  const { data: latest, loading, failed, reload } = useSettingsRead(getDouyinProductionPreflightLatest);
+  const [runResult, setRunResult] = useState<DouyinPreflightResult | null>(null);
+  const result = runResult ?? (latest && 'checks' in latest && Array.isArray(latest.checks) ? latest : null);
 
   const run = useCallback(async () => {
     setRunning(true);
     try {
       const res = await runDouyinProductionPreflight(liveTest);
-      setResult(res);
+      setRunResult(res);
       if (res.status === 'passed') {
         message.success(tr("生产预检全部通过"));
       } else if (res.status === 'warning') {
@@ -366,7 +354,7 @@ function DouyinPreflightPanel() {
   return (
     <SectionCard title={tr("抖店生产预检")} extra={result?.checkedAt ? trFormat("最近：{value0}", { value0: result.checkedAt }) : undefined}>
       <Space direction="vertical" size={12} style={{ width: '100%' }}>
-        <DouyinE2EPrecheckBanner blockedByCredentials={result?.blockedByRealCredentials ?? true} compact />
+        <DouyinE2EPrecheckBanner blockedByCredentials={result?.blockedByRealCredentials === true} compact />
         <StoragePublicUrlBanner
           missing={
             result?.checks?.some(
@@ -378,18 +366,12 @@ function DouyinPreflightPanel() {
         <Space wrap>
           <Button type="primary" icon={<SafetyCertificateOutlined />} loading={running} onClick={() => void run()}>{tr("运行生产预检")}</Button>
           <Button onClick={() => window.open('/docs/DOUYIN_E2E_PRECHECK_GUIDE.md', '_blank')}>{tr("查看上线准备清单")}</Button>
-          <Switch checked={liveTest} onChange={setLiveTest} /> <Text type="secondary">{tr("包含真实访问令牌刷新联调（需已授权店铺）")}</Text>
+          <Switch checked={liveTest} onChange={setLiveTest} aria-label={tr('测试真实店铺连接')} />
+          <Text type="secondary">{tr('测试真实店铺连接时会刷新已授权店铺的访问令牌。')}</Text>
         </Space>
-        {result?.blockedByRealCredentials ? (
-          <Alert
-            showIcon
-            type="info"
-            message={tr("当前未配置抖店真实凭证，只能完成本地配置检查，不能调用真实平台。")}
-          />
-        ) : null}
         {result ? (
           <>
-            <Space>
+            <Space wrap>
               <Text strong>{tr("总体结果")}</Text>
               {preflightOverallTag(result.status)}
               <Text type="secondary">{trFormat("通过 {value0} · 警告 {value1} · 未通过 {value2}", { value0: result.passedCount, value1: result.warningCount, value2: result.failedCount })}</Text>
@@ -399,15 +381,15 @@ function DouyinPreflightPanel() {
               items={result.checks.map((c: PreflightCheckItem) => ({
                 key: c.key,
                 label: (
-                  <Space>
+                  <Space wrap>
                     {preflightOverallTag(c.status)}
-                    <span>{c.title}</span>
+                    <span>{tr(c.title)}</span>
                   </Space>
                 ),
                 children: (
                   <Space direction="vertical" size={8} style={{ width: '100%' }}>
-                    <Text>{c.message}</Text>
-                    {c.suggestion ? <Text type="secondary">{trFormat("建议：{value0}", { value0: c.suggestion })}</Text> : null}
+                    <Text>{tr(c.message)}</Text>
+                    {c.suggestion ? <Text type="secondary">{trFormat("建议：{value0}", { value0: tr(c.suggestion) })}</Text> : null}
                     {c.technicalDetails && Object.keys(c.technicalDetails).length > 0 ? (
                       <TechnicalDetails label={tr("技术详情")}>
                         <pre style={{ margin: 0, fontSize: 12 }}>{JSON.stringify(c.technicalDetails, null, 2)}</pre>
@@ -418,8 +400,17 @@ function DouyinPreflightPanel() {
               }))}
             />
           </>
+        ) : loading || running ? (
+          <Spin size="small" />
+        ) : failed ? (
+          <Alert
+            type="error"
+            showIcon
+            message={tr('无法读取最近的预检结果')}
+            action={<Button size="small" onClick={() => void reload()}>{tr('重试')}</Button>}
+          />
         ) : (
-          <Alert showIcon type="info" message={tr("尚未运行预检，点击上方按钮开始检查")} />
+          <Alert showIcon type="info" message={tr('暂无预检记录')} />
         )}
       </Space>
     </SectionCard>

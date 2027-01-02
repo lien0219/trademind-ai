@@ -96,7 +96,14 @@ func signedPOSTForm(ctx context.Context, cfg RuntimeConfig, restBase, apiPath, a
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	limit := int64(4 << 20)
+	if apiPath == PathProductPriceQuantityUpdate {
+		limit++
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if len(b) > 4<<20 {
+		return nil, resp.StatusCode, platformp.ErrInventoryUnconfirmed
+	}
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}

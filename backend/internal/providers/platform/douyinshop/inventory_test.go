@@ -252,3 +252,30 @@ func TestInventorySyncLogsDoNotLeakSecrets(t *testing.T) {
 		t.Fatal("token leaked into safe log")
 	}
 }
+
+func TestStockWriteNeverRetriesUnconfirmedResponse(t *testing.T) {
+	for _, tc := range []struct {
+		status int
+		body   string
+	}{
+		{502, ""}, {202, `{"code":10000,"data":{}}`}, {200, ""}, {200, "{"}, {200, `{"data":{}}`},
+		{200, `{"code":10000,"data":{"sku_id":"other"}}`},
+		{200, `{"code":10000,"sku_id":"other","data":{"sku_id":"1"}}`},
+		{200, `{"code":90001,"msg":"missing access_token in receipt"}`},
+		{200, `{"code":10000,"data":{"stock_num":7}}`},
+		{200, `{"code":10000,"data":{"success":false}}`},
+		{200, `{"code":90001,"msg":"could not generate a receipt"}`},
+		{200, `{"code":90001,"msg":"rate limit","data":{"stock_num":5}}`},
+	} {
+		calls := 0
+		client := &Client{Config: testInventoryRuntimeConfig(), AccessToken: "stub", HTTP: roundTripFunc(func(*http.Request) (*http.Response, error) {
+			calls++
+			return &http.Response{StatusCode: tc.status, Body: io.NopCloser(strings.NewReader(tc.body)), Header: http.Header{}}, nil
+		})}
+		err := client.Do(t.Context(), MethodSKUSyncStock, map[string]any{"sku_id": "1", "product_id": "2", "stock_num": 5}, &map[string]any{})
+		var de *Error
+		if !AsError(err, &de) || !de.UnknownResult || calls != 1 {
+			t.Fatalf("status %d calls %d err %v", tc.status, calls, err)
+		}
+	}
+}

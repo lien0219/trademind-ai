@@ -65,11 +65,10 @@ func (WarehouseSKUPlacement) TableName() string { return "warehouse_sku_placemen
 
 // Available returns stock that may be promised to an order or marketplace.
 func (b WarehouseStockBalance) Available() int {
-	available := b.OnHand - b.Reserved - b.Damaged
-	if available < 0 {
+	if b.Reserved < 0 || b.Damaged < 0 || b.OnHand <= b.Reserved || b.OnHand-b.Reserved <= b.Damaged {
 		return 0
 	}
-	return available
+	return b.OnHand - b.Reserved - b.Damaged
 }
 
 // InventoryMovement is an append-only warehouse stock fact.

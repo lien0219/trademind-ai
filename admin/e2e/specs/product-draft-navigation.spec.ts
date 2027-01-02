@@ -31,12 +31,17 @@ test.describe('@product-draft 商品详情导航', () => {
   });
 
   test('keeps the detail overview concise without duplicate module chrome', async ({ page }) => {
+    let providerReads = 0;
+    page.on('request', (request) => {
+      if (new URL(request.url()).pathname === '/api/v1/image/providers') providerReads++;
+    });
     const detail = new ProductDraftDetailPage(page);
     await detail.goto('basic');
 
     await expect(page.getByText('商品运营进度', { exact: true })).toHaveCount(1);
     await expect(page.getByText('当前模块', { exact: true })).toHaveCount(0);
     await expect(page.getByText('状态操作', { exact: true })).toHaveCount(0);
+    expect(providerReads).toBe(0);
     await expect(page.getByText('危险操作', { exact: true })).toHaveCount(0);
   });
 

@@ -13,6 +13,7 @@ import { Alert, Button, Card, Col, Row, Select, Space, Spin, Statistic, Tag } fr
 import { useEffect, useState } from 'react';
 
 const HUB_QUERY_KEYS = ['platform', 'shopId', 'source'] as const;
+const summaryColumn = { xs: 24, sm: 12, md: 8, xxl: 4 };
 
 export default function CustomerHubPage() {
   useLanguage();
@@ -94,27 +95,27 @@ export default function CustomerHubPage() {
         {data ? (
           <>
             <Row gutter={[16, 16]}>
-              <Col xs={24} sm={12} md={8} lg={6}>
+              <Col {...summaryColumn}>
                 <Card hoverable onClick={() => history.push(buildConversationLink('replyStatus=pending'))}>
                   <Statistic title={tr("待回复会话")} value={data.pendingReplyCount} />
                 </Card>
               </Col>
-              <Col xs={24} sm={12} md={8} lg={6}>
+              <Col {...summaryColumn}>
                 <Card>
                   <Statistic title={tr("今日新消息")} value={data.todayNewMessages} />
                 </Card>
               </Col>
-              <Col xs={24} sm={12} md={8} lg={6}>
+              <Col {...summaryColumn}>
                 <Card hoverable onClick={() => history.push(buildConversationLink('aiSuggestionStatus=pending'))}>
                   <Statistic title={tr("AI 建议待确认")} value={data.aiSuggestionPendingCount} />
                 </Card>
               </Col>
-              <Col xs={24} sm={12} md={8} lg={6}>
+              <Col {...summaryColumn}>
                 <Card hoverable onClick={() => history.push(buildConversationLink('sendStatus=failed'))}>
                   <Statistic title={tr("发送失败")} value={data.sendFailureCount} valueStyle={{ color: data.sendFailureCount ? 'var(--ant-color-error)' : undefined }} />
                 </Card>
               </Col>
-              <Col xs={24} sm={12} md={8} lg={6}>
+              <Col {...summaryColumn}>
                 <Card>
                   <Statistic title={tr("未授权店铺")} value={data.unauthorizedShopCount} />
                   {data.unauthorizedShopCount > 0 ? (
@@ -124,7 +125,7 @@ export default function CustomerHubPage() {
                   ) : null}
                 </Card>
               </Col>
-              <Col xs={24} sm={12} md={8} lg={6}>
+              <Col {...summaryColumn}>
                 <Card hoverable onClick={() => history.push(appendSourceToUrl('/customer/message-sync-tasks'))}>
                   <Statistic title={tr("同步任务异常(7日)")} value={data.syncTaskFailureCount} />
                 </Card>

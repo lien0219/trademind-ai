@@ -263,3 +263,118 @@ func TestSalesReturnCompletionFailureRollsBackStateAndInventory(t *testing.T) {
 }
 
 func uuidPointer(value uuid.UUID) *uuid.UUID { return &value }
+
+func TestOrderRestoreAndPhysicalReturnCannotBothReplenish(t *testing.T) {
+	for _, restoreFirst := range []bool{true, false} {
+		fx := newFixture(t, 3)
+		ctx := t.Context()
+		row := fx.create(t, "return-overlap-create", TypeReturnRefund, inventory.ReturnDispositionDamaged, 1)
+		row = advanceToApproved(t, fx, row, "return-overlap", uuid.New())
+		service := inventory.Service{DB: fx.db, Warehouses: fx.service.Warehouses}
+		restore := func() error {
+			_, err := service.RestoreInventoryForOrder(ctx, fx.order.ID, inventory.OrderInventoryOptions{})
+			return err
+		}
+		receive := func() error {
+			_, err := fx.service.Complete(ctx, 7, row.ID, uuidPointer(uuid.New()), ActionInput{ExpectedRevision: row.Revision, IdempotencyKey: "return-overlap-complete"})
+			return err
+		}
+		first, second := receive, restore
+		wantOnHand, wantDamaged := 8, 1
+		if restoreFirst {
+			first, second = restore, receive
+			wantOnHand, wantDamaged = 10, 0
+		}
+		if err := first(); err != nil {
+			t.Fatal(err)
+		}
+		if err := second(); !errors.Is(err, inventory.ErrOrderInventoryState) {
+			t.Fatalf("restore first=%v, expected overlap rejection, got %v", restoreFirst, err)
+		}
+		var stock inventory.WarehouseStockBalance
+		if err := fx.db.First(&stock, "tenant_id=? AND product_sku_id=?", 7, fx.sku.ID).Error; err != nil {
+			t.Fatal(err)
+		}
+		if stock.OnHand != wantOnHand || stock.Damaged != wantDamaged {
+			t.Fatalf("duplicate compensation: %#v", stock)
+		}
+	}
+}
+
+func TestPhysicalReturnRejectsMissingPriorMovement(t *testing.T) {
+	fx := newFixture(t, 3)
+	complete := func(row *SalesReturn, key string) error {
+		_, err := fx.service.Complete(t.Context(), 7, row.ID, uuidPointer(uuid.New()), ActionInput{ExpectedRevision: row.Revision, IdempotencyKey: key})
+		return err
+	}
+	first := fx.create(t, "return-first-create", TypeReturnRefund, inventory.ReturnDispositionDamaged, 2)
+	first = advanceToApproved(t, fx, first, "return-first", uuid.New())
+	if err := complete(first, "return-first-complete"); err != nil {
+		t.Fatal(err)
+	}
+	next := fx.create(t, "return-next-create", TypeReturnRefund, inventory.ReturnDispositionSellable, 1)
+	next = advanceToApproved(t, fx, next, "return-next", uuid.New())
+	// Keep the compatibility log and its zero delta, orphan only its
+	// corresponding physical receipt in this isolated fixture.
+	if err := fx.db.Model(&inventory.InventoryMovement{}).Where("source_id=?", first.ID).UpdateColumn("business_event_key", "orphaned").Error; err != nil {
+		t.Fatal(err)
+	}
+	if err := complete(first, "return-first-complete"); !errors.Is(err, inventory.ErrOrderInventoryState) {
+		t.Fatalf("replay with missing movement: %v", err)
+	}
+	if err := complete(next, "return-next-complete"); !errors.Is(err, inventory.ErrOrderInventoryState) {
+		t.Fatalf("missing movement: %v", err)
+	}
+	var b inventory.WarehouseStockBalance
+	if err := fx.db.First(&b, "product_sku_id=?", fx.sku.ID).Error; err != nil {
+		t.Fatal(err)
+	}
+	if b.OnHand != 9 || b.Damaged != 2 || b.Available() != 7 {
+		t.Fatalf("unexpected stock change: %#v", b)
+	}
+}
+
+func TestPhysicalReturnCannotReplayWithoutEffectOrLog(t *testing.T) {
+	for _, missing := range []string{"effect", "log", "both projections", "all stock evidence", "rebound line"} {
+		t.Run(missing, func(t *testing.T) {
+			fx := newFixture(t, 3)
+			row := advanceToApproved(t, fx, fx.create(t, "receipt-create", TypeReturnRefund, inventory.ReturnDispositionDamaged, 1), "receipt-check", uuid.New())
+			actor := uuid.New()
+			complete := func() error {
+				_, err := fx.service.Complete(t.Context(), 7, row.ID, &actor, ActionInput{ExpectedRevision: row.Revision, IdempotencyKey: "receipt-complete"})
+				return err
+			}
+			if err := complete(); err != nil {
+				t.Fatal(err)
+			}
+			var err error
+			if missing == "rebound line" {
+				err = fx.db.Model(&ordermod.OrderItem{}).Where("id=?", fx.item.ID).UpdateColumn("product_sku_id", uuid.New()).Error
+			} else if missing == "effect" {
+				err = fx.db.Where("sales_return_id=?", row.ID).Delete(&SalesReturnInventoryEffect{}).Error
+			} else {
+				err = fx.db.Where("ref_order_id=?", row.OrderID).Delete(&inventory.InventoryChangeLog{}).Error
+			}
+			if err != nil {
+				t.Fatal(err)
+			}
+			if missing == "both projections" || missing == "all stock evidence" {
+				if err := fx.db.Where("source_id=?", row.ID).Delete(&inventory.InventoryMovement{}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if missing == "all stock evidence" {
+				if err := fx.db.Where("sales_return_id=?", row.ID).Delete(&SalesReturnInventoryEffect{}).Error; err != nil {
+					t.Fatal(err)
+				}
+			}
+			if err := complete(); !errors.Is(err, inventory.ErrOrderInventoryState) {
+				t.Fatalf("replay with missing %s: %v", missing, err)
+			}
+			svc := inventory.Service{DB: fx.db, Warehouses: fx.service.Warehouses}
+			if _, err := svc.RestoreInventoryForOrder(t.Context(), row.OrderID, inventory.OrderInventoryOptions{}); !errors.Is(err, inventory.ErrOrderInventoryState) {
+				t.Fatalf("restore with missing %s: %v", missing, err)
+			}
+		})
+	}
+}

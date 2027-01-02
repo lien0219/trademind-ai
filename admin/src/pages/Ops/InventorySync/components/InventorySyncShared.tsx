@@ -1,6 +1,6 @@
 import { tr, trFormat } from '@/i18n';
-import { Alert, Button, Space, Tag, Tooltip, Typography } from 'antd';
-import { TaskJsonBlock } from '@/components/ui';
+import { Alert, Button, Tag, Tooltip, Typography } from 'antd';
+import { OperationToolbar, TaskJsonBlock } from '@/components/ui';
 import type { InventorySyncAPIError } from '@/services/inventorySync';
 
 const { Text } = Typography;
@@ -122,11 +122,12 @@ export function CursorPager({
   onNext: () => void;
 }) {
   return (
-    <Space wrap>
+    <OperationToolbar extra={<>
       <Button disabled={!canPrev || loading} onClick={onPrev}>{tr("上一批")}</Button>
-      <Button type="primary" disabled={!hasMore || loading} onClick={onNext}>{tr("下一批")}</Button>
-      <Text type="secondary">{tr("当前显示")} {count} {tr("条；列表使用 keyset cursor，不显示页码或总数。")}</Text>
-    </Space>
+      <Button disabled={!hasMore || loading} onClick={onNext}>{tr("下一批")}</Button>
+    </>}>
+      <Text type="secondary">{trFormat('本批 {count} 条', { count })}</Text>
+    </OperationToolbar>
   );
 }
 

@@ -34,43 +34,78 @@ export const DISABLED_CAPABILITY_KEYS = [
 
 const L0_DISABLED_FLAGS = [
   ...DISABLED_CAPABILITY_KEYS,
-  'P10_OFFLINE_OAUTH_ENABLED',
-  'P10_REAL_PROVIDER_ENABLED',
-  'P10_REAL_PLATFORM_NETWORK_ENABLED',
-  'P10_REAL_CREDENTIALS_ENABLED',
-  'P10_REAL_INVENTORY_READ_ENABLED',
-  'P10_REAL_PRODUCT_DRAFT_WRITE_ENABLED',
-  'P10_INVENTORY_MUTATION_ENABLED',
-  'P10_BACKGROUND_WORKER_ENABLED',
-  'P10_AUTOMATIC_RETRY_ENABLED',
+  'PLATFORM_OFFLINE_OAUTH_ENABLED',
+  'PLATFORM_REAL_PROVIDER_ENABLED',
+  'PLATFORM_REAL_NETWORK_ENABLED',
+  'PLATFORM_REAL_CREDENTIALS_ENABLED',
+  'PLATFORM_REAL_INVENTORY_READ_ENABLED',
+  'PLATFORM_REAL_PRODUCT_DRAFT_WRITE_ENABLED',
+  'PLATFORM_INVENTORY_MUTATION_ENABLED',
+  'PLATFORM_BACKGROUND_WORKER_ENABLED',
+  'PLATFORM_AUTOMATIC_RETRY_ENABLED',
 ];
 const APPLICATION_IMAGES = [
-  ['backend', 'P10_API_IMAGE', 'P10_PREVIOUS_API_IMAGE'],
-  ['admin', 'P10_ADMIN_IMAGE', 'P10_PREVIOUS_ADMIN_IMAGE'],
-  ['collector', 'P10_COLLECTOR_IMAGE', 'P10_PREVIOUS_COLLECTOR_IMAGE'],
+  ['backend', 'PREPRODUCTION_API_IMAGE', 'PREPRODUCTION_PREVIOUS_API_IMAGE'],
+  ['admin', 'PREPRODUCTION_ADMIN_IMAGE', 'PREPRODUCTION_PREVIOUS_ADMIN_IMAGE'],
+  ['collector', 'PREPRODUCTION_COLLECTOR_IMAGE', 'PREPRODUCTION_PREVIOUS_COLLECTOR_IMAGE'],
 ];
 const SECRET_REFERENCES = [
-  'P10_DB_PASSWORD_REF', 'P10_REDIS_PASSWORD_REF', 'P10_APP_MASTER_KEY_REF',
-  'P10_JWT_SECRET_REF', 'P10_COLLECTOR_SERVICE_TOKEN_REF',
+  'PREPRODUCTION_DB_PASSWORD_REF', 'PREPRODUCTION_REDIS_PASSWORD_REF', 'PREPRODUCTION_APP_MASTER_KEY_REF',
+  'PREPRODUCTION_JWT_SECRET_REF', 'PREPRODUCTION_COLLECTOR_SERVICE_TOKEN_REF',
 ];
 const DIGEST_REFERENCE = /^ghcr\.io\/lien0219\/trademind@sha256:[0-9a-f]{64}$/u;
 
 const REQUIRED_KEYS = [
-  'APP_ENV', 'P10_ENVIRONMENT_PURPOSE', 'P10_DEPLOYMENT_ID', 'P10_CURRENT_ALLOWED_LEVEL',
+  'APP_ENV', 'PREPRODUCTION_ENVIRONMENT_PURPOSE', 'PREPRODUCTION_DEPLOYMENT_ID', 'PLATFORM_CAPABILITY_LEVEL',
   'ADMIN_PUBLIC_URL', 'API_PUBLIC_URL',
-  'P10_PRODUCTION_ADMIN_PUBLIC_URL', 'P10_PRODUCTION_API_PUBLIC_URL',
-  'DB_DRIVER', 'DB_NAME', 'DB_USER', 'P10_DATABASE_PURPOSE', 'P10_DATABASE_ID',
-  'P10_PRODUCTION_DATABASE_ID', 'P10_TEST_DATABASE_ID',
-  'P10_REDIS_PURPOSE', 'P10_REDIS_ID', 'P10_PRODUCTION_REDIS_ID', 'P10_TEST_REDIS_ID',
+  'PRODUCTION_ADMIN_PUBLIC_URL', 'PRODUCTION_API_PUBLIC_URL',
+  'DB_DRIVER', 'DB_NAME', 'DB_USER', 'PREPRODUCTION_DATABASE_PURPOSE', 'PREPRODUCTION_DATABASE_ID',
+  'PRODUCTION_DATABASE_ID', 'PREPRODUCTION_TEST_DATABASE_ID',
+  'PREPRODUCTION_REDIS_PURPOSE', 'PREPRODUCTION_REDIS_ID', 'PRODUCTION_REDIS_ID', 'PREPRODUCTION_TEST_REDIS_ID',
   'AUTH_SESSION_MODE', 'AUTH_SECURE_COOKIE', 'AUTH_COOKIE_DOMAIN',
-  'P10_PRODUCTION_COOKIE_DOMAIN', 'P10_SESSION_NAMESPACE', 'P10_PRODUCTION_SESSION_NAMESPACE',
+  'PRODUCTION_COOKIE_DOMAIN', 'PREPRODUCTION_SESSION_NAMESPACE', 'PRODUCTION_SESSION_NAMESPACE',
   'STORAGE_PROVIDER', 'CORS_ALLOWED_ORIGINS', 'CORS_ALLOW_CREDENTIALS',
-  'P10_SECRET_SOURCE', ...SECRET_REFERENCES,
-  'P10_MIGRATION_TARGET', 'MIGRATION_RUN_ON_STARTUP',
-  'P10_BACKUP_TARGET', 'P10_RESTORE_TARGET',
-  'P10_PREPRODUCTION_RESTORE_ENABLED', 'P10_PRODUCTION_RESTORE_ENABLED',
-  'P10_COMPOSE_PROJECT_NAME', ...L0_DISABLED_FLAGS,
+  'PREPRODUCTION_SECRET_SOURCE', ...SECRET_REFERENCES,
+  'PREPRODUCTION_MIGRATION_TARGET', 'MIGRATION_RUN_ON_STARTUP',
+  'PREPRODUCTION_BACKUP_TARGET', 'PREPRODUCTION_RESTORE_TARGET',
+  'PREPRODUCTION_RESTORE_ENABLED', 'PRODUCTION_RESTORE_ENABLED',
+  'PREPRODUCTION_COMPOSE_PROJECT_NAME', ...L0_DISABLED_FLAGS,
 ];
+
+// Only the deployment keys listed here have aliases. In particular, never
+// treat PREPRODUCTION_* secret values as references or copy them into reports.
+const ALIASED_KEYS = [
+  ...REQUIRED_KEYS.filter(key => /^(PLATFORM|PREPRODUCTION|PRODUCTION)_/.test(key)),
+  ...APPLICATION_IMAGES.flatMap(([, current, previous]) => [current, previous]),
+  'PREPRODUCTION_ADMIN_BIND_PORT', 'PREPRODUCTION_BACKUP_DIR', 'PREPRODUCTION_RESTORE_DATABASE_NAME',
+  'PREPRODUCTION_ROLLBACK_MIGRATION_COMPATIBLE',
+  'PLATFORM_LOCAL_CREDENTIAL_KEY', 'PLATFORM_LOCAL_CREDENTIAL_KEY_REF', 'PLATFORM_DOUYIN_API_BASE_URL',
+  'PLATFORM_OAUTH_REDIRECT_ALLOWLIST', 'PLATFORM_OAUTH_STATE_TTL_SECONDS',
+  'PLATFORM_PROVIDER_REQUEST_TIMEOUT_SECONDS', 'PLATFORM_PROVIDER_CONNECT_TIMEOUT_SECONDS',
+  'PLATFORM_PROVIDER_RESPONSE_HEADER_TIMEOUT_SECONDS', 'PLATFORM_PROVIDER_MAX_RESPONSE_BYTES',
+  'PLATFORM_PROVIDER_CONCURRENCY', 'PLATFORM_SKU_PAGE_SIZE', 'PLATFORM_PAGINATION_LIMIT',
+];
+
+function legacyName(key) {
+  if (key === 'PLATFORM_CAPABILITY_LEVEL') return 'P10_CURRENT_ALLOWED_LEVEL';
+  if (key === 'PLATFORM_REAL_NETWORK_ENABLED') return 'P10_REAL_PLATFORM_NETWORK_ENABLED';
+  if (key === 'PREPRODUCTION_RESTORE_ENABLED' || key === 'PREPRODUCTION_BACKUP_DIR') return `P10_${key}`;
+  return `P10_${key.replace(/^(PLATFORM|PREPRODUCTION)_/, '')}`;
+}
+
+function resolveAliases(input, platformOnly = false) {
+  const env = { ...input };
+  const conflicts = [];
+  for (const key of ALIASED_KEYS) {
+    if (platformOnly && !key.startsWith('PLATFORM_')) continue;
+    const legacy = legacyName(key);
+    const old = value(input, legacy);
+    if (!old) continue;
+    if (value(input, key) && value(input, key) !== old) conflicts.push(key);
+    else env[key] = old;
+  }
+  return { env, conflicts };
+}
 
 function value(env, key) { return String(env?.[key] ?? '').trim(); }
 function hasKeys(env, keys) { return keys.every((key) => Object.hasOwn(env, key)); }
@@ -80,9 +115,9 @@ function immutableApplicationImages(refs) {
   return distinct(refs) && refs.every((ref) => DIGEST_REFERENCE.test(ref));
 }
 function isL0(env) {
-  return value(env, 'P10_CURRENT_ALLOWED_LEVEL') === 'L0'
+  return value(env, 'PLATFORM_CAPABILITY_LEVEL') === 'L0'
     && L0_DISABLED_FLAGS.every((key) => isFalse(env, key))
-    && value(env, 'P10_LOCAL_CREDENTIAL_KEY') === ''
+    && value(env, 'PLATFORM_LOCAL_CREDENTIAL_KEY') === ''
     && value(env, 'EXTERNAL_PROVIDER_MODE') === 'mock'
     && value(env, 'INVENTORY_SYNC_PROVIDER_MODE') === 'fixture';
 }
@@ -123,50 +158,67 @@ export function readEnvFile(filePath) {
   return parseEnvText(fs.readFileSync(filePath, 'utf8'));
 }
 
-export function validateCanonicalTemplate(env = {}) {
+// Documentation supplies the inventory of deployment-only keys. Startup and
+// L0 defaults must come from the template, and preflight uses the target env.
+export function validateCanonicalTemplate(template = {}, stagingExample = '', deploymentExample = '') {
+  const raw = typeof template === 'string' ? template : '';
+  const env = typeof template === 'string' ? parseEnvText(raw) : template;
+  const staging = parseEnvText(stagingExample);
+  const deployment = parseEnvText(deploymentExample);
+  const declared = { ...deployment, ...staging, ...env };
   const databaseKeys = [
     'DB_DRIVER', 'DB_HOST', 'DB_PORT', 'DB_USER', 'DB_PASSWORD', 'DB_NAME',
     'POSTGRES_DB', 'POSTGRES_USER', 'POSTGRES_PASSWORD',
-    'P10_DATABASE_PURPOSE', 'P10_DATABASE_ID', 'P10_PRODUCTION_DATABASE_ID', 'P10_TEST_DATABASE_ID',
+    'PREPRODUCTION_DATABASE_PURPOSE', 'PREPRODUCTION_DATABASE_ID', 'PRODUCTION_DATABASE_ID', 'PREPRODUCTION_TEST_DATABASE_ID',
   ];
   const redisKeys = [
     'REDIS_ADDR', 'REDIS_PASSWORD', 'REDIS_DB',
-    'P10_REDIS_PURPOSE', 'P10_REDIS_ID', 'P10_PRODUCTION_REDIS_ID', 'P10_TEST_REDIS_ID',
+    'PREPRODUCTION_REDIS_PURPOSE', 'PREPRODUCTION_REDIS_ID', 'PRODUCTION_REDIS_ID', 'PREPRODUCTION_TEST_REDIS_ID',
   ];
   const sessionKeys = [
     'AUTH_SESSION_MODE', 'AUTH_SECURE_COOKIE', 'AUTH_COOKIE_DOMAIN',
-    'P10_PRODUCTION_COOKIE_DOMAIN', 'P10_SESSION_NAMESPACE', 'P10_PRODUCTION_SESSION_NAMESPACE',
+    'PRODUCTION_COOKIE_DOMAIN', 'PREPRODUCTION_SESSION_NAMESPACE', 'PRODUCTION_SESSION_NAMESPACE',
   ];
   const checks = [
-    ['requiredConfiguration', hasKeys(env, REQUIRED_KEYS)],
+    ['deploymentSeparation', !/^(?:# )?(?:P10|PREPRODUCTION|PRODUCTION)_/m.test(raw)
+      && Object.keys(deployment).every(key => !/^(P10|PREPRODUCTION|PRODUCTION)_/.test(key) && !Object.hasOwn(env, key))
+      && Object.keys(staging).every(key => /^(PREPRODUCTION|PRODUCTION)_/.test(key))],
+    ['requiredConfiguration', hasKeys(declared, REQUIRED_KEYS)
+      && hasKeys(env, [
+        'APP_ENV', 'ADMIN_BOOTSTRAP_EMAIL', 'ADMIN_BOOTSTRAP_PHONE', 'ADMIN_BOOTSTRAP_PASSWORD',
+        'APP_MASTER_KEY', 'JWT_SECRET', 'PAGINATION_CURSOR_SIGNING_KEY', 'COLLECTOR_SERVICE_TOKEN',
+        'DB_DRIVER', 'DB_USER', 'DB_NAME', 'DB_PASSWORD', 'REDIS_PASSWORD', 'MIGRATION_RUN_ON_STARTUP',
+        'METRICS_INTERNAL_ONLY', 'HTTP_TRUSTED_PROXY_CIDRS', 'METRICS_ALLOWLIST_CIDRS',
+      ])],
     ['environmentKnown', ENVIRONMENT_PROFILES.includes(value(env, 'APP_ENV').toLowerCase())],
     ['preproductionEnvironmentMapping', PREPRODUCTION_APP_ENV === 'staging'
-      && hasKeys(env, ['P10_ENVIRONMENT_PURPOSE', 'P10_DEPLOYMENT_ID', 'P10_COMPOSE_PROJECT_NAME'])],
-    ['deploymentIdentity', hasKeys(env, ['P10_DEPLOYMENT_ID', 'P10_COMPOSE_PROJECT_NAME'])],
-    ['publicEndpointIsolation', hasKeys(env, [
-      'ADMIN_PUBLIC_URL', 'API_PUBLIC_URL', 'P10_PRODUCTION_ADMIN_PUBLIC_URL', 'P10_PRODUCTION_API_PUBLIC_URL',
+      && hasKeys(declared, ['PREPRODUCTION_ENVIRONMENT_PURPOSE', 'PREPRODUCTION_DEPLOYMENT_ID', 'PREPRODUCTION_COMPOSE_PROJECT_NAME'])],
+    ['deploymentIdentity', hasKeys(declared, ['PREPRODUCTION_DEPLOYMENT_ID', 'PREPRODUCTION_COMPOSE_PROJECT_NAME'])],
+    ['publicEndpointIsolation', hasKeys(declared, [
+      'ADMIN_PUBLIC_URL', 'API_PUBLIC_URL', 'PRODUCTION_ADMIN_PUBLIC_URL', 'PRODUCTION_API_PUBLIC_URL',
     ])],
-    ['databaseIsolation', hasKeys(env, databaseKeys)],
-    ['redisIsolation', hasKeys(env, redisKeys)],
-    ['secretExternalization', hasKeys(env, ['P10_SECRET_SOURCE', ...SECRET_REFERENCES])
-      && value(env, 'COLLECTOR_SERVICE_TOKEN') === ''
-      && value(env, 'APP_MASTER_KEY') === ''
-      && value(env, 'P10_LOCAL_CREDENTIAL_KEY') === ''
+    ['databaseIsolation', hasKeys(declared, databaseKeys)],
+    ['redisIsolation', hasKeys(declared, redisKeys)],
+    ['secretExternalization', hasKeys(declared, ['PREPRODUCTION_SECRET_SOURCE', ...SECRET_REFERENCES])
+      && value(deployment, 'POSTGRES_PASSWORD') === ''
+      && ['ADMIN_BOOTSTRAP_PASSWORD', 'APP_MASTER_KEY', 'PAGINATION_CURSOR_SIGNING_KEY',
+        'REDIS_PASSWORD', 'COLLECTOR_SERVICE_TOKEN'].every(key => value(env, key) === '')
+      && value(env, 'PLATFORM_LOCAL_CREDENTIAL_KEY') === ''
       && value(env, 'TEST_DATABASE_URL') === ''
       && value(env, 'TEST_REDIS_URL') === ''],
-    ['sessionIsolation', hasKeys(env, sessionKeys)],
-    ['stagingRuntimeSafety', hasKeys(env, [
+    ['sessionIsolation', hasKeys(declared, sessionKeys)],
+    ['stagingRuntimeSafety', hasKeys(declared, [
       'STORAGE_PROVIDER', 'CORS_ALLOWED_ORIGINS', 'CORS_ALLOW_CREDENTIALS',
       'ENABLE_SWAGGER', 'ENABLE_DEV_ROUTES', 'ENABLE_DEMO_SEED', 'ENABLE_DEBUG_ENDPOINTS',
     ])],
     ['capabilityDefaults', isL0(env)],
-    ['applicationImages', hasKeys(env, APPLICATION_IMAGES.map(([, current]) => current))],
-    ['migrationSafety', hasKeys(env, ['P10_MIGRATION_TARGET', 'MIGRATION_RUN_ON_STARTUP'])],
-    ['backupRestoreSafety', hasKeys(env, [
-      'P10_BACKUP_TARGET', 'P10_RESTORE_TARGET', 'P10_PREPRODUCTION_RESTORE_ENABLED', 'P10_PRODUCTION_RESTORE_ENABLED',
-    ]) && isFalse(env, 'P10_PRODUCTION_RESTORE_ENABLED')],
-    ['rollbackFoundation', hasKeys(env, [
-      ...APPLICATION_IMAGES.map(([, , previous]) => previous), 'P10_ROLLBACK_MIGRATION_COMPATIBLE',
+    ['applicationImages', hasKeys(declared, APPLICATION_IMAGES.map(([, current]) => current))],
+    ['migrationSafety', hasKeys(declared, ['PREPRODUCTION_MIGRATION_TARGET', 'MIGRATION_RUN_ON_STARTUP'])],
+    ['backupRestoreSafety', hasKeys(declared, [
+      'PREPRODUCTION_BACKUP_TARGET', 'PREPRODUCTION_RESTORE_TARGET', 'PREPRODUCTION_RESTORE_ENABLED', 'PRODUCTION_RESTORE_ENABLED',
+    ]) && isFalse(staging, 'PRODUCTION_RESTORE_ENABLED') && isFalse(staging, 'PREPRODUCTION_RESTORE_ENABLED')],
+    ['rollbackFoundation', hasKeys(declared, [
+      ...APPLICATION_IMAGES.map(([, , previous]) => previous), 'PREPRODUCTION_ROLLBACK_MIGRATION_COMPATIBLE',
     ])],
   ];
   const failed = checks.filter(([, passed]) => !passed).map(([id]) => id);
@@ -182,36 +234,38 @@ export function validateCanonicalTemplate(env = {}) {
   };
 }
 
-export function validatePreproductionContract(env = {}, mode = 'startup') {
+export function validatePreproductionContract(input = {}, mode = 'startup') {
+  const { env, conflicts } = resolveAliases(input);
   const appEnv = value(env, 'APP_ENV').toLowerCase();
   const adminURL = value(env, 'ADMIN_PUBLIC_URL');
   const apiURL = value(env, 'API_PUBLIC_URL');
-  const productionAdminURL = value(env, 'P10_PRODUCTION_ADMIN_PUBLIC_URL');
-  const productionAPIURL = value(env, 'P10_PRODUCTION_API_PUBLIC_URL');
+  const productionAdminURL = value(env, 'PRODUCTION_ADMIN_PUBLIC_URL');
+  const productionAPIURL = value(env, 'PRODUCTION_API_PUBLIC_URL');
   const checks = [
+    ['unambiguousEnvironment', conflicts.length === 0],
     ['requiredConfiguration', REQUIRED_KEYS.every((key) => value(env, key).length > 0)],
     ['environmentKnown', ENVIRONMENT_PROFILES.includes(appEnv)],
     ['preproductionEnvironmentMapping', appEnv === PREPRODUCTION_APP_ENV
-      && value(env, 'P10_ENVIRONMENT_PURPOSE') === 'preproduction'],
-    ['deploymentIdentity', value(env, 'P10_DEPLOYMENT_ID').startsWith('trademind-preproduction-')
-      && value(env, 'P10_COMPOSE_PROJECT_NAME') === 'trademind-preproduction'],
+      && value(env, 'PREPRODUCTION_ENVIRONMENT_PURPOSE') === 'preproduction'],
+    ['deploymentIdentity', value(env, 'PREPRODUCTION_DEPLOYMENT_ID').startsWith('trademind-preproduction-')
+      && value(env, 'PREPRODUCTION_COMPOSE_PROJECT_NAME') === 'trademind-preproduction'],
     ['publicEndpointIsolation', isHTTPS(adminURL) && isHTTPS(apiURL)
       && isHTTPS(productionAdminURL) && isHTTPS(productionAPIURL)
       && adminURL !== productionAdminURL && apiURL !== productionAPIURL],
     ['databaseIsolation', value(env, 'DB_DRIVER') === 'postgres'
-      && value(env, 'P10_DATABASE_PURPOSE') === 'preproduction'
+      && value(env, 'PREPRODUCTION_DATABASE_PURPOSE') === 'preproduction'
       && /(?:preproduction|staging)/i.test(value(env, 'DB_NAME'))
-      && distinct([value(env, 'P10_DATABASE_ID'), value(env, 'P10_PRODUCTION_DATABASE_ID'), value(env, 'P10_TEST_DATABASE_ID')])],
-    ['redisIsolation', value(env, 'P10_REDIS_PURPOSE') === 'preproduction'
-      && distinct([value(env, 'P10_REDIS_ID'), value(env, 'P10_PRODUCTION_REDIS_ID'), value(env, 'P10_TEST_REDIS_ID')])],
-    ['secretExternalization', ['external', 'docker_secret', 'managed'].includes(value(env, 'P10_SECRET_SOURCE'))
+      && distinct([value(env, 'PREPRODUCTION_DATABASE_ID'), value(env, 'PRODUCTION_DATABASE_ID'), value(env, 'PREPRODUCTION_TEST_DATABASE_ID')])],
+    ['redisIsolation', value(env, 'PREPRODUCTION_REDIS_PURPOSE') === 'preproduction'
+      && distinct([value(env, 'PREPRODUCTION_REDIS_ID'), value(env, 'PRODUCTION_REDIS_ID'), value(env, 'PREPRODUCTION_TEST_REDIS_ID')])],
+    ['secretExternalization', ['external', 'docker_secret', 'managed'].includes(value(env, 'PREPRODUCTION_SECRET_SOURCE'))
       && SECRET_REFERENCES.every((key) => isExternalSecretReference(value(env, key)))
       && ['APP_MASTER_KEY', 'JWT_SECRET', 'DB_PASSWORD', 'REDIS_PASSWORD', 'COLLECTOR_SERVICE_TOKEN']
         .every((key) => value(env, key).length === 0)],
     ['sessionIsolation', value(env, 'AUTH_SESSION_MODE') === 'secure_session'
       && value(env, 'AUTH_SECURE_COOKIE').toLowerCase() === 'true'
-      && cookieDomainsAreIsolated(value(env, 'AUTH_COOKIE_DOMAIN'), value(env, 'P10_PRODUCTION_COOKIE_DOMAIN'))
-      && value(env, 'P10_SESSION_NAMESPACE') !== value(env, 'P10_PRODUCTION_SESSION_NAMESPACE')],
+      && cookieDomainsAreIsolated(value(env, 'AUTH_COOKIE_DOMAIN'), value(env, 'PRODUCTION_COOKIE_DOMAIN'))
+      && value(env, 'PREPRODUCTION_SESSION_NAMESPACE') !== value(env, 'PRODUCTION_SESSION_NAMESPACE')],
     ['stagingRuntimeSafety', ['cos', 'oss', 's3', 'r2', 'minio'].includes(value(env, 'STORAGE_PROVIDER').toLowerCase())
       && value(env, 'CORS_ALLOWED_ORIGINS') === adminURL
       && value(env, 'CORS_ALLOW_CREDENTIALS').toLowerCase() === 'true'
@@ -219,21 +273,22 @@ export function validatePreproductionContract(env = {}, mode = 'startup') {
         .every((key) => isFalse(env, key))],
     ['capabilityDefaults', isL0(env)],
     ['applicationImages', mode === 'rollback' || immutableApplicationImages(APPLICATION_IMAGES.map(([, current]) => value(env, current)))],
-    ['migrationSafety', value(env, 'P10_MIGRATION_TARGET') === 'preproduction'
+    ['migrationSafety', value(env, 'PREPRODUCTION_MIGRATION_TARGET') === 'preproduction'
       && value(env, 'MIGRATION_RUN_ON_STARTUP').toLowerCase() === 'true'],
-    ['backupRestoreSafety', value(env, 'P10_BACKUP_TARGET') === 'preproduction'
-      && value(env, 'P10_RESTORE_TARGET') === 'preproduction_restore'
-      && value(env, 'P10_PREPRODUCTION_RESTORE_ENABLED').toLowerCase() === 'true'
-      && isFalse(env, 'P10_PRODUCTION_RESTORE_ENABLED')],
+    ['backupRestoreSafety', value(env, 'PREPRODUCTION_BACKUP_TARGET') === 'preproduction'
+      && value(env, 'PREPRODUCTION_RESTORE_TARGET') === 'preproduction_restore'
+      && value(env, 'PREPRODUCTION_RESTORE_ENABLED').toLowerCase() === 'true'
+      && isFalse(env, 'PRODUCTION_RESTORE_ENABLED')],
     ['rollbackFoundation', mode !== 'rollback' || (
       immutableApplicationImages(APPLICATION_IMAGES.map(([, , previous]) => value(env, previous)))
-      && value(env, 'P10_ROLLBACK_MIGRATION_COMPATIBLE').toLowerCase() === 'true'
+      && value(env, 'PREPRODUCTION_ROLLBACK_MIGRATION_COMPATIBLE').toLowerCase() === 'true'
     )],
   ];
   const failed = checks.filter(([, passed]) => !passed).map(([id]) => id);
   return {
     status: failed.length === 0 ? 'passed' : 'failed',
     failed,
+    conflicts,
     failedCount: failed.length,
     environmentModel: {
       development: 'development', test: 'test', preproduction: 'staging', production: 'production',
@@ -245,16 +300,18 @@ export function validatePreproductionContract(env = {}, mode = 'startup') {
 
 // Check the values Docker Compose will actually pass to the processes. Exported
 // shell variables can differ from the env_file included in a service.
-export function validatePreproductionCompose(compose, env) {
+export function validatePreproductionCompose(compose, input) {
+  const { env, conflicts } = resolveAliases(input);
   const services = compose?.services ?? {};
-  const backend = services.backend?.environment ?? {};
+  const { env: backend, conflicts: runtimeConflicts } = resolveAliases(services.backend?.environment ?? {}, true);
   const collector = services.collector?.environment ?? {};
   const images = APPLICATION_IMAGES.map(([service]) => value(services[service], 'image'));
   const expected = APPLICATION_IMAGES.map(([, current]) => value(env, current));
   const token = collector.COLLECTOR_SERVICE_TOKEN;
   const checks = [
+    ['unambiguousComposeInputs', conflicts.length === 0],
     ['resolvedApplicationImages', immutableApplicationImages(images) && images.every((ref, index) => ref === expected[index])],
-    ['resolvedRuntimeProfile', value(backend, 'APP_ENV') === PREPRODUCTION_APP_ENV && isL0(backend)],
+    ['resolvedRuntimeProfile', runtimeConflicts.length === 0 && value(backend, 'APP_ENV') === PREPRODUCTION_APP_ENV && isL0(backend)],
     ['resolvedCollectorConnection', value(backend, 'COLLECTOR_BASE_URL') === 'http://collector:3001'
       && typeof token === 'string' && /^[\x21-\x7e]{32,}$/u.test(token) && token === backend.COLLECTOR_SERVICE_TOKEN],
   ];

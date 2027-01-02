@@ -1,28 +1,36 @@
 import { tr } from '@/i18n';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import type { ImageProviderCapability } from '@/constants/imageProviders';
 import { isProviderSelectable, providersForTask } from '@/constants/imageProviders';
 import { fetchImageProviders } from '@/services/imageProviders';
 
-export function useImageProviders() {
+export function useImageProviders(enabled = true) {
+  const generation = useRef(0);
   const [caps, setCaps] = useState<ImageProviderCapability[]>([]);
   const [loading, setLoading] = useState(false);
 
   const reload = useCallback(async () => {
+    if (!enabled) return;
+    const request = ++generation.current;
     setLoading(true);
     try {
       const list = await fetchImageProviders();
-      setCaps(list);
+      if (request === generation.current) setCaps(list);
     } catch {
-      setCaps([]);
+      if (request === generation.current) setCaps([]);
     } finally {
-      setLoading(false);
+      if (request === generation.current) setLoading(false);
     }
-  }, []);
+  }, [enabled]);
 
   useEffect(() => {
-    void reload();
-  }, [reload]);
+    if (enabled) void reload();
+    else {
+      setCaps([]);
+      setLoading(false);
+    }
+    return () => { ++generation.current; };
+  }, [enabled, reload]);
 
   const optionsForTask = useCallback(
     (taskType: string, includeDefault = true) => {

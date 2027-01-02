@@ -91,6 +91,8 @@ The screenshots below show TradeMind's core workflow: **collection → draft →
 - Inventory collaboration with stock mirrors, alerts, and sync tasks.
 - ERP procurement and returns with warehouse and supplier master data, manually confirmed replenishment-to-draft creation, purchase-order approval, partial receipts, receipt-bound supplier returns, warehouse movements, idempotent processing, and an Admin workspace with separated approval/execution duties and revision conflict protection.
 - Inventory turnover and replenishment: review order deductions, unit turnover, days of cover and lead-time gaps by warehouse and SKU over 7, 30 or 90 days. Incomplete records are flagged instead of estimated. Purchase quantities still require manual confirmation.
+- Open [Dashboard](docs/DASHBOARD_OVERVIEW_DESIGN.md#仪表盘) in the sidebar to check product status, AI copy coverage, publishing tasks, stock alerts and current work. With order profit access, choose a preset or custom UTC date range and filter by platform, shop and currency to see order trends, revenue, profit, expenses and rankings.
+- Open Operations Overview directly from the sidebar to filter the operations queue by business area and priority, then open the source records. Incomplete store counts stay visible and the affected source can be refreshed independently.
 - Finance → Operating cash flow: review receipts and purchase payments by currency, trace reversals, and compare collection cycles with upcoming payments. Administrators can save forecasts and review actual entries after each window closes. No funds are transferred.
 - Finance → Sales receivables: reconcile settlements, refunds and confirmed receipts by platform, store and currency. Track installments, aging and overdue balances. Administrators can compare upcoming receipts and purchase payables without initiating transfers.
 - Finance → Purchase payable: filter by supplier, warehouse and currency, review upcoming and overdue balances, inspect aging, and trace recorded payments by month or product. Operations reminders link to the underlying orders without initiating payments.
@@ -153,6 +155,8 @@ Development uses isolated PostgreSQL and Redis 7 services; see the [local develo
 
 ### Docker Deployment
 
+Copy the template only on first install. Keep the existing `.env` during upgrades. For an empty database, set either `ADMIN_BOOTSTRAP_EMAIL` or `ADMIN_BOOTSTRAP_PHONE` and set `ADMIN_BOOTSTRAP_PASSWORD` before startup. Use **Settings → System settings → Runtime settings** to manage session lifetimes, login lockouts, batch limits, concurrency, timeouts, retries, worker heartbeats and recovery, uploads, webhook request size, alert cooldowns and Douyin Shop inventory reads. Clear a value and save to inherit the deployment default. See the [activation rules](docs/env.md#运行参数). Use **Site and alerts** for [recovery notifications](docs/env.md#系统告警恢复通知). Changes apply when the next alert resolves.
+
 ```bash
 cp .env.example .env
 # Set a unique random COLLECTOR_SERVICE_TOKEN (at least 32 characters) in .env
@@ -179,6 +183,8 @@ docker compose -f docker-compose.full.yml up -d --no-build
 ```
 
 Only an unpublished `deploy/IMAGE_VERSION` on `main` can publish images. All three local OCI layouts must pass quality, platform, provenance, and security checks before the workflow writes immutable `<service>-main-v<version>` tags to GHCR. `<service>-sha-<full-commit>` and `<service>-main` are aliases of released images. Ordinary commits no longer move the `main` tags. Use the Release manifest's `image@sha256:<manifest-digest>` references for production. See [Docker deployment](docs/docker-deployment.md#正式发布).
+
+The Admin sidebar shows the current build version at the bottom. Select **Check for updates** to see the latest stable release on GitHub. This check never installs updates.
 
 Production uses a pull-only Compose file:
 

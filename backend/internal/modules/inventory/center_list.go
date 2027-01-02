@@ -3,6 +3,7 @@ package inventory
 import (
 	"context"
 	"fmt"
+	"sort"
 	"strings"
 	"time"
 
@@ -10,6 +11,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/productpublish"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/pagination"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/gorm"
 )
 
@@ -31,23 +33,24 @@ const (
 
 // CenterListQuery filters GET /inventory (inventory center hub).
 type CenterListQuery struct {
-	TenantID      int64
-	Keyword       string
-	ProductID     *uuid.UUID
-	ProductSKUID  *uuid.UUID
-	Platform      string
-	ShopID        *uuid.UUID
-	StockStatus   string
-	AlertStatus   string
-	SKUBindStatus string
-	SyncStatus    string
-	WarehouseID   *uuid.UUID
-	HasException  bool
-	Page          int
-	PageSize      int
-	Cursor        string
-	Limit         int
-	UseCursor     bool
+	AllowedShopIDs []uuid.UUID
+	TenantID       int64
+	Keyword        string
+	ProductID      *uuid.UUID
+	ProductSKUID   *uuid.UUID
+	Platform       string
+	ShopID         *uuid.UUID
+	StockStatus    string
+	AlertStatus    string
+	SKUBindStatus  string
+	SyncStatus     string
+	WarehouseID    *uuid.UUID
+	HasException   bool
+	Page           int
+	PageSize       int
+	Cursor         string
+	Limit          int
+	UseCursor      bool
 }
 
 // InventoryCenterEntry is one SKU row in the inventory center list.
@@ -90,7 +93,7 @@ func inventoryCenterCursorScope(q CenterListQuery) (string, string) {
 	if q.ShopID != nil && *q.ShopID != uuid.Nil {
 		shopScope = q.ShopID.String()
 	}
-	return pagination.Fingerprint(map[string]any{
+	filters := map[string]any{
 		"tenantId":      q.TenantID,
 		"shopId":        shopScope,
 		"keyword":       q.Keyword,
@@ -104,7 +107,16 @@ func inventoryCenterCursorScope(q CenterListQuery) (string, string) {
 		"warehouseId":   q.WarehouseID,
 		"hasException":  q.HasException,
 		"sort":          "updated_at_desc_id_desc",
-	}), shopScope
+	}
+	if q.AllowedShopIDs != nil {
+		shops := make([]string, len(q.AllowedShopIDs))
+		for i, id := range q.AllowedShopIDs {
+			shops[i] = id.String()
+		}
+		sort.Strings(shops)
+		filters["allowedShopIds"] = shops
+	}
+	return pagination.Fingerprint(filters), shopScope
 }
 
 const (
@@ -142,25 +154,21 @@ func centerAvailableStockSQL(warehouseID *uuid.UUID) (string, []any) {
 	), 0)`, args
 }
 
-func applyCenterStockStatusFilter(tx *gorm.DB, tenantID int64, warehouseID *uuid.UUID, status string) *gorm.DB {
+func applyCenterStockStatusFilter(tx *gorm.DB, tenantID int64, warehouseID *uuid.UUID, status, warning string) *gorm.DB {
 	expr, scopeArgs := centerAvailableStockSQL(warehouseID)
-	args := func(repeat int) []any {
-		out := make([]any, 0, repeat*(len(scopeArgs)+1))
-		for i := 0; i < repeat; i++ {
-			out = append(out, tenantID)
-			out = append(out, scopeArgs...)
-		}
-		return out
-	}
+	args := append([]any{tenantID}, scopeArgs...)
+	// Classify against a single warehouse SUM, even when checking two
+	// thresholds. Use NUMERIC for the exclusive integer lower bound.
+	const safety = "COALESCE(sk.safety_stock,0)"
 	switch strings.TrimSpace(status) {
 	case product.StockStatusOutOfStock:
-		return tx.Where(expr+" <= 0", args(1)...)
+		return tx.Where(expr+" <= 0", args...)
 	case product.StockStatusBelowSafetyStock:
-		return tx.Where("sk.safety_stock > 0 AND "+expr+" > 0 AND "+expr+" <= sk.safety_stock", args(2)...)
+		return tx.Where(expr+" BETWEEN 1 AND "+safety, args...)
 	case product.StockStatusLowStock:
-		return tx.Where(expr+" > 0 AND (sk.safety_stock = 0 OR "+expr+" > sk.safety_stock) AND "+expr+" <= sk.warning_stock", args(3)...)
+		return tx.Where(expr+" BETWEEN (CASE WHEN "+safety+">0 THEN CAST(sk.safety_stock AS NUMERIC)+1 ELSE 1 END) AND "+warning, args...)
 	case product.StockStatusNormal:
-		return tx.Where(expr+" > sk.warning_stock", args(1)...)
+		return tx.Where(expr+" > CASE WHEN "+warning+">"+safety+" AND "+warning+">0 THEN "+warning+" WHEN "+safety+">0 THEN sk.safety_stock ELSE 0 END", args...)
 	default:
 		return tx
 	}
@@ -298,173 +306,75 @@ func aggregateSyncStatus(pubs []pubJoinScan, taskByPub map[uuid.UUID]latestTaskS
 	return CenterSyncNone
 }
 
-func (s *Service) loadLastDeductBySKU(ctx context.Context, tenantID int64, skuIDs []uuid.UUID) map[uuid.UUID]time.Time {
-	out := map[uuid.UUID]time.Time{}
-	if len(skuIDs) == 0 || s == nil || s.DB == nil {
-		return out
-	}
-	if !s.DB.Migrator().HasTable(&OrderInventoryEffect{}) {
-		return out
-	}
-	type row struct {
-		SK uuid.UUID `gorm:"column:product_sku_id"`
-		Tm time.Time `gorm:"column:tm"`
-	}
-	var rows []row
-	_ = s.DB.WithContext(ctx).Model(&OrderInventoryEffect{}).
-		Select("product_sku_id, MAX(created_at) AS tm").
-		Where("tenant_id = ? AND product_sku_id IN ? AND effect_type = ?", tenantID, skuIDs, "deduct").
-		Group("product_sku_id").
-		Scan(&rows).Error
-	for _, r := range rows {
-		out[r.SK] = r.Tm
-	}
-	return out
+// All three enrichments share the same store-filtered order population.
+type centerActivity struct {
+	SKU              uuid.UUID
+	Last             *repository.ReadTime
+	Orders, Failures int
 }
 
-func (s *Service) loadExceptionCountsBySKU(ctx context.Context, tenantID int64, skuIDs []uuid.UUID) map[uuid.UUID]int {
-	out := map[uuid.UUID]int{}
-	if len(skuIDs) == 0 || s == nil || s.DB == nil {
-		return out
+func (a alertScope) restrict(tx *gorm.DB, alias string) *gorm.DB {
+	if a.shops != nil {
+		tx = tx.Where(alias+".shop_id IN ?", repository.UUIDSet(tx, a.shops))
 	}
-	type row struct {
-		SK  uuid.UUID `gorm:"column:product_sku_id"`
-		Cnt int       `gorm:"column:cnt"`
+	if a.platform != "" {
+		tx = tx.Where("LOWER("+alias+".platform)=?", a.platform)
 	}
-	// Failed deduct effects + failed sync tasks tied to SKU.
-	if s.DB.Migrator().HasTable(&OrderInventoryEffect{}) {
-		var eff []row
-		_ = s.DB.WithContext(ctx).Model(&OrderInventoryEffect{}).
-			Select("product_sku_id, COUNT(*) AS cnt").
-			Where("tenant_id = ? AND product_sku_id IN ? AND status = ?", tenantID, skuIDs, StatusFailed).
-			Group("product_sku_id").
-			Scan(&eff).Error
-		for _, r := range eff {
-			out[r.SK] += r.Cnt
+	return tx
+}
+
+func (a alertScope) effects(db *gorm.DB) *gorm.DB {
+	tx := db.Table("order_inventory_effects e").Where("e.tenant_id=?", a.tenant)
+	if a.shops != nil || a.platform != "" {
+		tx = a.restrict(tx.Joins("JOIN orders o ON o.id=e.order_id AND o.tenant_id=e.tenant_id AND o.deleted_at IS NULL"), "o")
+	}
+	return tx
+}
+
+func (a alertScope) activity(db *gorm.DB, ids []uuid.UUID) (map[uuid.UUID]centerActivity, error) {
+	result := map[uuid.UUID]centerActivity{}
+	if len(ids) == 0 {
+		return result, nil
+	}
+	var rows []centerActivity
+	if db.Dialector.Name() != "sqlite" || db.Migrator().HasTable(&OrderInventoryEffect{}) {
+		err := a.effects(db).Select("e.product_sku_id AS sku,MAX(CASE WHEN e.effect_type='deduct' THEN e.created_at END) AS last,COUNT(DISTINCT e.order_id) AS orders,COUNT(CASE WHEN e.status='failed' THEN 1 END) AS failures").Where("e.product_sku_id IN ?", ids).Group("e.product_sku_id").Scan(&rows).Error
+		if err != nil {
+			return nil, err
+		}
+		for _, r := range rows {
+			result[r.SKU] = r
 		}
 	}
-	var syncRows []row
-	_ = s.DB.WithContext(ctx).Model(&InventorySyncTask{}).
-		Select("product_sku_id, COUNT(*) AS cnt").
-		Where("tenant_id = ? AND product_sku_id IN ? AND status = ?", tenantID, skuIDs, StatusFailed).
-		Group("product_sku_id").
-		Scan(&syncRows).Error
-	for _, r := range syncRows {
-		if r.SK != uuid.Nil {
-			out[r.SK] += r.Cnt
-		}
+	rows = nil
+	err := a.restrict(db.Table("inventory_sync_tasks t"), "t").Select("t.product_sku_id AS sku,COUNT(*) AS failures").Where("t.tenant_id=? AND t.product_sku_id IN ? AND t.status=?", a.tenant, ids, StatusFailed).Group("t.product_sku_id").Scan(&rows).Error
+	if err != nil {
+		return nil, err
 	}
-	return out
-}
-
-func (s *Service) loadAffectedOrderCountsBySKU(ctx context.Context, tenantID int64, skuIDs []uuid.UUID) map[uuid.UUID]int {
-	out := map[uuid.UUID]int{}
-	if len(skuIDs) == 0 || !s.DB.Migrator().HasTable(&OrderInventoryEffect{}) {
-		return out
-	}
-	type row struct {
-		SK  uuid.UUID `gorm:"column:product_sku_id"`
-		Cnt int       `gorm:"column:cnt"`
-	}
-	var rows []row
-	_ = s.DB.WithContext(ctx).Model(&OrderInventoryEffect{}).
-		Select("product_sku_id, COUNT(DISTINCT order_id) AS cnt").
-		Where("tenant_id = ? AND product_sku_id IN ?", tenantID, skuIDs).
-		Group("product_sku_id").
-		Scan(&rows).Error
 	for _, r := range rows {
-		out[r.SK] = r.Cnt
+		v := result[r.SKU]
+		v.Failures += r.Failures
+		result[r.SKU] = v
 	}
-	return out
+	return result, nil
 }
 
-func (s *Service) applyCenterBindFilter(tx *gorm.DB, bindStatus string, tenantID int64) *gorm.DB {
-	bs := strings.TrimSpace(strings.ToLower(bindStatus))
-	switch bs {
-	case CenterBindAmbiguous:
-		return tx.Where(`EXISTS (
-			SELECT 1 FROM product_publication_skus pps_b
-			INNER JOIN product_publications pp_b ON pp_b.id = pps_b.publication_id AND pp_b.tenant_id = ? AND pp_b.deleted_at IS NULL
-			WHERE pps_b.product_sku_id = sk.id AND LOWER(pps_b.bind_status) = ?
-		)`, tenantID, productpublish.BindStatusAmbiguous)
-	case CenterBindUnbound:
-		return tx.Where(`EXISTS (
-			SELECT 1 FROM product_publication_skus pps_b
-			INNER JOIN product_publications pp_b ON pp_b.id = pps_b.publication_id AND pp_b.tenant_id = ? AND pp_b.deleted_at IS NULL
-			WHERE pps_b.product_sku_id = sk.id
-			AND (TRIM(COALESCE(pps_b.external_sku_id,'')) = '' OR LOWER(COALESCE(pps_b.bind_status,'')) IN (?,?))
-		)`, tenantID, productpublish.BindStatusUnmatched, productpublish.BindStatusFailed)
-	case CenterBindBound:
-		return tx.Where(`EXISTS (
-			SELECT 1 FROM product_publication_skus pps_b
-			INNER JOIN product_publications pp_b ON pp_b.id = pps_b.publication_id AND pp_b.tenant_id = ? AND pp_b.deleted_at IS NULL
-			WHERE pps_b.product_sku_id = sk.id
-			AND LOWER(COALESCE(pps_b.bind_status,'')) = ? AND TRIM(COALESCE(pps_b.external_sku_id,'')) <> ''
-		)`, tenantID, productpublish.BindStatusBound)
-	case CenterBindNone:
-		return tx.Where(`NOT EXISTS (
-			SELECT 1 FROM product_publication_skus pps_b
-			INNER JOIN product_publications pp_b ON pp_b.id = pps_b.publication_id AND pp_b.tenant_id = ? AND pp_b.deleted_at IS NULL
-			WHERE pps_b.product_sku_id = sk.id
-		)`, tenantID)
-	default:
-		return tx
+// Reduce the same active bindings as aggregateBindStatus and aggregateSyncStatus.
+// Only request latest task status when a sync filter actually needs it.
+func (a alertScope) centerBindings(db *gorm.DB, base *gorm.DB, q CenterListQuery) *gorm.DB {
+	pubs := a.publications(db).Where("ps.product_sku_id=sk.id AND pp.product_id=sk.product_id")
+	const bind = "CASE WHEN COUNT(*)=0 THEN ? WHEN COUNT(CASE WHEN LOWER(TRIM(ps.bind_status))=? THEN 1 END)>0 THEN ? WHEN COUNT(CASE WHEN TRIM(COALESCE(ps.external_sku_id,''))='' THEN 1 END)>0 THEN ? WHEN COUNT(CASE WHEN LOWER(TRIM(ps.bind_status))=? THEN 1 END)>0 THEN ? ELSE ? END"
+	args := []any{CenterBindNone, productpublish.BindStatusAmbiguous, CenterBindAmbiguous, CenterBindUnbound, productpublish.BindStatusBound, CenterBindBound, CenterBindUnbound}
+	if q.SKUBindStatus != "" {
+		base = base.Where("(?)=?", pubs.Session(&gorm.Session{}).Select(bind, args...), q.SKUBindStatus)
 	}
-}
-
-func (s *Service) applyCenterSyncFilter(tx *gorm.DB, syncStatus string, tenantID int64) *gorm.DB {
-	st := strings.TrimSpace(strings.ToLower(syncStatus))
-	switch st {
-	case CenterSyncFailed:
-		return tx.Where(`EXISTS (
-			SELECT 1 FROM inventory_sync_tasks t
-			WHERE t.tenant_id = ? AND t.product_sku_id = sk.id AND t.status = ?
-			AND NOT EXISTS (SELECT 1 FROM inventory_sync_tasks t2 WHERE t2.tenant_id = ? AND t2.product_sku_id = sk.id AND t2.created_at > t.created_at)
-		)`, tenantID, StatusFailed, tenantID)
-	case CenterSyncSuccess:
-		return tx.Where(`EXISTS (
-			SELECT 1 FROM inventory_sync_tasks t
-			WHERE t.tenant_id = ? AND t.product_sku_id = sk.id AND t.status = ?
-			AND NOT EXISTS (SELECT 1 FROM inventory_sync_tasks t2 WHERE t2.tenant_id = ? AND t2.product_sku_id = sk.id AND t2.created_at > t.created_at)
-		)`, tenantID, StatusSuccess, tenantID)
-	case CenterSyncPending:
-		return tx.Where(`EXISTS (
-			SELECT 1 FROM inventory_sync_tasks t
-			WHERE t.tenant_id = ? AND t.product_sku_id = sk.id AND t.status = ?
-		)`, tenantID, StatusPending)
-	case CenterSyncRunning:
-		return tx.Where(`EXISTS (
-			SELECT 1 FROM inventory_sync_tasks t
-			WHERE t.tenant_id = ? AND t.product_sku_id = sk.id AND t.status = ?
-		)`, tenantID, StatusRunning)
-	case CenterSyncBlocked:
-		return tx.Where(`EXISTS (
-			SELECT 1 FROM product_publication_skus pps_b
-			INNER JOIN product_publications pp_b ON pp_b.id = pps_b.publication_id AND pp_b.tenant_id = ? AND pp_b.deleted_at IS NULL
-			WHERE pps_b.product_sku_id = sk.id
-			AND (LOWER(COALESCE(pps_b.bind_status,'')) = ? OR TRIM(COALESCE(pps_b.external_sku_id,'')) = '')
-		)`, tenantID, productpublish.BindStatusAmbiguous)
-	default:
-		return tx
+	if q.SyncStatus != "" {
+		latest := pubs.Joins("LEFT JOIN inventory_sync_tasks t ON t.id=(SELECT tt.id FROM inventory_sync_tasks tt WHERE tt.tenant_id=pp.tenant_id AND tt.shop_id=pp.shop_id AND tt.publication_sku_id=ps.id ORDER BY tt.created_at DESC,CASE WHEN tt.status='failed' THEN 0 ELSE 1 END,tt.id DESC LIMIT 1)")
+		status := "CASE WHEN (" + bind + ") IN (?,?) THEN ? WHEN COUNT(CASE WHEN t.status='running' THEN 1 END)>0 THEN ? WHEN COUNT(CASE WHEN t.status='pending' THEN 1 END)>0 THEN ? WHEN COUNT(CASE WHEN t.status='failed' THEN 1 END)>0 THEN CASE WHEN COUNT(CASE WHEN t.status='success' THEN 1 END)>0 THEN ? ELSE ? END WHEN COUNT(CASE WHEN t.status='success' THEN 1 END)>0 THEN ? ELSE ? END"
+		args = append(args, CenterBindUnbound, CenterBindAmbiguous, CenterSyncBlocked, CenterSyncRunning, CenterSyncPending, CenterSyncPartial, CenterSyncFailed, CenterSyncSuccess, CenterSyncNone)
+		base = base.Where("(?)=?", latest.Select(status, args...), q.SyncStatus)
 	}
-}
-
-func (s *Service) applyCenterHasException(tx *gorm.DB, tenantID int64) *gorm.DB {
-	parts := []string{}
-	args := []any{}
-	if s.DB.Migrator().HasTable(&OrderInventoryEffect{}) {
-		parts = append(parts, `EXISTS (
-			SELECT 1 FROM order_inventory_effects oie
-			WHERE oie.tenant_id = ? AND oie.product_sku_id = sk.id AND oie.status = ?
-		)`)
-		args = append(args, tenantID, StatusFailed)
-	}
-	parts = append(parts, `EXISTS (
-		SELECT 1 FROM inventory_sync_tasks t
-		WHERE t.tenant_id = ? AND t.product_sku_id = sk.id AND t.status = ?
-	)`)
-	args = append(args, tenantID, StatusFailed)
-	return tx.Where("("+strings.Join(parts, " OR ")+")", args...)
+	return base
 }
 
 // ListInventoryCenter pages SKU rows for the inventory center hub.
@@ -491,42 +401,50 @@ func (s *Service) ListInventoryCenter(ctx context.Context, q CenterListQuery) (*
 		th = 0
 	}
 
-	base := s.buildSKUAlertBaseTX(ctx, skuAlertBaseQuery{
-		TenantID:      q.TenantID,
-		Keyword:       q.Keyword,
-		ProductID:     q.ProductID,
-		ProductSKUID:  q.ProductSKUID,
-		Platform:      q.Platform,
-		ShopID:        q.ShopID,
-		StockStatus:   "",
-		OnlyPublished: false,
+	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (*CenterListResult, error) {
+		scoped := *s
+		scoped.DB = tx
+		return scoped.centerPage(ctx, q, pol, page, ps, th)
 	})
-	base = base.Where("p.tenant_id = ?", q.TenantID)
+}
+
+func (s *Service) centerPage(ctx context.Context, q CenterListQuery, pol inventoryAlertPolicy, page, ps, th int) (*CenterListResult, error) {
+	filter := AlertsListQuery{TenantID: q.TenantID, Platform: q.Platform, ShopID: q.ShopID, AllowedShopIDs: q.AllowedShopIDs, Keyword: q.Keyword, ProductID: q.ProductID, ProductSKUID: q.ProductSKUID, IncludeNormal: true}
+	scope, err := listAlertScope(filter)
+	if err != nil {
+		return nil, err
+	}
+	var kinds []string
+	switch q.AlertStatus {
+	case AlertTypePlatformStockMismatch, AlertTypePlatformStockUnknown, AlertTypeInventorySyncFailed:
+		kinds = []string{q.AlertStatus}
+	}
+	// Center rows remain one per SKU. Only an explicit shop chooses an override.
+	warning := "sk.warning_stock"
+	if q.ShopID != nil {
+		warning = scope.warning()
+	}
+	base := scope.match(ctx, s, filter, pol, kinds, q.ShopID != nil)
 	if q.WarehouseID != nil && *q.WarehouseID != uuid.Nil {
 		base = base.Where(`EXISTS (
 			SELECT 1 FROM warehouse_stock_balances center_balance
 			WHERE center_balance.tenant_id = ? AND center_balance.warehouse_id = ? AND center_balance.product_sku_id = sk.id
 		)`, q.TenantID, *q.WarehouseID)
 	}
-	base = applyCenterStockStatusFilter(base, q.TenantID, q.WarehouseID, q.StockStatus)
-	if strings.TrimSpace(q.AlertStatus) != "" {
-		switch strings.TrimSpace(q.AlertStatus) {
-		case AlertTypeOutOfStock, AlertTypeLowStock, AlertTypeBelowSafetyStock:
-			base = applyCenterStockStatusFilter(base, q.TenantID, q.WarehouseID, q.AlertStatus)
-		default:
-			base = s.applyAlertsSQLAlertType(base, q.AlertStatus, th, q.TenantID)
-		}
-	}
-	if strings.TrimSpace(q.SKUBindStatus) != "" {
-		base = s.applyCenterBindFilter(base, q.SKUBindStatus, q.TenantID)
-	}
-	if strings.TrimSpace(q.SyncStatus) != "" {
-		base = s.applyCenterSyncFilter(base, q.SyncStatus, q.TenantID)
+	base = applyCenterStockStatusFilter(base, q.TenantID, q.WarehouseID, q.StockStatus, warning)
+	base = applyCenterStockStatusFilter(base, q.TenantID, q.WarehouseID, q.AlertStatus, warning)
+	if q.SKUBindStatus != "" || q.SyncStatus != "" {
+		base = scope.centerBindings(s.DB, base, q)
 	}
 	if q.HasException {
-		base = s.applyCenterHasException(base, q.TenantID)
+		syncs := scope.restrict(s.DB.Table("inventory_sync_tasks t"), "t").Select("1").Where("t.tenant_id=? AND t.product_sku_id=sk.id AND t.status=?", q.TenantID, StatusFailed)
+		if s.DB.Dialector.Name() != "sqlite" || s.DB.Migrator().HasTable(&OrderInventoryEffect{}) {
+			eff := scope.effects(s.DB).Select("1").Where("e.product_sku_id=sk.id AND e.status=?", StatusFailed)
+			base = base.Where("(EXISTS (?) OR EXISTS (?))", eff, syncs)
+		} else {
+			base = base.Where("EXISTS (?)", syncs)
+		}
 	}
-	base = base.Group("sk.id, sk.product_id, sk.sku_code, sk.sku_name, sk.stock, sk.warning_stock, sk.safety_stock, sk.updated_at, p.title")
 	scopeHash, cursorShopID := inventoryCenterCursorScope(q)
 	if q.UseCursor && strings.TrimSpace(q.Cursor) != "" {
 		cur, err := pagination.DecodeCursor(q.Cursor, q.TenantID, cursorShopID, scopeHash)
@@ -541,15 +459,18 @@ func (s *Service) ListInventoryCenter(ctx context.Context, q CenterListQuery) (*
 	}
 
 	var total int64
-	if err := base.Session(&gorm.Session{}).Count(&total).Error; err != nil {
+	if err := countAlertKeys(ctx, s.DB, base, "sk.id", &total); err != nil {
 		return nil, err
 	}
 	var scans []alertSKUScan
-	query := base.Order("sk.updated_at DESC, sk.id DESC")
+	query := base.Select("DISTINCT sk.id,sk.product_id,sk.sku_code,sk.sku_name,sk.stock," + warning + " AS warning_stock,sk.safety_stock,sk.updated_at,p.title AS product_title").Order("sk.updated_at DESC, sk.id DESC")
 	limit := ps
 	if q.UseCursor {
 		limit = ps + 1
 	} else {
+		if total == 0 || int64(page-1) > (total-1)/int64(ps) {
+			return &CenterListResult{Items: []InventoryCenterEntry{}, Total: total, Page: page, PageSize: ps, TotalPages: pagesOf(total, ps)}, nil
+		}
 		offset := (page - 1) * ps
 		query = query.Offset(offset)
 	}
@@ -580,13 +501,13 @@ func (s *Service) ListInventoryCenter(ctx context.Context, q CenterListQuery) (*
 	pubBySKU := map[uuid.UUID][]pubJoinScan{}
 	if len(skuIDs) > 0 {
 		var pubs []pubJoinScan
-		_ = s.DB.WithContext(ctx).Table("product_publication_skus AS ps").
+		if err := scope.publications(s.DB.WithContext(ctx)).
 			Select(`ps.id AS publication_sku_id, ps.product_sku_id, ps.stock AS platform_stock, ps.sku_code,
 				ps.external_sku_id, ps.bind_status, pp.shop_id, sh.shop_name, pp.platform, pp.external_product_id, pp.last_synced_at`).
-			Joins("INNER JOIN product_publications pp ON pp.id = ps.publication_id AND pp.deleted_at IS NULL").
-			Joins("INNER JOIN shops sh ON sh.id = pp.shop_id AND sh.tenant_id = ?", q.TenantID).
-			Where("ps.product_sku_id IN ? AND pp.tenant_id = ?", skuIDs, q.TenantID).
-			Scan(&pubs).Error
+			Joins("JOIN product_skus sk ON sk.id=ps.product_sku_id AND sk.product_id=pp.product_id").
+			Where("ps.product_sku_id IN ?", skuIDs).Order("pp.shop_id,ps.id").Scan(&pubs).Error; err != nil {
+			return nil, err
+		}
 		for _, p := range pubs {
 			if p.ProductSKUID == nil {
 				continue
@@ -601,22 +522,28 @@ func (s *Service) ListInventoryCenter(ctx context.Context, q CenterListQuery) (*
 			pubIDs = append(pubIDs, p.PublicationSKUID)
 		}
 	}
-	taskByPub := s.loadLatestTasksByPubSKU(ctx, q.TenantID, pubIDs)
-	lastLog := s.loadMaxLogTimeBySKU(ctx, q.TenantID, skuIDs)
-	lastDeduct := s.loadLastDeductBySKU(ctx, q.TenantID, skuIDs)
-	exCounts := s.loadExceptionCountsBySKU(ctx, q.TenantID, skuIDs)
-	orderCounts := s.loadAffectedOrderCountsBySKU(ctx, q.TenantID, skuIDs)
-
+	taskByPub, err := s.latestAlertTasks(ctx, q.TenantID, pubIDs)
+	if err != nil {
+		return nil, err
+	}
+	lastLog, err := s.loadMaxLogTimeBySKU(ctx, q.TenantID, skuIDs)
+	if err != nil {
+		return nil, err
+	}
+	activity, err := scope.activity(s.DB, skuIDs)
+	if err != nil {
+		return nil, err
+	}
 	items := make([]InventoryCenterEntry, 0, len(scans))
 	for _, row := range scans {
 		scopeFact := scopeFacts[row.ID]
 		globalFact := globalFacts[row.ID]
 		st := product.CalculateSKUStockStatus(scopeFact.Available, row.WarningStock, row.SafetyStock)
 		alerts := make([]string, 0, 6)
-		if pol.EnableInventoryAlerts {
+		if pol.EnableInventoryAlerts || explicitAlertFilter(q.AlertStatus) {
 			switch st {
 			case product.StockStatusOutOfStock:
-				if pol.AlertOutOfStock {
+				if pol.AlertOutOfStock || q.AlertStatus == AlertTypeOutOfStock {
 					alerts = append(alerts, AlertTypeOutOfStock)
 				}
 			case product.StockStatusBelowSafetyStock:
@@ -632,12 +559,12 @@ func (s *Service) ListInventoryCenter(ctx context.Context, q CenterListQuery) (*
 		var worstFail *latestTaskScan
 		for _, p := range pubs {
 			pl := strings.TrimSpace(strings.ToLower(p.Platform))
-			pst := platformLineStatus(derefStock(row.Stock), p.PlatformStock, th, pol.AlertPlatformStockMismatch)
+			pst := platformLineStatus(derefStock(row.Stock), p.PlatformStock, th, pol.AlertPlatformStockMismatch || q.AlertStatus == AlertTypePlatformStockMismatch)
 			switch pst {
 			case PlatformStockUnknown:
 				alerts = appendUnique(alerts, AlertTypePlatformStockUnknown)
 			case PlatformStockMismatch:
-				if pol.AlertPlatformStockMismatch {
+				if pol.AlertPlatformStockMismatch || q.AlertStatus == AlertTypePlatformStockMismatch {
 					alerts = appendUnique(alerts, AlertTypePlatformStockMismatch)
 				}
 			}
@@ -718,9 +645,9 @@ func (s *Service) ListInventoryCenter(ctx context.Context, q CenterListQuery) (*
 			ReconciliationStatus:  centerReconciliationStatus(localStock, globalFact),
 			SKUBindStatus:         bindSt,
 			PlatformSyncStatus:    aggregateSyncStatus(pubs, taskByPub, bindSt),
-			LastDeductAt:          ptrTime(lastDeduct[row.ID]),
-			ExceptionCount:        exCounts[row.ID],
-			AffectedOrderCount:    orderCounts[row.ID],
+			LastDeductAt:          (*time.Time)(activity[row.ID].Last),
+			ExceptionCount:        activity[row.ID].Failures,
+			AffectedOrderCount:    activity[row.ID].Orders,
 		})
 	}
 

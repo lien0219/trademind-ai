@@ -149,7 +149,7 @@ AI 不应把“成长”理解成在本地偷偷保存私有记忆；TradeMind �
 | 某类 Bug 第二次出现 | 对应 pitfalls 文档或模块文档 |
 | 新增跨工具长期规则 | `AGENTS.md`、`docs/ai-coding-rules.md`，必要时同步 `.cursor/rules/` |
 | Cursor 专属执行约束 | `.cursor/rules/*.mdc` 与 `.cursor/rules/README.md` |
-| 阶段事实、已完成能力、遗留问题 | `docs/PROGRESS.md` |
+| 当前能力、确认的验收范围、仍有效的限制 | 按[文档维护规范](README.md#文档维护规范)原位更新 [维护状态](PROGRESS.md) |
 | API / Provider / 队列 / 配置契约变化 | `docs/api.md`、`docs/provider.md`、`docs/env.md` |
 | Prompt、AI 调用链路或质量门槛变化 | Prompt 模板、AI Provider 文档、相关任务文档 |
 | PR 流程、检查命令或分支策略变化 | `docs/branching.md`、`CONTRIBUTING.md`、PR 模板 |
@@ -222,18 +222,13 @@ AI 不应把“成长”理解成在本地偷偷保存私有记忆；TradeMind �
 | `admin/src/constants/userFriendly.ts` | 通用标签（规格、存储、运行时、接入方式等） |
 | `admin/src/components/ui/` | PageContainer、SectionCard、FormGrid、EmptyState、TechnicalDetails、TaskJsonBlock 等 |
 
-### 文案原则（摘要）
+### 文案原则
 
-1. **面向用户，不面向开发者**：主界面不裸写 Provider、Worker、runtime、Storage、Stale、Endpoint 等；完整术语表见 **`docs/ui-copywriting.md`**。
-2. **帮助文字**只回答：有什么用、填什么、填错会怎样。
-3. **技术信息**（错误码、Request ID、原始 JSON）放入「技术详情」折叠区，默认收起；任务详情抽屉内 JSON 使用 `TechnicalDetails` + `TaskJsonBlock`。
-4. **空状态**须包含：标题、原因、建议操作（可选按钮）。
-5. **按钮**用「动词 + 对象」（如「保存设置」「测试连接」），避免裸「确定」「提交」。
-6. **改动用户可见文案后**运行 `pnpm check:ui-copy --strict`（CI 同命令）；新增高频词同步 `userFriendly.ts` 与 `docs/ui-copywriting.md`。
+按[页面文案规范](ui-copywriting.md)核对业务场景、状态来源、动作后果与六语言。追踪接口返回值、共享组件和页面调用点，避免用默认值推断失败，保留真实权限、人工审核和环境限制。项目验收与发布进度写入维护记录。完成后执行该规范中的两项严格检查。
 
 ### 布局原则（摘要）
 
-布局、横向基线、页面容器、五档视口、Modal / Drawer / Popconfirm 和写请求副作用验收以 `.agents/skills/frontend-design/SKILL.md` 为准。改动 Admin 页面时：先查是否已有 `PAGE_COPY` / 公共组件可复用，避免每页手写样式与重复术语；页面容器优先使用 `TmPageContainer`，看板类页面可按主规范使用 `layoutTokens.dashboardMaxWidth`。
+布局、横向基线、页面容器、五档视口、Modal / Drawer / Popconfirm 和写请求副作用验收以 `.agents/skills/frontend-design/SKILL.md` 为准。改动 Admin 页面时，先查是否已有 `PAGE_COPY` 或公共组件可复用。看板、列表、详情和设置页共用 `TmPageContainer` 默认左右间距。短表单在卡片内分列或限制控件宽度。
 
 首次交付前按主规范第 3.1 节自检布局、内容宽度、间距与操作区，主动修正明显视觉问题；未查看实际渲染结果时标为“视觉未验证 / 待人工验收”，不能仅凭构建或 overflow 检查宣称视觉通过。
 
@@ -272,6 +267,6 @@ AI 不应把“成长”理解成在本地偷偷保存私有记忆；TradeMind �
 历史 F1–F9 规划、冻结审计和增强计划已从当前工作树移除，必要时从 Git 历史查询。当前任务按以下入口执行：
 
 - 从 [文档中心](README.md)、[模块关联索引](module-map.md) 和 [当前维护状态](PROGRESS.md) 确认范围。
-- 自动化回归由 GitHub Actions 执行，产品流程按 [P10 人工验收清单](PRODUCTION_MANUAL_ACCEPTANCE_CHECKLIST.md) 签收。
+- 对照[已有签收范围](PROGRESS.md#功能人工验收)，按变更选择[人工复查步骤](PRODUCTION_MANUAL_ACCEPTANCE_CHECKLIST.md)。将结果与 GitHub Actions 回归、目标环境放行分别记录。
 - 需要 Demo 数据时按 [Demo 数据种子指南](DEMO_SEEDING_GUIDE.md) 临时生成，不提交运行输出。
 - 维护优先处理稳定性、安全问题和必要功能修复，不恢复阶段 gate、一次性报告或冻结证据。

@@ -2,14 +2,81 @@ package alerting
 
 import (
 	"context"
+	"errors"
 	"testing"
 	"time"
 
 	"github.com/glebarez/sqlite"
 	dto "github.com/prometheus/client_model/go"
+	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/metrics"
 	"gorm.io/gorm"
 )
+
+type recoveryChannel struct {
+	statuses         []string
+	failNextRecovery bool
+}
+
+func (c *recoveryChannel) Name() string { return "test" }
+
+func (c *recoveryChannel) Send(_ context.Context, n AlertNotification) error {
+	c.statuses = append(c.statuses, n.Status)
+	if c.failNextRecovery && n.Status == StatusResolved {
+		c.failNextRecovery = false
+		return errors.New("test channel unavailable")
+	}
+	return nil
+}
+
+func TestRecoveryPreferenceReadAtResolutionAndPreservedOnRetry(t *testing.T) {
+	db := alertTestDB(t)
+	on, off := true, false
+
+	for _, tc := range []struct {
+		name     string
+		fallback bool
+		override *bool
+		err      error
+		notify   bool
+	}{
+		{"disabled", true, &off, nil, false},
+		{"inherit on", true, nil, nil, true},
+		{"inherit off", false, nil, nil, false},
+		{"unavailable", true, nil, errors.New("settings unavailable"), false},
+		{"enabled", false, &on, nil, true},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			ctx := t.Context()
+			svc := NewService(db, time.Minute, tc.fallback)
+			channel := &recoveryChannel{failNextRecovery: tc.notify}
+			svc.Channels = []Channel{channel}
+			reads := 0
+			svc.RecoveryOverride = func(context.Context) (*bool, error) {
+				reads++
+				return tc.override, tc.err
+			}
+			ev, err := svc.Fire(ctx, "test", SeverityWarning, "test", tc.name, "")
+			require.NoError(t, err)
+			require.Equal(t, []string{StatusFiring}, channel.statuses)
+			require.Zero(t, reads)
+			require.NoError(t, svc.Resolve(ctx, ev.ID))
+			require.Equal(t, 1, reads)
+			var resolved AlertEvent
+			require.NoError(t, db.First(&resolved, "id = ?", ev.ID).Error)
+			require.Equal(t, StatusResolved, resolved.Status)
+			if !tc.notify {
+				require.Equal(t, []string{StatusFiring}, channel.statuses)
+				return
+			}
+			require.Equal(t, []string{StatusFiring, StatusResolved}, channel.statuses)
+			require.NoError(t, db.Model(&AlertDelivery{}).Where("alert_id = ? AND status = ?", ev.ID, DeliveryFailed).
+				Update("next_run_at", time.Now().Add(-time.Minute)).Error)
+			require.NoError(t, svc.DeliverPending(ctx, 10))
+			require.Equal(t, []string{StatusFiring, StatusResolved, StatusResolved}, channel.statuses)
+		})
+	}
+}
 
 func TestAlertDeduplicationAndRecovery(t *testing.T) {
 	db, err := gorm.Open(sqlite.Open(":memory:"), &gorm.Config{})

@@ -1,11 +1,13 @@
 import { tr, trFormat } from '@/i18n';
+import { usePermission } from '@/hooks/usePermission';
+import { permissionScopeKey } from '@/utils/shopActionAccess';
 import { useLanguage } from '@/i18n/useLanguage';
-﻿import { Link } from '@umijs/renderer-react';
+import { Link } from '@umijs/renderer-react';
 import { ReloadOutlined, SaveOutlined } from '@ant-design/icons';
 import { ProCard } from '@ant-design/pro-components';
 import { TmPageContainer, TmPageHeaderExtra } from '@/components/ui';
 import { Button, Col, Divider, Form, InputNumber, Row, Switch, Typography, message } from 'antd';
-import { useCallback, useEffect, useState } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import {
   INVENTORY_ALERT_TOGGLES,
   INVENTORY_ORDER_TOGGLES,
@@ -23,6 +25,12 @@ function parseIntField(raw: unknown, fallback: number): number {
   const n = typeof raw === 'number' ? raw : parseInt(String(raw ?? ''), 10);
   if (Number.isNaN(n) || n < 0) return fallback;
   return n;
+}
+
+function effectiveWarningLimit(value?: string) {
+  const text = value?.trim() || '';
+  const n = Number(text);
+  return /^\+?\d+$/.test(text) && n >= 1 && n <= 5000 ? n : 500;
 }
 
 function truthyStored(v: string | undefined): boolean {
@@ -156,14 +164,26 @@ function SettingsToggleCard({
 }
 
 export default function InventorySettingsPage() {
+  const { user, readonly, canManageSettings } = usePermission();
+  return <InventorySettingsForm key={permissionScopeKey(user)} writable={canManageSettings && !readonly} />;
+}
+
+function InventorySettingsForm({ writable }: { writable: boolean }) {
   useLanguage();
   const [form] = Form.useForm();
-  const [loading, setLoading] = useState(false);
+  const [loading, setLoading] = useState(true);
+  const [ready, setReady] = useState(false);
+  const [saving, setSaving] = useState(false);
+  const generation = useRef(0);
+  const submitting = useRef(false);
 
   const load = useCallback(async () => {
+    const ticket = ++generation.current;
     setLoading(true);
+    setReady(false);
     try {
       const { items } = await fetchSettingsList();
+      if (ticket !== generation.current) return;
       const g = pickGroup(items, GROUP);
       const syncAfter =
         truthyStored(g.auto_sync_inventory_after_order_deduct) ||
@@ -194,7 +214,7 @@ export default function InventorySettingsPage() {
           g.allow_manual_sku_bind_after_deduct === '' ? true : truthyStored(g.allow_manual_sku_bind_after_deduct),
         allow_negative_stock: truthyStored(g.allow_negative_stock),
         inventory_sync_batch_max_size: parseN(g.inventory_sync_batch_max_size, 500),
-        inventory_stock_settings_batch_max_size: parseN(g.inventory_stock_settings_batch_max_size, 500),
+        inventory_stock_settings_batch_max_size: effectiveWarningLimit(g.inventory_stock_settings_batch_max_size),
         inventory_sync_platform_rate_limit_enabled:
           g.inventory_sync_platform_rate_limit_enabled === ''
             ? true
@@ -229,24 +249,37 @@ export default function InventorySettingsPage() {
           inventory_sync_platform_rate_limit_per_minute_amazon: 30,
         });
       }
-    } catch (e: unknown) {
-      message.error((e as Error)?.message || tr("加载失败"));
+      setReady(true);
+    } catch {
+      if (ticket === generation.current) message.error(tr("加载失败"));
     } finally {
-      setLoading(false);
+      if (ticket === generation.current) setLoading(false);
     }
   }, [form]);
 
   useEffect(() => {
     void load();
+    return () => { ++generation.current; };
   }, [load]);
 
   const onFinish = async (values: Record<string, unknown>) => {
+    if (!writable || !ready || loading || submitting.current) return;
+    const ticket = generation.current;
+    submitting.current = true;
+    setSaving(true);
     try {
       await saveSettingsItems(buildPutItems(values));
+      if (ticket !== generation.current) return;
       message.success(tr("已保存"));
       await load();
-    } catch (e: unknown) {
-      message.error((e as Error)?.message || tr("保存失败"));
+    } catch {
+      if (ticket === generation.current) {
+        setReady(false);
+        message.error(tr('无法核对最新数据，请刷新后重试'));
+      }
+    } finally {
+      submitting.current = false;
+      setSaving(false);
     }
   };
 
@@ -262,13 +295,13 @@ export default function InventorySettingsPage() {
       }
     >
       <div className="tm-system-settings">
-        <Form form={form} layout="vertical" onFinish={onFinish}>
+        <Form form={form} layout="vertical" onFinish={onFinish} disabled={!writable || !ready || saving}>
           <ProCard
             variant="outlined"
             title={tr("库存预警")}
             className="tm-system-settings__panel"
             extra={
-              <Button type="link" icon={<ReloadOutlined />} onClick={() => void load()} disabled={loading}>{tr("重新加载")}</Button>
+              <Button type="link" icon={<ReloadOutlined />} onClick={() => void load()} disabled={loading || saving}>{tr("重新加载")}</Button>
             }
           >
             <Row gutter={[24, 0]}>
@@ -326,10 +359,11 @@ export default function InventorySettingsPage() {
               </Col>
               <Col xs={24} md={12}>
                 <Form.Item
-                  label={tr("单次批量设置预警线上限")}
+                  label={tr("预警线批量修改确认阈值")}
                   name="inventory_stock_settings_batch_max_size"
+                  rules={[{ required: true, type: 'integer', min: 1, max: 5000 }]}
                 >
-                  <InputNumber min={1} max={5000} style={{ width: '100%' }} placeholder="500" />
+                  <InputNumber precision={0} min={1} max={5000} style={{ width: '100%' }} placeholder="500" />
                 </Form.Item>
               </Col>
             </Row>
@@ -362,7 +396,7 @@ export default function InventorySettingsPage() {
           </ProCard>
 
           <ProCard variant="outlined" className="tm-system-settings__footer">
-            <Button type="primary" htmlType="submit" loading={loading} icon={<SaveOutlined />}>{tr("保存配置")}</Button>
+            <Button type="primary" htmlType="submit" disabled={!ready || !writable} loading={loading || saving} icon={<SaveOutlined />}>{tr("保存配置")}</Button>
           </ProCard>
         </Form>
       </div>

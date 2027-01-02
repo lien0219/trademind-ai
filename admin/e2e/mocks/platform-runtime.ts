@@ -88,9 +88,9 @@ const releaseGate = {
     },
     {
       key: "credentials",
-      label: "真实凭证联调",
+      label: "真实凭证",
       status: "blocked",
-      message: "需要在受控人工验收中完成。",
+      message: "请在平台接入设置中检查应用凭证和店铺授权。",
     },
     {
       key: "storage",

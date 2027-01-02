@@ -1,6 +1,10 @@
 package aiopsworkbench
 
-import "time"
+import (
+	"time"
+
+	"github.com/google/uuid"
+)
 
 // Query binds list/summary filters.
 type Query struct {
@@ -8,6 +12,8 @@ type Query struct {
 	// TenantScoped is set by the HTTP handler after resolving the trusted tenant context.
 	// Direct internal callers may leave it false for legacy, single-tenant jobs.
 	TenantScoped bool
+	allowedShops []uuid.UUID
+	denyTasks    bool
 	Type         string
 	Priority     string
 	Platform     string

@@ -99,7 +99,7 @@ func BearerAuthWithDB(cfg *config.Config, db *gorm.DB, sessions *auth.SessionSer
 		c.Set(auth.ContextTokenVersionKey, claims.TokenVersion)
 		tenantID := claims.TenantID
 		authSource := security.AuthSourceAccessToken
-		independentContext := claims.TenantID == 0 && (isTenantRecoveryPath(c.Request.Method, c.Request.URL.Path) ||
+		independentContext := claims.TenantID == 0 && (isTenantIndependentPath(c.Request.Method, c.Request.URL.Path) ||
 			(isPlatformControlPlanePath(c.Request.URL.Path) && isPlatformOperator(c, db, uid)) ||
 			(adminperm.IsSystemControlPlaneRoute(c.Request.Method, c.FullPath()) && isSystemAdministrator(c, db, uid)))
 		if !independentContext {
@@ -134,7 +134,7 @@ func BearerAuthWithDB(cfg *config.Config, db *gorm.DB, sessions *auth.SessionSer
 }
 
 func allowAuthenticatedTenantPath(c *gin.Context, db *gorm.DB, userID uuid.UUID, tenantID int64, cfg *config.Config) bool {
-	if isTenantRecoveryPath(c.Request.Method, c.Request.URL.Path) {
+	if isTenantIndependentPath(c.Request.Method, c.Request.URL.Path) {
 		return true
 	}
 	if isPlatformControlPlanePath(c.Request.URL.Path) {
@@ -171,9 +171,10 @@ func allowAuthenticatedTenantPath(c *gin.Context, db *gorm.DB, userID uuid.UUID,
 	return err == nil && access != nil && access.Allowed
 }
 
-func isTenantRecoveryPath(method, path string) bool {
+func isTenantIndependentPath(method, path string) bool {
 	switch {
-	case method == "GET" && path == "/api/v1/auth/tenants",
+	case method == "GET" && path == "/api/v1/version/latest",
+		method == "GET" && path == "/api/v1/auth/tenants",
 		method == "POST" && path == "/api/v1/auth/tenants/switch",
 		method == "GET" && path == "/api/v1/auth/profile",
 		method == "POST" && path == "/api/v1/auth/logout",

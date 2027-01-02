@@ -19,6 +19,7 @@
 - `.agents/skills/modular-architecture/SKILL.md`
 - `.agents/skills/project-testing/SKILL.md`
 - Admin UI 任务还需读取 `.agents/skills/frontend-design/SKILL.md` 与 `.agents/skills/admin-e2e-testing/SKILL.md`
+- 页面和接口用户可见文案遵循 [页面文案规范](docs/ui-copywriting.md)，按真实业务状态展示，项目验收进度写入维护记录
 - 前端单元/组件任务读取 `.agents/skills/frontend-unit-testing/SKILL.md`
 - Go、PostgreSQL 或 Redis 任务读取 `.agents/skills/backend-testing/SKILL.md`
 - API、DTO 或 envelope 任务读取 `.agents/skills/api-contract-testing/SKILL.md`
@@ -57,6 +58,7 @@
 - 不得以架构优化为名修改 API、payload、权限、readonly、状态机或业务语义。
 - Admin UI 变更必须保持五档视口、状态覆盖、根节点无横向溢出和写请求安全；由相关 E2E 工作流与人工验收共同签收。
 - 未拦截时不得对真实平台、真实店铺或生产后端执行非 GET 请求。
+- PostgreSQL 新建或变更表、字段、索引、约束和数据回填时，按 `docs/MIGRATION_LOCK_DESIGN.md` 在 `backend/migrations/` 追加下一份 `NNNN_description.sql`。同步业务模型，禁止改写已应用的文件或向旧库初始化链追加业务迁移。
 - 后端遵循 handler → service → provider / repository / queue 分层；第三方能力通过 Provider 扩展。
 - 耗时任务使用任务状态和队列，不在 HTTP 请求中长时间同步阻塞。
 - 敏感配置加密存储、脱敏展示；日志不得输出完整密钥或 Token。
@@ -64,6 +66,8 @@
 - 不直接在 `main` 开发；日常变更从 `dev` 创建 `feat/*` 或 `fix/*`，通过 PR 合并。
 
 ## 文档同步
+
+按[文档维护规范](docs/README.md#文档维护规范)选择更新位置。功能签收以 [当前维护状态](docs/PROGRESS.md#功能人工验收) 为准，后续变更按影响范围单独复查。清单保留步骤，具体执行结果写入 PR 或发布工单。
 
 - 新增环境变量：更新 `.env.example` 和 `docs/env.md`；Docker 使用时同步 `docker-compose.full.yml`。
 - 修改启动命令：更新 `README.md`、`README.en.md`、`docs/development.md`。
@@ -79,6 +83,7 @@
 ```bash
 pnpm check:dev
 pnpm check:ui-copy --strict
+pnpm --filter @trademind/admin i18n:audit:strict
 pnpm build:admin
 pnpm build:collector
 pnpm architecture:check

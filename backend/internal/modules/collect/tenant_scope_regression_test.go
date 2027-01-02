@@ -9,6 +9,7 @@ import (
 	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
 	"github.com/stretchr/testify/require"
+	"github.com/trademind-ai/trademind/backend/internal/modules/settings"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/model"
 	"gorm.io/gorm"
 )
@@ -25,6 +26,30 @@ func newCollectTenantScopeDB(t *testing.T) *gorm.DB {
 	t.Cleanup(func() { _ = sqlDB.Close() })
 	require.NoError(t, db.AutoMigrate(&CollectBatch{}, &CollectTask{}, &CollectTaskEvent{}))
 	return db
+}
+
+func TestBatchLimitsRespectSourceTenantAndDeploymentDefaults(t *testing.T) {
+	db := newCollectTenantScopeDB(t)
+	require.NoError(t, db.AutoMigrate(&settings.Setting{}))
+	key := "collect_batch_max_urls"
+	svc := &Service{DB: db, BatchMaxURLs: 41, Source1688BatchDelayMinMs: 2200,
+		Settings: &settings.Service{DB: db, Runtime: settings.RuntimeLimits{key: {Min: 1, Max: 500, Default: 41}}}}
+	ctx := t.Context()
+	require.Equal(t, 41, svc.batchMaxURLsForSource(ctx, "1688", 0, 0))
+	require.Equal(t, 20, svc.batchMaxURLsForSource(ctx, "taobao_tmall", 0, 100))
+	require.Equal(t, 9, svc.batchMaxURLsForSource(ctx, "taobao_tmall", 9, 12))
+	require.Equal(t, 12, svc.batchMaxURLsForSource(ctx, "1688", 19, 12))
+	require.NoError(t, svc.Settings.PutBulk(ctx, []settings.PutItem{
+		{GroupKey: "runtime_limits", ItemKey: key, ItemValue: "12"},
+		{GroupKey: "collector", ItemKey: "collect_batch_concurrency_1688", ItemValue: "1"},
+	}))
+	list := []CollectProviderDTO{{Source: "1688", BatchSupported: true}, {Source: "taobao_tmall", BatchSupported: true}}
+	svc.addBatchLimits(ctx, 0, list)
+	require.Equal(t, 12, list[0].BatchMaxItems)
+	require.Equal(t, 12, list[1].BatchMaxItems)
+	require.Equal(t, 2200, svc.batchPolicyForSource(ctx, "1688").DelayMinMs)
+	require.NoError(t, svc.Settings.PutBulk(ctx, []settings.PutItem{{GroupKey: "collector", ItemKey: "collect_batch_delay_min_ms_1688", ItemValue: "0"}}))
+	require.Zero(t, svc.batchPolicyForSource(ctx, "1688").DelayMinMs)
 }
 
 func TestReconcileCollectBatchIgnoresCrossTenantChildRows(t *testing.T) {

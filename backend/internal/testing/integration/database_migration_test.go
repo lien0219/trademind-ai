@@ -28,12 +28,14 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/procurement"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/productioncontrol"
+	"github.com/trademind-ai/trademind/backend/internal/modules/productpublish"
 	"github.com/trademind-ai/trademind/backend/internal/modules/salesreturn"
 	"github.com/trademind-ai/trademind/backend/internal/modules/settlement"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehousefee"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/security"
 	"github.com/trademind-ai/trademind/backend/internal/testing/postgrestest"
 	"github.com/trademind-ai/trademind/backend/internal/testing/safeenv"
+	"github.com/trademind-ai/trademind/backend/migrations"
 	"gorm.io/gorm"
 )
 
@@ -348,6 +350,36 @@ func (legacyRuntimeControl) TableName() string { return "p10_runtime_controls" }
 
 func (legacyImageTaskItem) TableName() string { return "ai_image_task_items" }
 
+func TestSQLMigrationFailureRollsBackConstraintAndHistory(t *testing.T) {
+	t.Setenv("APP_ENV", "test")
+	db := postgrestest.Require(t).DB
+	// An incompatible row forces the second ALTER in 0001 to fail. The first
+	// ALTER must roll back, leaving the original constraint and data in place.
+	err := migrations.Apply(db, func(tx *gorm.DB) error {
+		return tx.Exec(`
+			CREATE TABLE inventory_sync_runs (
+				provider_mode text CONSTRAINT chk_inventory_sync_runs_provider_mode CHECK (provider_mode = 'legacy')
+			);
+			INSERT INTO inventory_sync_runs (provider_mode) VALUES ('legacy');`).Error
+	})
+	require.ErrorContains(t, err, "0001_inventory_sync_provider_mode.sql")
+	require.ErrorContains(t, err, "SQLSTATE 23514")
+	var count int64
+	require.NoError(t, db.Table("schema_migrations").Count(&count).Error)
+	require.Zero(t, count)
+	require.NoError(t, db.Table("inventory_sync_runs").Where("provider_mode = ?", "legacy").Count(&count).Error)
+	require.EqualValues(t, 1, count)
+	require.Contains(t, inventoryProviderConstraint(t, db), "legacy")
+}
+
+func inventoryProviderConstraint(t *testing.T, db *gorm.DB) string {
+	t.Helper()
+	var definition string
+	require.NoError(t, db.Raw(`SELECT pg_get_constraintdef(oid) FROM pg_constraint
+		WHERE conrelid = 'inventory_sync_runs'::regclass AND conname = 'chk_inventory_sync_runs_provider_mode'`).Scan(&definition).Error)
+	return definition
+}
+
 func TestAutoMigrateAgainstIsolatedPostgres(t *testing.T) {
 	t.Setenv("APP_ENV", "test")
 	_, ok, err := safeenv.TestDatabaseURLFromEnv()
@@ -360,6 +392,15 @@ func TestAutoMigrateAgainstIsolatedPostgres(t *testing.T) {
 	db := harness.DB
 
 	require.NoError(t, database.AutoMigrateProductionSchema(db))
+	require.Contains(t, inventoryProviderConstraint(t, db), "real_readonly")
+	var checksum string
+	require.NoError(t, db.Raw("SELECT checksum FROM schema_migrations WHERE version = 1 AND filename = '0001_inventory_sync_provider_mode.sql'").Scan(&checksum).Error)
+	require.Len(t, checksum, 64)
+	// Neither the bootstrap nor a completed migration should be repeated.
+	neverBootstrap := func(*gorm.DB) error { return errors.New("unexpected repeated legacy bootstrap") }
+	require.NoError(t, migrations.Apply(db, neverBootstrap))
+	require.NoError(t, db.Exec("UPDATE schema_migrations SET checksum = repeat('0', 64) WHERE version = 1").Error)
+	require.ErrorContains(t, database.AutoMigrateProductionSchema(db), "checksum mismatch")
 
 	for _, table := range []string{
 		"admin_users",
@@ -566,8 +607,19 @@ func TestAutoMigrateProductionSchemaRenamesLegacySchemaWithoutDataLoss(t *testin
 	}
 	require.NoError(t, db.Create(&legacy).Error)
 
+	// Historic duplicates defer the unique index until manual reconciliation.
+	batch := &productpublish.ProductPublishBatch{}
+	require.NoError(t, db.AutoMigrate(batch))
+	duplicates := []productpublish.ProductPublishBatch{
+		{Status: "pending", IdempotencyKey: "test_duplicate"},
+		{Status: "pending", IdempotencyKey: "test_duplicate"},
+	}
+	require.NoError(t, db.Create(&duplicates).Error)
 	require.NoError(t, database.RunMigrateWithLock(context.Background(), db, 10*time.Second, database.AutoMigrateProductionSchema))
+	require.False(t, db.Migrator().HasIndex(batch, "ux_publish_batches_idempotency_active"))
+	require.NoError(t, db.Model(&duplicates[1]).Update("status", "failed").Error)
 	require.NoError(t, database.RunMigrateWithLock(context.Background(), db, 10*time.Second, database.AutoMigrateProductionSchema))
+	require.True(t, db.Migrator().HasIndex(batch, "ux_publish_batches_idempotency_active"))
 	require.False(t, db.Migrator().HasTable("p10_runtime_controls"))
 	require.True(t, db.Migrator().HasTable("production_runtime_controls"))
 	require.True(t, db.Migrator().HasIndex(&productioncontrol.RuntimeControl{}, "idx_production_runtime_controls_tenant_id"))

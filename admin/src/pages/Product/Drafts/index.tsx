@@ -14,7 +14,6 @@ import {
   ShopOutlined,
 } from '@ant-design/icons';
 import { ModalForm, ProFormText, ProFormTextArea } from '@ant-design/pro-components';
-import DouyinE2EPrecheckBanner from '@/components/platform/DouyinE2EPrecheckBanner';
 import { EmptyState, OperationToolbar, TmPageContainer, TmProTable as ProTable } from '@/components/ui';
 import type { ActionType, ProColumns, ProFormInstance } from '@ant-design/pro-components';
 import { formatDateTime } from '@/utils/formatTime';
@@ -189,12 +188,12 @@ export default function ProductDraftsPage() {
     setSelectedRows([]);
   };
 
-  const ensureBatchSelection = () => {
+  const ensureBatchSelection = (forPublish = false) => {
     if (selectedRowKeys.length === 0) {
       message.warning(tr("请先勾选商品"));
       return false;
     }
-    if (selectedRowKeys.length > PUBLISH_BATCH_MAX_PRODUCTS) {
+    if (!forPublish && selectedRowKeys.length > PUBLISH_BATCH_MAX_PRODUCTS) {
       message.error(PUBLISH_BATCH_LIMIT_MESSAGE);
       return false;
     }
@@ -616,7 +615,6 @@ export default function ProductDraftsPage() {
           <Button icon={<MoreOutlined />}>{tr("更多")}</Button>
         </Dropdown>
       </OperationToolbar>
-      <DouyinE2EPrecheckBanner blockedByCredentials compact />
       <KeywordSafetyHint visible={showSensitiveHint} />
       {(urlState.updatedFrom || urlState.updatedTo) && (
         <Tag closable onClose={() => setUrlState({ updatedFrom: undefined, updatedTo: undefined, page: undefined })}>
@@ -665,7 +663,7 @@ export default function ProductDraftsPage() {
           <Button
             icon={<ShopOutlined />}
             onClick={() => {
-              if (!ensureBatchSelection()) return;
+              if (!ensureBatchSelection(true)) return;
               history.push(`/product/publish-batch?productIds=${selectedRowKeys.join(',')}`);
             }}
           >

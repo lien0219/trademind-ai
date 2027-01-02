@@ -4,10 +4,13 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"math"
 	"testing"
 
 	"github.com/glebarez/sqlite"
 	"github.com/google/uuid"
+	"github.com/stretchr/testify/require"
+	"github.com/trademind-ai/trademind/backend/internal/modules/idempotency"
 	"github.com/trademind-ai/trademind/backend/internal/modules/product"
 	"github.com/trademind-ai/trademind/backend/internal/modules/settings"
 	"github.com/trademind-ai/trademind/backend/internal/modules/warehouse"
@@ -36,6 +39,10 @@ func newOrderInventoryFixture(t *testing.T, platform string, withWarehouseBindin
 	); err != nil {
 		t.Fatal(err)
 	}
+	// Match the read-only after-sales projections without importing the
+	// salesreturn module, which itself depends on inventory.
+	require.NoError(t, db.Exec("CREATE TABLE sales_return_inventory_effects (tenant_id bigint, order_id char(36))").Error)
+	require.NoError(t, db.Exec("CREATE TABLE sales_returns (tenant_id bigint, order_id char(36), type text, status text)").Error)
 	warehouseService := &warehouse.Service{DB: db}
 	warehouseRow, err := warehouseService.Create(context.Background(), 41, nil, warehouse.CreateInput{Code: "ORDER-MAIN", Name: "Order main", IsDefault: withDefault})
 	if err != nil {
@@ -501,4 +508,155 @@ func TestGlobalOrderInventoryEffectsAreTenantScoped(t *testing.T) {
 	if page.Total != 1 || len(page.Items) != 1 || page.Items[0].OrderID != fx.order.ID || page.Items[0].WarehouseID == nil {
 		t.Fatalf("unexpected tenant-scoped effects page: %#v", page)
 	}
+}
+
+func TestOrderCompensationUsesCommittedQuantity(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	ctx := t.Context()
+	require.NoError(t, fx.db.AutoMigrate(&idempotency.Record{}))
+	pool, err := fx.db.DB()
+	require.NoError(t, err)
+	pool.SetMaxOpenConns(1)
+	t.Cleanup(func() { require.NoError(t, pool.Close()) })
+	fx.service.Idempotency = &idempotency.Service{DB: fx.db}
+	failure := errors.New("reject fulfillment")
+	opts := OrderInventoryOptions{ForceDeduct: true, AfterApply: func(*gorm.DB, string) error { return failure }}
+	summary, err := fx.service.DeductInventoryForOrder(ctx, fx.order.ID, opts)
+	require.ErrorIs(t, err, failure)
+	require.Zero(t, summary.LinesSynced)
+	var n int64
+	require.NoError(t, fx.db.Model(&idempotency.Record{}).Count(&n).Error)
+	require.Zero(t, n)
+	opts.AfterApply = nil
+	_, err = fx.service.DeductInventoryForOrder(ctx, fx.order.ID, opts)
+	require.NoError(t, err)
+	replayed, err := fx.service.DeductInventoryForOrder(ctx, fx.order.ID, opts)
+	require.NoError(t, err)
+	require.Zero(t, replayed.LinesSynced)
+	require.Equal(t, 1, replayed.LinesSkipped)
+	require.NoError(t, fx.db.Model(fx.line).Update("quantity", 9).Error)
+	_, err = fx.service.DeductInventoryForOrder(ctx, fx.order.ID, opts)
+	require.ErrorContains(t, err, "INVENTORY_DEDUCT_KEY_CONFLICT")
+	for _, expected := range []int{1, 0} {
+		restored, err := fx.service.RestoreInventoryForOrder(ctx, fx.order.ID, OrderInventoryOptions{})
+		require.NoError(t, err)
+		require.Equal(t, expected, restored.LinesSynced)
+	}
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 10, b.OnHand)
+	require.Equal(t, 10, *sku.Stock)
+	facts, err := fx.service.SummarizeOrderInventoryEffects(ctx, fx.order.ID)
+	require.NoError(t, err)
+	require.True(t, facts.FullyRestored)
+	for _, invalid := range []map[string]any{
+		{"warehouse_id": uuid.New()},
+		{"warehouse_id": fx.warehouse.ID, "tenant_id": 99},
+	} {
+		require.NoError(t, fx.db.Model(&OrderInventoryEffect{}).Where("order_id=? AND effect_type=?", fx.order.ID, EffectTypeRestore).Updates(invalid).Error)
+		facts, err = fx.service.SummarizeOrderInventoryEffects(ctx, fx.order.ID)
+		require.NoError(t, err)
+		require.False(t, facts.FullyRestored)
+		open, err := fx.service.HasUncompensatedOrderInventory(ctx, fx.order.ID)
+		require.NoError(t, err)
+		require.True(t, open)
+	}
+}
+
+func TestOrderDirectDeductProtectsOtherReservationsAndDamagedStock(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	require.NoError(t, fx.db.Create(&WarehouseStockBalance{TenantID: 41, WarehouseID: fx.warehouse.ID, ProductSKUID: fx.sku.ID, OnHand: 10, Reserved: 6, Damaged: 2, Version: 1}).Error)
+	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.ErrorIs(t, err, ErrInsufficientSKUStock)
+	balance, sku := fx.reloadStock(t)
+	require.Equal(t, 2, balance.Available())
+	require.Equal(t, 10, *sku.Stock)
+}
+
+func TestOrderCannotConsumeReservationFromAnotherOrder(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	ctx := t.Context()
+	_, err := fx.service.DeductInventoryForOrder(ctx, fx.order.ID, OrderInventoryOptions{})
+	require.NoError(t, err)
+	require.NoError(t, fx.db.Model(&OrderInventoryEffect{}).Where("order_item_id=?", fx.line.ID).UpdateColumn("order_id", uuid.New()).Error)
+	_, err = fx.service.DeductInventoryForOrder(ctx, fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.ErrorIs(t, err, ErrOrderInventoryState)
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 3, b.Reserved)
+	require.Equal(t, 10, b.OnHand)
+	require.Equal(t, 10, *sku.Stock)
+}
+
+func TestRestoreRejectsReboundLine(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.NoError(t, err)
+	// The fixture line points at fx.sku.ID. Updating that model in place
+	// would also redirect reloadStock away from the original balance.
+	rebound := uuid.New()
+	update := fx.db.Model(&orderLineMirror{}).Where("id = ? AND order_id = ?", fx.line.ID, fx.order.ID).
+		UpdateColumn("product_sku_id", rebound)
+	require.NoError(t, update.Error)
+	require.EqualValues(t, 1, update.RowsAffected)
+	var persisted orderLineMirror
+	require.NoError(t, fx.db.First(&persisted, "id = ?", fx.line.ID).Error)
+	require.Equal(t, &rebound, persisted.ProductSKUID)
+	require.NotEqual(t, rebound, fx.sku.ID)
+	_, err = fx.service.RestoreInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{})
+	require.ErrorIs(t, err, ErrOrderInventoryState)
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 7, b.OnHand)
+	require.Equal(t, 7, *sku.Stock)
+}
+
+func TestRestoreRejectsInconsistentDeductionEvidence(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.NoError(t, err)
+	require.NoError(t, fx.db.Model(&InventoryMovement{}).Where("source_id=? AND movement_type=?", fx.line.ID, MovementOrderDeduct).UpdateColumn("quantity", -1).Error)
+	_, err = fx.service.RestoreInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{})
+	require.ErrorIs(t, err, ErrOrderInventoryState)
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 7, b.OnHand)
+	require.Equal(t, 7, *sku.Stock)
+}
+
+func TestReturnMovementReplayChecksSourceAndCumulativeReceipts(t *testing.T) {
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.NoError(t, err)
+	in := SalesReturnStockInput{TenantID: fx.order.TenantID, WarehouseID: fx.warehouse.ID, ProductSKUID: fx.sku.ID, OrderID: fx.order.ID, OrderItemID: fx.line.ID, SalesReturnID: uuid.New(), SalesReturnItemID: uuid.New(), Quantity: 2, Disposition: ReturnDispositionDamaged, BusinessEventKey: uuid.NewString()}
+	receive := func() error {
+		return fx.db.Transaction(func(tx *gorm.DB) error {
+			_, err := (WarehouseStockService{}).ReceiveSalesReturn(t.Context(), tx, in)
+			return err
+		})
+	}
+	require.NoError(t, receive())
+	require.NoError(t, receive())
+	in.Reason = "different input"
+	require.ErrorIs(t, receive(), ErrOrderInventoryState)
+	in.Reason = ""
+	in.Disposition = ReturnDispositionSellable
+	require.ErrorIs(t, receive(), ErrOrderInventoryState)
+	in.SalesReturnID, in.SalesReturnItemID, in.BusinessEventKey = uuid.New(), uuid.New(), uuid.NewString()
+	require.ErrorIs(t, receive(), ErrOrderInventoryState)
+	in.Quantity = 1
+	require.NoError(t, receive())
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 10, b.OnHand)
+	require.Equal(t, 2, b.Damaged)
+	require.Equal(t, 8, *sku.Stock)
+}
+
+func TestRestoreRejectsStockOverflowBeforeWriting(t *testing.T) {
+	require.Zero(t, (WarehouseStockBalance{OnHand: math.MinInt, Reserved: 1}).Available())
+	fx := newOrderInventoryFixture(t, "manual", true, true)
+	_, err := fx.service.DeductInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{ForceDeduct: true})
+	require.NoError(t, err)
+	require.NoError(t, fx.db.Model(&product.ProductSKU{}).Where("id=?", fx.sku.ID).UpdateColumn("stock", math.MaxInt).Error)
+	_, err = fx.service.RestoreInventoryForOrder(t.Context(), fx.order.ID, OrderInventoryOptions{})
+	require.ErrorIs(t, err, ErrOrderInventoryState)
+	b, sku := fx.reloadStock(t)
+	require.Equal(t, 7, b.OnHand)
+	require.Equal(t, math.MaxInt, *sku.Stock)
 }

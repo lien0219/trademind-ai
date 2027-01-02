@@ -1,4 +1,5 @@
 import { expect, type Locator, type Page } from '@playwright/test';
+import { layoutTokens } from '../../src/constants/layoutTokens';
 import type { ConsoleGuard } from './console-guard';
 import type { NetworkWriteGuard } from './network-guard';
 
@@ -30,24 +31,59 @@ export async function expectDrawerWithinViewport(page: Page) {
   await expectOverlayWithinViewport(page.locator('.ant-drawer-content-wrapper:visible').first(), page, 'drawer');
 }
 
-export async function expectHeaderContentAligned(page: Page) {
-  const value = await page.evaluate(() => {
-    const header = document.querySelector('.tm-page-container .ant-page-header')?.getBoundingClientRect();
-    const content = document.querySelector('.tm-page-container__content')?.getBoundingClientRect();
-    if (!header || !content) return null;
-    return {
-      headerLeft: header.left,
-      headerRight: header.right,
-      contentLeft: content.left,
-      contentRight: content.right,
-      leftDelta: Math.abs(header.left - content.left),
-      rightDelta: Math.abs(header.right - content.right),
+export async function expectHeaderContentAligned(page: Page, blockSelector?: string) {
+  const value = await page.evaluate((selector) => {
+    const shell = document.querySelector('.ant-pro-layout-content')?.getBoundingClientRect();
+    const header = document.querySelector('.tm-page-container .ant-page-header');
+    const content = document.querySelector('.tm-page-container__content');
+    if (!shell || !header || !content) return null;
+    const gutters = (element: Element) => {
+      const bounds = element.getBoundingClientRect();
+      const style = getComputedStyle(element);
+      return {
+        left: bounds.left - shell.left + parseFloat(style.paddingLeft),
+        right: shell.right - bounds.right + parseFloat(style.paddingRight),
+      };
     };
-  });
+    const rows = new Map<number, { left: number; right: number }>();
+    if (selector) {
+      for (const block of content.querySelectorAll(selector)) {
+        const { top, left, right, width } = block.getBoundingClientRect();
+        if (!width) continue;
+        const y = Math.round(top);
+        const row = rows.get(y);
+        rows.set(y, {
+          left: Math.min(row?.left ?? Infinity, left - shell.left),
+          right: Math.min(row?.right ?? Infinity, shell.right - right),
+        });
+      }
+    }
+    return {
+      viewport: window.innerWidth,
+      available: shell.width,
+      header: gutters(header),
+      content: gutters(content),
+      rows: Array.from(rows.values()),
+    };
+  }, blockSelector);
   expect(value, 'header/content alignment metrics').not.toBeNull();
   if (!value) return;
-  expect(value.leftDelta, `header/content left delta ${JSON.stringify(value)}`).toBeLessThanOrEqual(4);
-  expect(value.rightDelta, `header/content right delta ${JSON.stringify(value)}`).toBeLessThanOrEqual(4);
+  // Measure against the layout shell: a narrow page can still have a perfectly aligned header.
+  const { pageMaxOuterGap, pageMaxWidth, pagePaddingXMin, pagePaddingX } = layoutTokens;
+  const outerGap = Math.min(pageMaxOuterGap, Math.max(0, (value.available - pageMaxWidth) / 2));
+  const padding = Math.min(pagePaddingX, Math.max(pagePaddingXMin, value.viewport * 0.015));
+  const expected = outerGap + padding;
+  if (blockSelector) expect(value.rows.length, `visible blocks: ${blockSelector}`).toBeGreaterThan(0);
+  const parts = [value.header, value.content, ...value.rows];
+  for (const [index, bounds] of parts.entries()) {
+    const part = ['header', 'content'][index] ?? `row ${index - 1}`;
+    for (const edge of ['left', 'right'] as const) {
+      expect(
+        Math.abs(bounds[edge] - expected),
+        `${part} ${edge} gutter (expected ${expected}): ${JSON.stringify(value)}`,
+      ).toBeLessThanOrEqual(1);
+    }
+  }
 }
 
 export async function expectTableFilterBarAlignedLeft(page: Page) {

@@ -1,4 +1,5 @@
 import { tr, trFormat } from '@/i18n';
+import { useLanguage } from '@/i18n/useLanguage';
 import {
   ApiOutlined,
   BellOutlined,
@@ -76,7 +77,7 @@ const GATE_META: Record<ReleaseGateStatus, { color: string; text: string }> = {
 
 function healthTag(status?: string) {
   const st = (status || '') as HealthLayerStatus;
-  const m = HEALTH_META[st] ?? { color: 'default', text: status || tr("未知") };
+  const m = HEALTH_META[st] ?? { color: 'default', text: tr("未知") };
   return (
     <Tag color={m.color} style={{ margin: 0 }}>
       {m.text}
@@ -86,7 +87,7 @@ function healthTag(status?: string) {
 
 function gateTag(status?: string) {
   const st = (status || '') as ReleaseGateStatus;
-  const m = GATE_META[st] ?? { color: 'default', text: status || tr("未知") };
+  const m = GATE_META[st] ?? { color: 'default', text: tr("未知") };
   return (
     <Tag color={m.color} style={{ margin: 0 }}>
       {m.text}
@@ -333,12 +334,12 @@ function MetricsGrid({ metrics }: { metrics: DouyinMetricsSummary | null }) {
 }
 
 function ReleaseGatePanel({ gate }: { gate: DouyinReleaseGate | null }) {
-  if (!gate) return <Text type="secondary">{tr("正在载入门禁清单...")}</Text>;
+  if (!gate) return <Text type="secondary">{tr("加载中…")}</Text>;
   return (
     <Space direction="vertical" size={12} className={styles.releaseGatePanel}>
       <Space wrap className={styles.releaseGateSummary}>
-        <Text strong>{tr("发布结论")}</Text>
-        <Tag color="processing">{releaseGateConclusionLabel(gate.overallConclusion)}</Tag>
+        <Text strong>{tr("检查结果")}</Text>
+        <Tag style={{ whiteSpace: 'normal' }}>{releaseGateConclusionLabel(gate.overallConclusion)}</Tag>
         <Text type="secondary">{tr("检查时间：")}{formatDateTime(gate.checkedAt)}</Text>
       </Space>
       <List<DouyinReleaseGateItem>
@@ -348,11 +349,11 @@ function ReleaseGatePanel({ gate }: { gate: DouyinReleaseGate | null }) {
         renderItem={(item) => (
           <List.Item>
             <div className={styles.releaseGateRow}>
-              <Space size={8}>
-                <Text>{item.label}</Text>
+              <Space wrap size={8}>
+                <Text>{tr(item.label)}</Text>
                 {gateTag(item.status)}
               </Space>
-              {item.message ? <Text type="secondary">{item.message}</Text> : null}
+              {item.message ? <Text type="secondary">{tr(item.message)}</Text> : null}
             </div>
           </List.Item>
         )}
@@ -362,6 +363,7 @@ function ReleaseGatePanel({ gate }: { gate: DouyinReleaseGate | null }) {
 }
 
 export default function DouyinRuntimePanel() {
+  useLanguage();
   const [loading, setLoading] = useState(true);
   const [healthChecking, setHealthChecking] = useState(false);
   const [storageTesting, setStorageTesting] = useState(false);
@@ -673,7 +675,7 @@ export default function DouyinRuntimePanel() {
                   >
                     <Space>
                       <Tag color={item.severity === 'error' ? 'error' : item.severity === 'warning' ? 'warning' : 'processing'}>{item.count}</Tag>
-                      <Text>{tr(item.label)}</Text>
+                      <Text>{item.label}</Text>
                     </Space>
                   </List.Item>
                 )}
@@ -683,7 +685,7 @@ export default function DouyinRuntimePanel() {
             )}
           </SectionCard>
 
-          <SectionCard title={tr("发布门禁清单")} description={tr("发布候选检查项；真实端到端联调仍可能因缺少真实凭证而阻塞。")} className={styles.lowerCard}>
+          <SectionCard title={tr("发布检查")} className={styles.lowerCard}>
             <ReleaseGatePanel gate={gate} />
           </SectionCard>
         </div>

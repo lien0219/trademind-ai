@@ -38,6 +38,10 @@ func TestBearerAuthProductionTenantRecoveryAndPlatformRoutes(t *testing.T) {
 		want               int
 	}{
 		{"recovery profile", "GET", "/api/v1/auth/profile", 0, false, 204},
+		{"version without membership", "GET", "/api/v1/version/latest", 0, false, 204},
+		{"version with membership", "GET", "/api/v1/version/latest", 11, false, 204},
+		{"version must match exact path", "GET", "/api/v1/version/latest/extra", 0, false, 403},
+		{"version must match method", "POST", "/api/v1/version/latest", 0, false, 403},
 		{"recovery memberships", "GET", "/api/v1/auth/tenants", 0, false, 204},
 		{"recovery switch", "POST", "/api/v1/auth/tenants/switch", 0, false, 204},
 		{"recovery invitation", "POST", "/api/v1/tenant/invitations/accept", 0, false, 204},

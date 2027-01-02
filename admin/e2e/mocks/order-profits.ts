@@ -125,7 +125,7 @@ export function orderProfitResponse(path: string, query?: URLSearchParams) {
       return ok({ mode: 'overview', orders: [], groups: { shop: [], platform: [], product: [], sku: [] },
         calculatedAt: e2eOrderProfit.calculatedAt, formulaVersion: E2E_ORDER_PROFIT_FORMULA_VERSION,
         overview: [{ ...period, currency: 'CNY', knownPendingRevenueMinor: 10000, unknownRevenueCount: 0, gapCounts: { productCost: 1 },
-          completeBps: 6666, days: [{ ...period, date: '2026-09-05' }] }],
+          completeBps: 6666, days: [{ ...period, date: query.get('end')?.slice(0, 10) || '2026-09-05' }] }],
       });
     }
     if (query?.get('allocation') === 'sales_units_v1') {

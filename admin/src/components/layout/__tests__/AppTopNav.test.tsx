@@ -110,7 +110,16 @@ describe("AppTopNav", () => {
     render(<AppTopNav user={{ ...user, role: "unexpected" }} onLogout={vi.fn()} />);
     await interaction.click(screen.getByRole("button", { name: "当前用户 运营账号" }));
     expect(screen.queryByRole("menuitem", { name: "用户与权限" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("menuitem", { name: "账号安全" })).not.toBeInTheDocument();
     expect(screen.getByRole("menuitem", { name: "GitHub" })).toBeInTheDocument();
+  });
+
+  it("opens devices from the account menu for users with security settings access", async () => {
+    const interaction = userEvent.setup();
+    render(<AppTopNav user={{ ...user, tenantId: 101, isRoot: true }} onLogout={vi.fn()} />);
+    await interaction.click(screen.getByRole("button", { name: "当前用户 运营账号" }));
+    await interaction.click(await screen.findByRole("menuitem", { name: "账号安全" }));
+    expect(history.push).toHaveBeenCalledWith("/settings/security?tab=devices");
   });
 
   it("shows the theme action as an icon with an accessible tooltip", async () => {
@@ -183,6 +192,7 @@ describe("AppTopNav", () => {
     render(<AppTopNav user={{ ...user, tenantId: 2, tenantName: "测试企业", isRoot: true }} onLogout={vi.fn()} />);
 
     const trigger = screen.getByRole("button", { name: "当前工作空间 测试企业" });
+    expect(queryAuthTenants).not.toHaveBeenCalled();
     expect(trigger).toHaveClass("tm-app-top-nav__tenant");
     expect(within(trigger).getByText("测试企业")).toBeInTheDocument();
     expect(trigger).toHaveAttribute("title", "测试企业");
@@ -190,6 +200,7 @@ describe("AppTopNav", () => {
 
     await interaction.click(trigger);
     expect(trigger).toHaveAttribute("aria-expanded", "true");
+    expect(queryAuthTenants).toHaveBeenCalledTimes(1);
   });
 
   it("shortens an email display name while retaining the full account", () => {

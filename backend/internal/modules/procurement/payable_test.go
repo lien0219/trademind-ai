@@ -1,6 +1,7 @@
 package procurement
 
 import (
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -13,6 +14,17 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"gorm.io/gorm"
 )
+
+func TestPayableEntryGroupsDoNotShareAppendCapacity(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	entries := []PayableEntry{{PurchaseOrderID: a, Sequence: 1}, {PurchaseOrderID: a, Sequence: 2}, {PurchaseOrderID: b, Sequence: 1}}
+	grouped := groupPayableEntryRows(entries)
+	require.Len(t, grouped[a], 2)
+	require.Same(t, &entries[1], &grouped[a][1])
+	grouped[a] = append(grouped[a], PayableEntry{PurchaseOrderID: a, Sequence: 3})
+	require.Equal(t, b, grouped[b][0].PurchaseOrderID)
+	require.Empty(t, groupPayableEntryRows(nil))
+}
 
 func TestPayableReconciliationAndReversal(t *testing.T) {
 	fx := newReceivedPurchaseFixture(t, 5)
@@ -66,6 +78,7 @@ func TestPayableReconciliationAndReversal(t *testing.T) {
 	_, err = fx.Service.RecordPayable(ctx, 1, orderID, actor, pay, audit)
 	require.ErrorIs(t, err, ErrInvalidInput)
 	pay.OccurredOn = time.Now().UTC().Format(time.DateOnly)
+	originalPayment := pay
 	entry, err := fx.Service.RecordPayable(ctx, 1, orderID, actor, pay, audit)
 	require.NoError(t, err)
 	current = read()
@@ -117,6 +130,10 @@ func TestPayableReconciliationAndReversal(t *testing.T) {
 	current = read()
 	require.Equal(t, int64(7000), *current.Outstanding)
 	require.Len(t, current.Entries, 3)
+	replayedPayment, err := fx.Service.RecordPayable(ctx, 1, orderID, actor, originalPayment, func(*gorm.DB, *PayableEntry) error { t.Fatal("unexpected audit on replay"); return nil })
+	require.NoError(t, err)
+	require.Equal(t, entry.ID, replayedPayment.ID)
+	require.Equal(t, current.Version, read().Version)
 	require.NoError(t, fx.DB.Model(&GoodsReceiptItem{}).Where("id = ?", fx.ReceiptItem.ID).Update("quantity", 4).Error)
 	damaged := read()
 	require.Equal(t, "blocked", damaged.Status)
@@ -247,4 +264,31 @@ func TestPayableV1EncodingUnchanged(t *testing.T) {
 	changed := old
 	changed.OccurredOn = "2026-01-01"
 	require.NotEqual(t, payableHash("basis", nil, []PayableEntry{old}), payableHash("basis", nil, []PayableEntry{changed}))
+}
+
+func TestPayableReplayRejectsDamagedEvidenceOutsideRequestHash(t *testing.T) {
+	fx := newReceivedPurchaseFixture(t, 5)
+	ctx := t.Context()
+	row, err := fx.Service.Payable(ctx, 1, fx.Order.ID)
+	require.NoError(t, err)
+	actor := uuid.New()
+	cmd := PayableCommand{Kind: "confirm", Currency: "CNY", AmountMinor: "0", DueDate: "2030-01-01", Reference: "OPEN-01", ExpectedVersion: row.Version, IdempotencyKey: "payable-open-test"}
+	audit := func(*gorm.DB, *PayableEntry) error { return nil }
+	original, err := fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
+	require.NoError(t, err)
+	replayed, err := fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
+	require.NoError(t, err)
+	require.Equal(t, original.RequestHash, replayed.RequestHash)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	copyRow := *row
+	require.False(t, copyRow.replay(cancelled, []PayableEntry{*original}, time.Now().Add(24*time.Hour)))
+	require.Equal(t, original.Reference, replayed.Reference)
+	_, err = fx.Service.RecordPayable(ctx, 1, fx.Order.ID, uuid.New(), cmd, audit)
+	require.ErrorIs(t, err, ErrIdempotencyConflict)
+	for _, bad := range []map[string]any{{"sequence": 3}, {"sequence": 1, "returned_minor": 1}, {"returned_minor": 0, "basis_hash": row.Version}, {"basis_hash": original.BasisHash, "supplier_id": uuid.New()}} {
+		require.NoError(t, fx.Service.DB.Model(&PayableEntry{}).Where("id=?", original.ID).UpdateColumns(bad).Error)
+		_, err = fx.Service.RecordPayable(ctx, 1, fx.Order.ID, actor, cmd, audit)
+		require.ErrorIs(t, err, ErrIdempotencyConflict)
+	}
 }

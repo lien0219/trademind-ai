@@ -22,6 +22,7 @@ export type PublishTargetPlatform = {
 };
 
 export type PublishTargetsResponse = {
+  batchLimits?: import('@/constants/publishLimits').PublishBatchLimits;
   productId: string;
   platforms: PublishTargetPlatform[];
 };

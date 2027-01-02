@@ -34,3 +34,7 @@
 - [ORDER_EXCEPTION_WORKBENCH_DESIGN.md](ORDER_EXCEPTION_WORKBENCH_DESIGN.md)
 - [ORDER_SYNC_PARTIAL_SUCCESS_UX.md](ORDER_SYNC_PARTIAL_SUCCESS_UX.md)
 - [ORDER_SKU_MATCHING_UX.md](ORDER_SKU_MATCHING_UX.md)
+
+## 库存异常处理
+
+发货扣减只能消费本订单匹配数量和仓库的预占。自动取消回补前在订单锁内再次核对终态。订单异常中的库存同步重试复用库存服务，只有确认失败的尝试可以重试。结果未知时先按任务 ID 查看刊登和平台证据，不再次扣减订单库存。

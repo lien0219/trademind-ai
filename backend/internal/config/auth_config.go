@@ -18,32 +18,31 @@ const (
 
 // AuthConfig holds authentication and session settings.
 type AuthConfig struct {
-	SessionMode                  string
-	AccessTokenTTLMinutes        int
-	RefreshTokenTTLDays          int
-	SecureCookie                 bool
-	CookieDomain                 string
-	CookieSameSite               string
-	LoginMaxAttempts             int
-	LoginWindowMinutes           int
-	AccountLockMinutes           int
-	LoginIPRateLimit             int
-	RefreshRateLimit             int
-	PasswordMinLength            int
-	PasswordRequireChangeOnReset bool
-	JWTActiveKeyID               string
-	JWTActiveSecret              string
-	JWTPreviousKeyID             string
-	JWTPreviousSecret            string
-	JWTRotationGraceMinutes      int
-	AppMasterActiveKeyID         string
-	AppMasterActiveKey           string
-	AppMasterPreviousKeys        string
-	UploadMaxFiles               int
-	UploadMaxImagePixels         int64
-	UploadMaxImageWidth          int
-	UploadMaxImageHeight         int
-	UploadMaxAnimationFrames     int
+	SessionMode              string
+	AccessTokenTTLMinutes    int
+	RefreshTokenTTLDays      int
+	SecureCookie             bool
+	CookieDomain             string
+	CookieSameSite           string
+	LoginMaxAttempts         int
+	LoginWindowMinutes       int
+	AccountLockMinutes       int
+	LoginIPRateLimit         int
+	RefreshRateLimit         int
+	PasswordMinLength        int
+	JWTActiveKeyID           string
+	JWTActiveSecret          string
+	JWTPreviousKeyID         string
+	JWTPreviousSecret        string
+	JWTRotationGraceMinutes  int
+	AppMasterActiveKeyID     string
+	AppMasterActiveKey       string
+	AppMasterPreviousKeys    string
+	UploadMaxFiles           int
+	UploadMaxImagePixels     int64
+	UploadMaxImageWidth      int
+	UploadMaxImageHeight     int
+	UploadMaxAnimationFrames int
 }
 
 // AccessTokenTTL returns configured access token lifetime.
@@ -119,32 +118,31 @@ func loadAuthConfig(appEnv string) AuthConfig {
 		}
 	}
 	return AuthConfig{
-		SessionMode:                  mode,
-		AccessTokenTTLMinutes:        atoiOrDefault(os.Getenv("AUTH_ACCESS_TOKEN_TTL_MINUTES"), 15),
-		RefreshTokenTTLDays:          atoiOrDefault(os.Getenv("AUTH_REFRESH_TOKEN_TTL_DAYS"), 7),
-		SecureCookie:                 envBool(os.Getenv("AUTH_SECURE_COOKIE"), IsStagingOrProduction(appEnv)),
-		CookieDomain:                 strings.TrimSpace(os.Getenv("AUTH_COOKIE_DOMAIN")),
-		CookieSameSite:               firstNonEmpty(os.Getenv("AUTH_COOKIE_SAME_SITE"), "Lax"),
-		LoginMaxAttempts:             atoiOrDefault(os.Getenv("AUTH_LOGIN_MAX_ATTEMPTS"), 5),
-		LoginWindowMinutes:           atoiOrDefault(os.Getenv("AUTH_LOGIN_WINDOW_MINUTES"), 15),
-		AccountLockMinutes:           atoiOrDefault(os.Getenv("AUTH_ACCOUNT_LOCK_MINUTES"), 30),
-		LoginIPRateLimit:             atoiOrDefault(os.Getenv("AUTH_LOGIN_IP_RATE_LIMIT"), 30),
-		RefreshRateLimit:             atoiOrDefault(os.Getenv("AUTH_REFRESH_RATE_LIMIT"), 60),
-		PasswordMinLength:            atoiOrDefault(os.Getenv("AUTH_PASSWORD_MIN_LENGTH"), 8),
-		PasswordRequireChangeOnReset: envBool(os.Getenv("AUTH_PASSWORD_REQUIRE_CHANGE_ON_ADMIN_RESET"), true),
-		JWTActiveKeyID:               strings.TrimSpace(os.Getenv("JWT_ACTIVE_KEY_ID")),
-		JWTActiveSecret:              strings.TrimSpace(os.Getenv("JWT_ACTIVE_SECRET")),
-		JWTPreviousKeyID:             strings.TrimSpace(os.Getenv("JWT_PREVIOUS_KEY_ID")),
-		JWTPreviousSecret:            strings.TrimSpace(os.Getenv("JWT_PREVIOUS_SECRET")),
-		JWTRotationGraceMinutes:      atoiOrDefault(os.Getenv("JWT_ROTATION_GRACE_MINUTES"), 60),
-		AppMasterActiveKeyID:         strings.TrimSpace(os.Getenv("APP_MASTER_ACTIVE_KEY_ID")),
-		AppMasterActiveKey:           strings.TrimSpace(os.Getenv("APP_MASTER_ACTIVE_KEY")),
-		AppMasterPreviousKeys:        strings.TrimSpace(os.Getenv("APP_MASTER_PREVIOUS_KEYS")),
-		UploadMaxFiles:               atoiOrDefault(os.Getenv("UPLOAD_MAX_FILES"), 10),
-		UploadMaxImagePixels:         int64(atoiOrDefault(os.Getenv("UPLOAD_MAX_IMAGE_PIXELS"), 50_000_000)),
-		UploadMaxImageWidth:          atoiOrDefault(os.Getenv("UPLOAD_MAX_IMAGE_WIDTH"), 8192),
-		UploadMaxImageHeight:         atoiOrDefault(os.Getenv("UPLOAD_MAX_IMAGE_HEIGHT"), 8192),
-		UploadMaxAnimationFrames:     atoiOrDefault(os.Getenv("UPLOAD_MAX_ANIMATION_FRAMES"), 300),
+		SessionMode:              mode,
+		AccessTokenTTLMinutes:    atoiOrDefault(os.Getenv("AUTH_ACCESS_TOKEN_TTL_MINUTES"), 15),
+		RefreshTokenTTLDays:      atoiOrDefault(os.Getenv("AUTH_REFRESH_TOKEN_TTL_DAYS"), 7),
+		SecureCookie:             envBool(os.Getenv("AUTH_SECURE_COOKIE"), IsStagingOrProduction(appEnv)),
+		CookieDomain:             strings.TrimSpace(os.Getenv("AUTH_COOKIE_DOMAIN")),
+		CookieSameSite:           firstNonEmpty(os.Getenv("AUTH_COOKIE_SAME_SITE"), "Lax"),
+		LoginMaxAttempts:         atoiOrDefault(os.Getenv("AUTH_LOGIN_MAX_ATTEMPTS"), 5),
+		LoginWindowMinutes:       atoiOrDefault(os.Getenv("AUTH_LOGIN_WINDOW_MINUTES"), 15),
+		AccountLockMinutes:       atoiOrDefault(os.Getenv("AUTH_ACCOUNT_LOCK_MINUTES"), 30),
+		LoginIPRateLimit:         atoiOrDefault(os.Getenv("AUTH_LOGIN_IP_RATE_LIMIT"), 30),
+		RefreshRateLimit:         atoiOrDefault(os.Getenv("AUTH_REFRESH_RATE_LIMIT"), 60),
+		PasswordMinLength:        atoiOrDefault(os.Getenv("AUTH_PASSWORD_MIN_LENGTH"), 8),
+		JWTActiveKeyID:           strings.TrimSpace(os.Getenv("JWT_ACTIVE_KEY_ID")),
+		JWTActiveSecret:          strings.TrimSpace(os.Getenv("JWT_ACTIVE_SECRET")),
+		JWTPreviousKeyID:         strings.TrimSpace(os.Getenv("JWT_PREVIOUS_KEY_ID")),
+		JWTPreviousSecret:        strings.TrimSpace(os.Getenv("JWT_PREVIOUS_SECRET")),
+		JWTRotationGraceMinutes:  atoiOrDefault(os.Getenv("JWT_ROTATION_GRACE_MINUTES"), 60),
+		AppMasterActiveKeyID:     strings.TrimSpace(os.Getenv("APP_MASTER_ACTIVE_KEY_ID")),
+		AppMasterActiveKey:       strings.TrimSpace(os.Getenv("APP_MASTER_ACTIVE_KEY")),
+		AppMasterPreviousKeys:    strings.TrimSpace(os.Getenv("APP_MASTER_PREVIOUS_KEYS")),
+		UploadMaxFiles:           atoiOrDefault(os.Getenv("UPLOAD_MAX_FILES"), 10),
+		UploadMaxImagePixels:     int64(atoiOrDefault(os.Getenv("UPLOAD_MAX_IMAGE_PIXELS"), 50_000_000)),
+		UploadMaxImageWidth:      atoiOrDefault(os.Getenv("UPLOAD_MAX_IMAGE_WIDTH"), 8192),
+		UploadMaxImageHeight:     atoiOrDefault(os.Getenv("UPLOAD_MAX_IMAGE_HEIGHT"), 8192),
+		UploadMaxAnimationFrames: atoiOrDefault(os.Getenv("UPLOAD_MAX_ANIMATION_FRAMES"), 300),
 	}
 }
 

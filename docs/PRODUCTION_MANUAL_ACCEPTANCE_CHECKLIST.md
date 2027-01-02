@@ -1,10 +1,15 @@
-# P10 Manual Acceptance Checklist
+# TradeMind 人工验收清单
 
-Status: **Feature Manual Acceptance Confirmed / Deployment Acceptance Pending**
+现有功能的签收范围和确认日期见[功能人工验收](PROGRESS.md#功能人工验收)。本页供后续变更和发布复查，空框表示可复用步骤。按变更范围选用，结果记在 PR 或发布工单。
 
-Sections A-G validate repository-side P10 development without contacting Douyin or promoting runtime beyond L0. Section H is a separate, externally authorized L3 acceptance for the only supported real mutation: saving one reviewed product as a Douyin platform draft. Record the operator, date, environment, source HEAD, tenant, allowlisted shop, observed result and redacted evidence in the PR or release work order. Do not commit a completed checklist, report, screenshot or log artifact to the repository. Do not record credential values, OAuth state values, Authorization/Cookie headers, database/Redis URLs or raw Provider responses.
+| 场景 | 复查范围 |
+| --- | --- |
+| 本地能力与隔离回归 | A–F 使用离线凭据或模拟数据，保持 [L0](PRODUCTION_CAPABILITY_BOUNDARY.md)，不访问抖店。 |
+| 企业、权限与多语言 | I 配合[多租户用例](MULTI_TENANT_ACCEPTANCE.md)和[权限用例](SECURITY_PERMISSION_CHECKLIST.md)复查。 |
+| 业务流程与部署 | J 在独立预生产环境复查。G 按发布版本单独验证恢复、回滚与运行指标。 |
+| 真实平台 | 先核对[外部前提](#real-platform-acceptance)。H 仅用于另行审批的 L3 抖店平台草稿写入，功能签收不授予操作权限。 |
 
-Automated regression is owned by GitHub Actions and does not complete this manual checklist, real PostgreSQL/runtime acceptance, performance acceptance or real-platform verification. The maintainer confirmed feature-level manual acceptance on 2026-08-21; the repository checklist below still tracks deployment, external infrastructure, credential and real-platform evidence, which must not be inferred from that feature sign-off.
+记录操作者、日期、环境、提交或镜像、租户、授权店铺、实际结果及脱敏证据。不得提交已勾选清单、报告、截图或日志，不记录凭据、OAuth state、Authorization、Cookie、数据库或 Redis 连接串及原始 Provider 响应。CI、安全、性能和生产放行分别核对。
 
 ## A. Credential
 
@@ -84,8 +89,8 @@ Run only on an independent pre-production or explicitly approved production targ
 - [ ] Confirm source HEAD/image, CI checks, migration backup, isolated restore, application rollback and rollback ownership are recorded in the release work order.
 - [ ] Confirm the database contains at most one enabled tenant/shop allowlist and the selected shop is an active, authorized `douyin_shop` owned by that tenant.
 - [ ] Confirm one active gray policy for the same shop with `maxSku<=100`, approved by two different administrators acting as Owner and Technical Lead.
-- [ ] Confirm `P10_CURRENT_ALLOWED_LEVEL=L3`, real Provider/network/credential/product-draft-write/Worker flags are true, `PRODUCT_PUBLISH_QUEUE_ENABLED=true`, and `WORKER_REAPER_ENABLED=true`.
-- [ ] Confirm `P10_AUTOMATIC_RETRY_ENABLED=false`, `P10_INVENTORY_MUTATION_ENABLED=false`, and no online-publish setting is enabled.
+- [ ] Confirm `PLATFORM_CAPABILITY_LEVEL=L3`, real Provider/network/credential/product-draft-write/Worker flags are true, `PRODUCT_PUBLISH_QUEUE_ENABLED=true`, and `WORKER_REAPER_ENABLED=true`.
+- [ ] Confirm `PLATFORM_AUTOMATIC_RETRY_ENABLED=false`, `PLATFORM_INVENTORY_MUTATION_ENABLED=false`, and no online-publish setting is enabled.
 - [ ] Keep provider, tenant, shop and write kill switches active until the final go/no-go; release only the approved scope and leave the read switch independent.
 - [ ] Create the task from the operation-task center for one eligible product. Confirm product/shop/SKU/mapping/request snapshots are frozen and no platform request occurs before approval.
 - [ ] Approve the exact draft version and payload hash, then execute once. Confirm a duplicate request/idempotency key does not create another downstream task or platform draft.
@@ -100,7 +105,7 @@ Run only on an independent pre-production or explicitly approved production targ
 
 ## I. Organization, Permissions and Localization
 
-Status: **not signed off**. These checks do not authorize real platform writes.
+Use isolated accounts and shops. These checks do not authorize real platform writes.
 
 - [ ] Bootstrap a new isolated database using the configured default administrator. Verify every intended system navigation and action is available before creating an organization; another administrator or platform operator must not inherit the singleton Root identity.
 - [ ] Repeat with an upgraded historical database. Verify the Root binding remains unique, normal members cannot select unauthorized organizations, and old sessions are revoked after a tenant switch or suspension.
@@ -110,10 +115,10 @@ Status: **not signed off**. These checks do not authorize real platform writes.
 - [ ] Verify `YYYY-MM-DD`, `DD/MM/YYYY` and `MM/DD/YYYY` using UTC and organization timezones near midnight. Thai display must not silently change Gregorian business dates to Buddhist years. Currency formatting must retain the fact's original currency and amount.
 - [ ] Verify organization configuration save, concurrent version conflict, historical restore, template preview, import without automatic writes, and export without secrets. AI/collect/inventory/order defaults must affect only their documented new-task/new-record paths.
 - [ ] Check login and organization configuration at 1440/1280/1024/768/375 widths in every locale; review long text, loading/error/readonly states, dialogs, console errors and root horizontal overflow.
-- [ ] Complete the remaining product/order/inventory/procurement/finance/customer/operations translations, rerun the strict whole-site audit, classify candidates and independently review the translated UI. A green incremental audit is insufficient.
+- [ ] For changes to user-facing copy, review the affected product, order, inventory, procurement, finance, customer service and operations screens in all six languages. Check the strict whole-site audit and review its findings in context.
 - [ ] Verify the exact delivery HEAD passes required CI, PostgreSQL/Redis isolation, migration compatibility, Race and relevant E2E/security checks before signing off. Skipped or cancelled checks remain outstanding.
 
-No schema migration is introduced by the localization changes. Rolling back code restores earlier behavior; the browser regional-display key may be cleared independently. Existing tenant migration and backup/restore requirements still apply.
+For upgrades, check existing regional preferences and follow the [tenant migration and recovery requirements](MULTI_TENANT_MIGRATION.md).
 
 ## J. Existing Business Workflows
 
@@ -150,9 +155,9 @@ Collector tasks persist task status, diagnostics and raw collection results insi
 
 ## Real Platform Acceptance
 
-Status: **blocked_by_external_infrastructure_and_credentials**
+**blocked_by_external_infrastructure_and_credentials** applies until the release owner verifies the prerequisites for the target environment.
 
-The following remain separate and must not be attempted until an independent pre-production server, managed key source, Douyin app credential, revocable allowlisted shop, approved release work order and Section H controls are available:
+Each check requires an independent pre-production server, managed key source, Douyin app credential, revocable allowlisted shop, approved release work order and the controls in section H.
 
 - [ ] Real OAuth authorization and callback.
 - [ ] Real credential rotation/revocation drill.

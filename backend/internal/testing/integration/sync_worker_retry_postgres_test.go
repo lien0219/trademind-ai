@@ -14,7 +14,10 @@ import (
 	"github.com/stretchr/testify/require"
 	"github.com/trademind-ai/trademind/backend/internal/modules/admin"
 	"github.com/trademind-ai/trademind/backend/internal/modules/customersync"
+	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
+	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/modules/ordersync"
+	"github.com/trademind-ai/trademind/backend/internal/modules/productpublish"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/taskqueue"
 	"github.com/trademind-ai/trademind/backend/internal/rdb"
@@ -218,4 +221,88 @@ func processingQueueLength(ctx context.Context, client *goredis.Client, queue st
 		total += client.LLen(ctx, key).Val()
 	}
 	return total
+}
+
+func TestInventoryCompetingBatchRetriesDispatchOnce(t *testing.T) {
+	requireSyncWorkerIntegration(t)
+	f := newTenantPGFixture(t)
+	// Delayed deliveries also run the listing-lock query before checking task state.
+	require.NoError(t, f.db.AutoMigrate(&productpublish.ProductPublicationSKU{}, &inventory.InventorySyncBatch{}, &inventory.InventorySyncTask{}))
+	redisClient, client := newSyncWorkerRedis(t)
+	owner := f.user(t, "inventory-retry")
+	tenant := f.tenant(t, owner, "inventory-retry")
+	store := shop.Shop{TenantID: tenant.ID, Platform: "mock", ShopName: "inventory-retry", Status: shop.StatusActive}
+	require.NoError(t, f.db.Create(&store).Error)
+	original := inventory.InventorySyncBatch{TenantID: tenant.ID, BatchNo: "original", Source: inventory.BatchSourceManual, Status: inventory.BatchStatusFailed, TotalCount: 1, FailedCount: 1}
+	require.NoError(t, f.db.Create(&original).Error)
+	task := inventory.InventorySyncTask{TenantID: tenant.ID, BatchID: &original.ID, BatchNo: original.BatchNo, ShopID: store.ID, ProductID: uuid.New(), Platform: "mock", Status: inventory.StatusFailed, ErrorMessage: "original failure"}
+	require.NoError(t, f.db.Create(&task).Error)
+	queue := "test:sync-worker:inventory-retry:" + uuid.NewString()
+	ctx := t.Context()
+	t.Cleanup(func() { require.NoError(t, client.Del(context.Background(), queue).Err()) })
+	svc := inventory.Service{DB: f.db, Redis: redisClient, QueueEnabled: true, QueueName: queue, OpLog: &operationlog.Service{DB: f.db}}
+	start := make(chan struct{})
+	results := make(chan error, 2)
+	for _, user := range []uuid.UUID{owner.ID, uuid.New()} {
+		go func() {
+			<-start
+			_, err := svc.RetryInventorySyncTasksIntoBatch(ctx, tenant.ID, []uuid.UUID{task.ID}, &user)
+			results <- err
+		}()
+	}
+	close(start)
+	first, second := <-results, <-results
+	require.NotEqual(t, first == nil, second == nil, "first=%v second=%v", first, second)
+	n, err := client.LLen(ctx, queue).Result()
+	require.NoError(t, err)
+	require.EqualValues(t, 1, n)
+	var moved inventory.InventorySyncTask
+	require.NoError(t, f.db.First(&moved, "id=?", task.ID).Error)
+	require.Equal(t, inventory.StatusPending, moved.Status)
+	require.Equal(t, 1, moved.LockVersion)
+	require.NotNil(t, moved.BatchID)
+	require.NotEqual(t, original.ID, *moved.BatchID)
+	require.Contains(t, string(moved.Output), "previousFailure")
+	cutoff := time.Now().Add(time.Minute)
+	require.NoError(t, svc.RecoverPending(ctx, cutoff))
+	require.NoError(t, f.db.First(&moved, "id=?", task.ID).Error)
+	require.Equal(t, inventory.StatusPending, moved.Status)
+	// An empty ready list is not evidence of non-delivery. Reserve the
+	// actual versioned message without claiming the database task.
+	const consumer = "test-reserved"
+	t.Cleanup(func() {
+		require.NoError(t, client.Del(context.Background(), taskqueue.ConsumerProcessingQueue(queue, consumer)).Err())
+	})
+	payload, err := taskqueue.Reserve(ctx, client, queue, consumer, time.Second)
+	require.NoError(t, err)
+	require.Zero(t, client.LLen(ctx, queue).Val())
+	require.NoError(t, svc.RecoverPending(ctx, cutoff))
+	var reserved inventory.InventorySyncTask
+	require.NoError(t, f.db.First(&reserved, "id=?", task.ID).Error)
+	require.Equal(t, inventory.StatusPending, reserved.Status)
+	require.Equal(t, moved.LockVersion, reserved.LockVersion)
+	require.NoError(t, taskqueue.Ack(ctx, client, queue, consumer, payload))
+	require.NoError(t, svc.RecoverPending(ctx, cutoff))
+	var expired inventory.InventorySyncTask
+	require.NoError(t, f.db.First(&expired, "id=?", task.ID).Error)
+	require.Equal(t, inventory.StatusFailed, expired.Status)
+	require.Contains(t, expired.ErrorMessage, "before worker claim")
+	require.NoError(t, svc.ProcessQueuedTask(ctx, task.ID, "delayed"))
+	require.NoError(t, f.db.First(&moved, "id=?", task.ID).Error)
+	require.Equal(t, inventory.StatusFailed, moved.Status)
+	require.Equal(t, expired.ErrorMessage, moved.ErrorMessage)
+	require.Equal(t, expired.LockVersion, moved.LockVersion)
+	require.Nil(t, moved.ExecutionID)
+	n, err = client.LLen(ctx, queue).Result()
+	require.NoError(t, err)
+	require.Zero(t, n)
+	var previous inventory.InventorySyncBatch
+	require.NoError(t, f.db.First(&previous, "id=?", original.ID).Error)
+	require.Zero(t, previous.TotalCount)
+	require.Equal(t, inventory.BatchStatusCancelled, previous.Status)
+	var count int64
+	require.NoError(t, f.db.Model(&inventory.InventorySyncBatch{}).Count(&count).Error)
+	require.EqualValues(t, 2, count)
+	require.NoError(t, f.db.Model(&operationlog.OperationLog{}).Where("tenant_id=? AND action=? AND resource_id=? AND status=?", tenant.ID, "inventory.sync.retry", task.ID.String(), "success").Count(&count).Error)
+	require.EqualValues(t, 1, count)
 }

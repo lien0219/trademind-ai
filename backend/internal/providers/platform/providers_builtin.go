@@ -252,13 +252,13 @@ func (mockProv) SyncInventory(ctx context.Context, req SyncInventoryRequest) (*S
 	pid := strings.TrimSpace(req.ExternalProductID)
 	sk := strings.TrimSpace(req.ExternalSKUID)
 	if pid == "" {
-		return nil, fmt.Errorf("externalProductId missing")
+		return nil, InventoryNotSent(fmt.Errorf("externalProductId missing"))
 	}
 	if sk == "" {
-		return nil, fmt.Errorf("externalSkuId missing")
+		return nil, InventoryNotSent(fmt.Errorf("externalSkuId missing"))
 	}
 	if req.Stock < 0 {
-		return nil, fmt.Errorf("stock must be >= 0")
+		return nil, InventoryNotSent(fmt.Errorf("stock must be >= 0"))
 	}
 	pl := strings.TrimSpace(req.Platform)
 	return &SyncInventoryResult{

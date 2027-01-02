@@ -3,6 +3,14 @@ import { describe, expect, it } from 'vitest';
 import { hasPermission, isReadonly, permissionsForRole, PERMISSIONS, ROLES } from './permission';
 
 describe('profile permissions', () => {
+  it('checks grants against the current profile on every call', () => {
+    const grants: string[] = [PERMISSIONS.INVENTORY_OPERATE];
+    expect(hasPermission(ROLES.ADMIN, PERMISSIONS.INVENTORY_OPERATE, grants)).toBe(true);
+    grants.length = 0;
+    expect(hasPermission(ROLES.ADMIN, PERMISSIONS.INVENTORY_OPERATE, grants)).toBe(false);
+    expect(permissionsForRole(ROLES.ADMIN, ['unrecognized', PERMISSIONS.PRODUCT_VIEW])).toEqual([PERMISSIONS.PRODUCT_VIEW]);
+  });
+
   it('rejects grants from an unknown role even when the profile includes them', () => {
     expect(
       hasPermission('unexpected', PERMISSIONS.USER_MANAGE, [PERMISSIONS.USER_MANAGE]),

@@ -2,6 +2,7 @@ package settlement
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"net/http"
@@ -39,6 +40,17 @@ func newReceivable(t *testing.T) (*Service, Receivable) {
 	detail, err := svc.Receivables(t.Context(), 41, Scope{}, ReceivableQuery{ID: res.Rows[0].ID})
 	require.NoError(t, err)
 	return svc, detail.Rows[0]
+}
+
+func TestReceiptEntryGroupsDoNotShareAppendCapacity(t *testing.T) {
+	a, b := uuid.New(), uuid.New()
+	entries := []ReceiptEntry{{ReconciliationID: a, Sequence: 1}, {ReconciliationID: a, Sequence: 2}, {ReconciliationID: b, Sequence: 1}}
+	grouped := groupReceiptEntryRows(entries)
+	require.Len(t, grouped[a], 2)
+	require.Same(t, &entries[1], &grouped[a][1])
+	grouped[a] = append(grouped[a], ReceiptEntry{ReconciliationID: a, Sequence: 3})
+	require.Equal(t, b, grouped[b][0].ReconciliationID)
+	require.Empty(t, groupReceiptEntryRows(nil))
 }
 
 func TestReceivableLedger(t *testing.T) {
@@ -121,6 +133,14 @@ func TestReceivableLedger(t *testing.T) {
 	require.NoError(t, err)
 	row = read()
 	require.Equal(t, int64(3000), *row.Outstanding)
+	beforeReplay := count
+	original, err := write(payment)
+	require.NoError(t, err)
+	require.Equal(t, last.ID, original.ID)
+	require.Equal(t, beforeReplay, count)
+	require.Equal(t, row.Version, read().Version)
+	_, err = svc.RecordReceipt(ctx, 41, Scope{RestrictStoreScope: true}, row.ID, actor, payment, audit)
+	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	adjustment := settlementCSV("ADJ1,AR-1,CNY,0,4000,-4000,2026-12-21T12:00:00Z")
 	_, err = svc.Confirm(ctx, 41, Scope{}, row.ShopID, "adj.csv", adjustment, fileHash(adjustment), "ar-test-adjust", nil)
 	require.NoError(t, err)
@@ -151,6 +171,8 @@ func TestReceivableLedger(t *testing.T) {
 	require.ErrorIs(t, err, gorm.ErrRecordNotFound)
 	require.NoError(t, svc.DB.Model(&ReceiptEntry{}).Where("id=?", partial.ID).Update("amount_minor", 123).Error)
 	require.Equal(t, "blocked", read().State)
+	_, err = write(reverse)
+	require.ErrorIs(t, err, ErrConflict)
 }
 
 func TestReceivableRefundCoverage(t *testing.T) {
@@ -289,4 +311,36 @@ func TestReceiptV1EncodingUnchanged(t *testing.T) {
 	changed := old
 	changed.OccurredOn = "2026-01-01"
 	require.NotEqual(t, receiptDigest("basis", []ReceiptEntry{old}), receiptDigest("basis", []ReceiptEntry{changed}))
+}
+
+func TestReceiptReplayRejectsMissingOrderEvidence(t *testing.T) {
+	svc, row := newReceivable(t)
+	actor := uuid.New()
+	cmd := ReceiptCommand{Kind: "confirm", ShopID: row.ShopID, Currency: "CNY", AmountMinor: "0", DueDate: "2030-01-01", RefundTreatment: "none", Reference: "OPEN-01", IdempotencyKey: "receipt-open-test", ExpectedVersion: row.Version}
+	write := func() (*ReceiptEntry, error) {
+		return svc.RecordReceipt(t.Context(), 41, Scope{}, row.ID, actor, cmd, func(*gorm.DB, *ReceiptEntry) error { return nil })
+	}
+	first, err := write()
+	require.NoError(t, err)
+	replayed, err := write()
+	require.NoError(t, err)
+	require.Equal(t, first.CommandHash, replayed.CommandHash)
+	cancelled, cancel := context.WithCancel(t.Context())
+	cancel()
+	copyRow := row
+	require.False(t, copyRow.replay(cancelled, []ReceiptEntry{*first}, time.Now().Add(24*time.Hour)))
+	require.Equal(t, first.Reference, replayed.Reference)
+	cmd.Reference = "OTHER-01"
+	_, err = write()
+	require.ErrorIs(t, err, ErrConflict)
+	cmd.Reference = "OPEN-01"
+	require.NoError(t, svc.DB.Model(first).UpdateColumn("sequence", 2).Error)
+	_, err = write()
+	require.ErrorIs(t, err, ErrConflict)
+	require.NoError(t, svc.DB.Model(first).UpdateColumns(map[string]any{"sequence": 1, "order_id": uuid.New()}).Error)
+	_, err = write()
+	require.ErrorIs(t, err, ErrConflict)
+	require.NoError(t, svc.DB.Model(first).UpdateColumn("order_id", uuid.Nil).Error)
+	_, err = write()
+	require.ErrorIs(t, err, ErrConflict)
 }

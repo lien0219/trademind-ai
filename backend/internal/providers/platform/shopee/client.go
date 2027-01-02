@@ -152,7 +152,14 @@ func doShopeeHTTPRead(ctx context.Context, cfg RuntimeConfig, req *http.Request)
 		return nil, 0, err
 	}
 	defer resp.Body.Close()
-	b, err := io.ReadAll(io.LimitReader(resp.Body, 4<<20))
+	limit := int64(4 << 20)
+	if strings.HasSuffix(req.URL.Path, PathProductUpdateStock) {
+		limit++
+	}
+	b, err := io.ReadAll(io.LimitReader(resp.Body, limit))
+	if len(b) > 4<<20 {
+		return nil, resp.StatusCode, platformp.ErrInventoryUnconfirmed
+	}
 	if err != nil {
 		return nil, resp.StatusCode, err
 	}
@@ -171,6 +178,15 @@ func doShopeeHTTPRead(ctx context.Context, cfg RuntimeConfig, req *http.Request)
 		return root, st, fmt.Errorf("shopee http %d: %s", st, trimPreview(string(b), 400))
 	}
 	if err := shopeeErr(root); err != nil {
+		if strings.HasSuffix(req.URL.Path, PathProductUpdateStock) && st == http.StatusOK {
+			if data, ok := root["response"].(map[string]any); ok && data["success_list"] != nil {
+				return nil, st, platformp.ErrInventoryUnconfirmed
+			}
+			if isPermissionLikeInventoryMsg(err.Error()) {
+				return nil, st, platformp.InventoryRejected(platformp.ErrPlatformInventorySyncPermissionDenied)
+			}
+			return nil, st, platformp.ErrInventoryUnconfirmed
+		}
 		return nil, st, err
 	}
 	out, err := unwrapResponse(root)

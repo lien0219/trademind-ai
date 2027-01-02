@@ -839,6 +839,29 @@ func (s *Service) PlainAuthForProviderCtx(ctx context.Context, shopID uuid.UUID)
 	return shopRow, req, nil
 }
 
+// ProviderAuthRevision identifies the exact credential row used to prepare
+// a write. It carries neither credentials nor a provider response.
+type ProviderAuthRevision struct {
+	ID        uuid.UUID
+	UpdatedAt time.Time
+	Version   int64
+}
+
+func (s *Service) ProviderAuthSnapshot(ctx context.Context, tenant int64, id uuid.UUID) (*Shop, platformp.TestConnectionRequest, ProviderAuthRevision, error) {
+	row, token, auth, err := s.decryptedAuthTenantCtx(ctx, id, tenant)
+	var rev ProviderAuthRevision
+	if err != nil {
+		return nil, platformp.TestConnectionRequest{}, rev, err
+	}
+	if token != nil {
+		if token.ReauthorizationRequired || !strings.EqualFold(token.Platform, row.Platform) {
+			return nil, platformp.TestConnectionRequest{}, rev, fmt.Errorf("shop authorization unavailable")
+		}
+		rev = ProviderAuthRevision{ID: token.ID, UpdatedAt: token.UpdatedAt, Version: token.TokenVersion}
+	}
+	return row, auth, rev, nil
+}
+
 // decryptedAuth builds a TestConnectionRequest from DB (for test-connection only).
 func (s *Service) decryptedAuth(c *gin.Context, shopID uuid.UUID) (*Shop, *ShopAuthToken, platformp.TestConnectionRequest, error) {
 	if c == nil {

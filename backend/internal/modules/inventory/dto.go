@@ -8,7 +8,8 @@ import (
 
 // QueueMessage is Redis LIST payload for workers.
 type QueueMessage struct {
-	TaskID string `json:"taskId"`
+	TaskID  string `json:"taskId"`
+	Version int    `json:"version,omitempty"`
 }
 
 // AdjustStockBody POST /products/:id/skus/:skuId/adjust-stock
@@ -321,18 +322,20 @@ type InventoryAlertEntry struct {
 
 // AlertsListQuery filters GET /inventory/alerts.
 type AlertsListQuery struct {
-	TenantID      int64
-	Keyword       string
-	ProductID     *uuid.UUID
-	ProductSKUID  *uuid.UUID
-	Platform      string
-	ShopID        *uuid.UUID
-	AlertType     string
-	StockStatus   string
-	OnlyPublished bool
-	IncludeNormal bool
-	Page          int
-	PageSize      int
+	// Set only by the authenticated caller. nil denotes tenant-wide access.
+	AllowedShopIDs []uuid.UUID
+	TenantID       int64
+	Keyword        string
+	ProductID      *uuid.UUID
+	ProductSKUID   *uuid.UUID
+	Platform       string
+	ShopID         *uuid.UUID
+	AlertType      string
+	StockStatus    string
+	OnlyPublished  bool
+	IncludeNormal  bool
+	Page           int
+	PageSize       int
 }
 
 // AlertsListResult paginates alert rows.
@@ -346,6 +349,7 @@ type AlertsListResult struct {
 
 // CreateInventorySyncBatchBody POST /inventory-sync/batches
 type CreateInventorySyncBatchBody struct {
+	allowedShops      []uuid.UUID    // server-resolved, never bound from JSON
 	Source            string         `json:"source"`
 	Platform          string         `json:"platform"`
 	ShopID            string         `json:"shopId"`
@@ -396,16 +400,17 @@ type InventorySyncBatchDTO struct {
 
 // InventorySyncBatchListQuery filters GET /inventory-sync/batches.
 type InventorySyncBatchListQuery struct {
-	TenantID  int64
-	Source    string
-	Status    string
-	Platform  string
-	ShopID    *uuid.UUID
-	ProductID *uuid.UUID
-	Start     *time.Time
-	End       *time.Time
-	Page      int
-	PageSize  int
+	allowedShops []uuid.UUID
+	TenantID     int64
+	Source       string
+	Status       string
+	Platform     string
+	ShopID       *uuid.UUID
+	ProductID    *uuid.UUID
+	Start        *time.Time
+	End          *time.Time
+	Page         int
+	PageSize     int
 }
 
 // InventorySyncBatchListResult paginates batches.
@@ -424,21 +429,25 @@ type RetryInventorySyncTasksBatchBody struct {
 
 // StockSettingsBatchPreviewBody POST /inventory/stock-settings/batch-preview
 type StockSettingsBatchPreviewBody struct {
-	ProductID     string   `json:"productId"`
-	ProductSKUIDs []string `json:"productSkuIds"`
-	Platform      string   `json:"platform"`
-	ShopID        string   `json:"shopId"`
-	StockStatus   string   `json:"stockStatus"`
-	AlertTypes    []string `json:"alertTypes"`
-	Keyword       string   `json:"keyword"`
-	OnlyPublished bool     `json:"onlyPublished"`
-	IncludeNormal bool     `json:"includeNormal"`
-	Page          int      `json:"page"`
-	PageSize      int      `json:"pageSize"`
+	actor         *uuid.UUID
+	allowedShops  []uuid.UUID // server-resolved, never bound from JSON
+	ProductID     string      `json:"productId"`
+	ProductSKUIDs []string    `json:"productSkuIds"`
+	Platform      string      `json:"platform"`
+	ShopID        string      `json:"shopId"`
+	StockStatus   string      `json:"stockStatus"`
+	AlertTypes    []string    `json:"alertTypes"`
+	Keyword       string      `json:"keyword"`
+	OnlyPublished bool        `json:"onlyPublished"`
+	IncludeNormal bool        `json:"includeNormal"`
+	Page          int         `json:"page"`
+	PageSize      int         `json:"pageSize"`
 }
 
 // StockSettingsBatchUpdateBody POST /inventory/stock-settings/batch-update
 type StockSettingsBatchUpdateBody struct {
+	tokenVersion *int   // verified middleware identity, never accepted from JSON
+	ScopeDigest  string `json:"scopeDigest,omitempty"`
 	StockSettingsBatchPreviewBody
 	WarningStock int  `json:"warningStock"`
 	SafetyStock  int  `json:"safetyStock"`
@@ -457,6 +466,8 @@ type StockSettingsSampleSKU struct {
 
 // StockSettingsBatchPreviewResult matches POST /inventory/stock-settings/batch-preview data.
 type StockSettingsBatchPreviewResult struct {
+	ScopeDigest  string                   `json:"scopeDigest"`
+	BatchMaxSize int                      `json:"batchMaxSize"`
 	MatchedCount int64                    `json:"matchedCount"`
 	SampleSKUs   []StockSettingsSampleSKU `json:"sampleSkus"`
 	Page         int                      `json:"page"`

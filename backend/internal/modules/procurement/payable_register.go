@@ -159,16 +159,6 @@ func registerNames(tx *gorm.DB, table string, tenantID int64, ids []uuid.UUID) (
 }
 
 // Invalid registration timestamps cannot be assigned to a spending month.
-// Do not silently drop an amount or present the remaining total as complete.
-func validRegistrationTimes(entries []PayableEntry, asOf time.Time) bool {
-	for _, entry := range entries {
-		if entry.CreatedAt.IsZero() || entry.CreatedAt.After(asOf) {
-			return false
-		}
-	}
-	return true
-}
-
 func (s *Service) PayableRegister(ctx context.Context, tenantID int64, q PayableRegisterQuery) (*PayableRegister, error) {
 	if tenantID <= 0 || (q.Forecast && (q.SupplierID != uuid.Nil || q.WarehouseID != uuid.Nil)) {
 		return nil, ErrInvalidInput
@@ -181,13 +171,22 @@ func (s *Service) PayableRegister(ctx context.Context, tenantID int64, q Payable
 		out.Forecast = &cashplan.Plan{}
 	}
 	err := s.DB.WithContext(ctx).Transaction(func(tx *gorm.DB) error {
-		return walkRegister(tx, tenantID, q, out, time.Time{}, "", func(row Payable, po PurchaseOrder, vendor, warehouse string, products map[uuid.UUID]registerProduct) {
+		// Use the same first-statement cutoff as the enterprise cash report.
+		if tx.Dialector.Name() == "postgres" {
+			if err := tx.Raw("SELECT statement_timestamp()").Scan(&out.AsOf).Error; err != nil {
+				return err
+			}
+			out.AsOf = out.AsOf.UTC()
+		} else {
+			out.AsOf = time.Now().UTC()
+		}
+		return walkRegister(tx, tenantID, q, out, out.AsOf, "", func(row Payable, po PurchaseOrder, vendor, warehouse string, products map[uuid.UUID]registerProduct) error {
 			out.count(row)
 			if q.Forecast && row.Outstanding != nil {
 				out.Forecast.Add(out.AsOf, row.Currency, row.DueDate, *row.Outstanding)
 			}
 			if q.Summary {
-				return
+				return nil
 			}
 			result := registerRow(row, po)
 			if q.SupplierNames {
@@ -201,6 +200,7 @@ func (s *Service) PayableRegister(ctx context.Context, tenantID int64, q Payable
 				}
 			}
 			out.Orders = append(out.Orders, result)
+			return nil
 		})
 	}, &sql.TxOptions{ReadOnly: true, Isolation: sql.LevelRepeatableRead})
 	if err != nil {
@@ -210,7 +210,7 @@ func (s *Service) PayableRegister(ctx context.Context, tenantID int64, q Payable
 }
 
 // Both the existing register and the cash report visit exactly the same verified rows.
-func walkRegister(tx *gorm.DB, tenantID int64, q PayableRegisterQuery, out *PayableRegister, asOf time.Time, currency string, visit func(Payable, PurchaseOrder, string, string, map[uuid.UUID]registerProduct)) error {
+func walkRegister(tx *gorm.DB, tenantID int64, q PayableRegisterQuery, out *PayableRegister, asOf time.Time, currency string, visit func(Payable, PurchaseOrder, string, string, map[uuid.UUID]registerProduct) error) error {
 	var ids []uuid.UUID
 	base := tx.Model(&PurchaseOrder{}).Where("tenant_id=? AND status IN ?", tenantID, []string{StatusClosed, StatusReceived})
 	if q.SupplierID != uuid.Nil {
@@ -230,8 +230,6 @@ func walkRegister(tx *gorm.DB, tenantID int64, q PayableRegisterQuery, out *Paya
 	}
 	if out != nil {
 		out.Total = len(ids)
-		out.AsOf = time.Now().UTC()
-		asOf = out.AsOf
 	}
 	for offset := 0; offset < len(ids); offset += 100 {
 		batch := ids[offset:min(offset+100, len(ids))]
@@ -271,10 +269,12 @@ func walkRegister(tx *gorm.DB, tenantID int64, q PayableRegisterQuery, out *Paya
 		}
 		for i, row := range rows {
 			_, vendorFound := vendors[row.SupplierID]
-			if !vendorFound || !validRegistrationTimes(row.Entries, asOf) {
+			if !vendorFound {
 				row = Payable{PurchaseOrderID: row.PurchaseOrderID, PurchaseOrderNo: row.PurchaseOrderNo, SupplierID: row.SupplierID, Currency: row.Currency, Status: "blocked"}
 			}
-			visit(row, orders[i], vendors[row.SupplierID], warehouses[orders[i].WarehouseID], products)
+			if err := visit(row, orders[i], vendors[row.SupplierID], warehouses[orders[i].WarehouseID], products); err != nil {
+				return err
+			}
 		}
 	}
 	return nil

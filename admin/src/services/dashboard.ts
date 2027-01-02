@@ -27,6 +27,7 @@ export type DashboardSummary = {
   inventorySyncFailedCount: number;
   customerOpenConversations: number;
   customerPendingReplyCount: number;
+  customerSendFailedCount?: number;
   aiReplySuggestionPendingCount: number;
   failedTaskTotal: number;
   criticalAlertCount: number;
@@ -56,7 +57,11 @@ export type DashboardSummary = {
   readinessPassedCount: number;
 };
 
+export type MetricIssue = 'unavailable' | 'partial' | 'restricted';
+export type MetricIssues = Partial<Record<keyof DashboardSummary, MetricIssue>>;
+
 export type DashboardTodo = {
+  issue?: MetricIssue;
   id: string;
   key: string;
   title: string;
@@ -68,6 +73,7 @@ export type DashboardTodo = {
 };
 
 export type DashboardFunnelStep = {
+  issue?: MetricIssue;
   key: string;
   title: string;
   count: number;
@@ -76,6 +82,7 @@ export type DashboardFunnelStep = {
 };
 
 export type DashboardException = {
+  issue?: MetricIssue;
   key: string;
   title: string;
   count: number;
@@ -101,7 +108,9 @@ export type DashboardRecentItem = {
 };
 
 export type ProductOperationDashboard = {
+  recentIssue?: MetricIssue;
   summary: DashboardSummary;
+  metricIssues?: MetricIssues;
   todos: DashboardTodo[];
   funnel: DashboardFunnelStep[];
   exceptions: DashboardException[];
@@ -134,18 +143,52 @@ export async function queryDashboardHealth(params?: Record<string, string | unde
   return getWithParams('/api/v1/dashboard/health', params);
 }
 
+type DashboardRead = Pick<ProductOperationDashboard, 'summary' | 'metricIssues'>;
+const dashboardPath = '/api/v1/dashboard/product-operations';
+
+export async function queryOperationSummary() {
+  return validateDashboard(await getWithParams<DashboardRead>(dashboardPath, { view: 'summary' }));
+}
+
 export async function queryProductOperationDashboard(params?: {
   start?: string;
   end?: string;
   platform?: string;
   shopId?: string;
   source?: string;
-}) {
-  return getWithParams<ProductOperationDashboard>('/api/v1/dashboard/product-operations', {
+}, signal?: AbortSignal) {
+  return validateDashboard(await getWithParams<ProductOperationDashboard>(dashboardPath, {
     start: params?.start,
     end: params?.end,
     platform: params?.platform,
     shopId: params?.shopId,
     source: params?.source,
-  });
+  }, signal));
+}
+
+export function validateDashboard<T extends DashboardRead>(data: T): Omit<T, 'metricIssues'> & { metricIssues: MetricIssues } {
+  const issues = data?.metricIssues;
+  if (!data?.summary || typeof data.summary !== 'object' || Array.isArray(data.summary) ||
+      Object.values(data.summary).some((count) => !Number.isSafeInteger(count) || count < 0) ||
+      (issues !== undefined && (!issues || typeof issues !== 'object' || Array.isArray(issues) ||
+        Object.values(issues).some((v) => v !== 'partial' && v !== 'unavailable' && v !== 'restricted')))) {
+    throw new Error('Invalid dashboard summary');
+  }
+  // Earlier responses cannot attest to the completeness of even a zero count.
+  const safe: MetricIssues = issues ? { ...issues } :
+    Object.fromEntries(Object.keys(data.summary).map((key) => [key, 'unavailable']));
+  const full: Partial<ProductOperationDashboard> = data;
+  if (full.recentIssue !== undefined && !['partial', 'unavailable', 'restricted'].includes(full.recentIssue)) {
+    throw new Error('Invalid dashboard recent status');
+  }
+  for (const items of [full.todos, full.exceptions, full.funnel]) {
+    if (items == null) continue;
+    if (!Array.isArray(items) || items.some((item) => !item || typeof item.key !== 'string' ||
+        typeof item.link !== 'string' || !/^\/[a-z]/.test(item.link) ||
+        !Number.isSafeInteger(item.count) || item.count < 0 ||
+        (item.issue !== undefined && !['partial', 'unavailable', 'restricted'].includes(item.issue)))) {
+      throw new Error('Invalid dashboard items');
+    }
+  }
+  return { ...data, metricIssues: safe };
 }

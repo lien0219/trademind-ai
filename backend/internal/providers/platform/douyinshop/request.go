@@ -5,6 +5,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
 	"io"
 	"net"
 	"net/http"
@@ -14,16 +15,23 @@ import (
 	"time"
 
 	douyinmetrics "github.com/trademind-ai/trademind/backend/internal/metrics/douyin"
+	platformp "github.com/trademind-ai/trademind/backend/internal/providers/platform"
 )
 
 func (c *Client) do(ctx context.Context, method string, params map[string]any, accessToken string, out any) error {
 	started := time.Now()
 	paramJSON, err := json.Marshal(normalizeParams(params))
 	if err != nil {
+		if method == MethodSKUSyncStock {
+			return platformp.InventoryNotSent(err)
+		}
 		return err
 	}
 	u, err := url.Parse(c.apiBaseURL() + "/" + strings.ReplaceAll(strings.TrimSpace(method), ".", "/"))
 	if err != nil {
+		if method == MethodSKUSyncStock {
+			return platformp.InventoryNotSent(err)
+		}
 		return err
 	}
 	common := map[string]string{
@@ -50,6 +58,9 @@ func (c *Client) do(ctx context.Context, method string, params map[string]any, a
 
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, u.String(), bytes.NewReader(paramJSON))
 	if err != nil {
+		if method == MethodSKUSyncStock {
+			return platformp.InventoryNotSent(err)
+		}
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
@@ -58,6 +69,13 @@ func (c *Client) do(ctx context.Context, method string, params map[string]any, a
 	resp, err := c.httpClient().Do(req)
 	if err != nil {
 		outErr := mapTransportError(err)
+		if method == MethodSKUSyncStock {
+			transport := platformp.InventoryHTTPFailure(0, err)
+			if _, known := platformp.InventoryFailureKnown(transport); known {
+				return transport
+			}
+			outErr = unknownStockResponse("")
+		}
 		c.logRequest(ctx, SafeRequestLog{
 			Method:    method,
 			ElapsedMs: time.Since(started).Milliseconds(),
@@ -69,10 +87,18 @@ func (c *Client) do(ctx context.Context, method string, params map[string]any, a
 	}
 	defer resp.Body.Close()
 
-	body, _ := io.ReadAll(io.LimitReader(resp.Body, 1<<20))
+	limit := int64(1 << 20)
+	if method == MethodSKUSyncStock {
+		limit++
+	}
+	body, readErr := io.ReadAll(io.LimitReader(resp.Body, limit))
 	requestID = strings.TrimSpace(resp.Header.Get("X-Tt-Logid"))
 	if requestID == "" {
 		requestID = strings.TrimSpace(resp.Header.Get("X-Request-Id"))
+	}
+	if method == MethodSKUSyncStock && (readErr != nil || len(body) > 1<<20 || resp.StatusCode >= 500 ||
+		resp.StatusCode == http.StatusRequestTimeout || resp.StatusCode == http.StatusAccepted) {
+		return unknownStockResponse(requestID)
 	}
 	if resp.StatusCode < 200 || resp.StatusCode >= 300 {
 		outErr := MapHTTPError(resp.StatusCode, requestID)
@@ -99,6 +125,9 @@ func (c *Client) do(ctx context.Context, method string, params map[string]any, a
 	}
 
 	env, err := parseEnvelope(body)
+	if method == MethodSKUSyncStock && (err != nil || env.Code == "") {
+		return unknownStockResponse(requestID)
+	}
 	if err != nil {
 		var de *Error
 		_ = errors.As(err, &de)
@@ -117,6 +146,17 @@ func (c *Client) do(ctx context.Context, method string, params map[string]any, a
 	platformCode = env.Code
 	if !env.success() {
 		outErr := MapPlatformError(env.Code, env.Message, requestID)
+		if method == MethodSKUSyncStock {
+			// The generic mapper uses message substrings. Do not let a
+			// partial result or an incidental "rate" trigger another write.
+			data, object := env.Data.(map[string]any)
+			msg := strings.ToLower(env.Message)
+			if env.Data != nil && (!object || len(data) > 0) || env.Raw["success"] == true ||
+				outErr.AuthExpired && !strings.Contains(msg, "expired") && !strings.Contains(msg, "invalid token") && !strings.Contains(msg, "token invalid") ||
+				outErr.RateLimited && !strings.Contains(msg, "rate limit") && !strings.Contains(msg, "frequency limit") && !strings.Contains(msg, "too many requests") {
+				return unknownStockResponse(requestID)
+			}
+		}
 		c.logRequest(ctx, SafeRequestLog{
 			Method:       method,
 			RequestID:    requestID,
@@ -127,6 +167,15 @@ func (c *Client) do(ctx context.Context, method string, params map[string]any, a
 		})
 		c.recordAPIFailure(method, started, outErr)
 		return outErr
+	}
+	if method == MethodSKUSyncStock {
+		data, ok := env.Data.(map[string]any)
+		expected := map[string]string{
+			"product_id": fmt.Sprint(params["product_id"]), "sku_id": fmt.Sprint(params["sku_id"]), "stock_num": fmt.Sprint(params["stock_num"]),
+		}
+		if resp.StatusCode != http.StatusOK || !ok || !platformp.InventoryEchoMatches(env.Raw, expected) || !platformp.InventoryEchoMatches(data, expected) {
+			return unknownStockResponse(requestID)
+		}
 	}
 	if err := env.decodeData(out); err != nil {
 		var de *Error

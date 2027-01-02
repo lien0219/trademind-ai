@@ -2,6 +2,7 @@ package lazada
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 	"time"
@@ -27,52 +28,61 @@ func summarizeLazadaInventoryPlatformResponse(root map[string]any) map[string]an
 
 func (lazadaProvider) SyncInventory(ctx context.Context, req platformp.SyncInventoryRequest) (*platformp.SyncInventoryResult, error) {
 	if req.ShopID == uuid.Nil {
-		return nil, fmt.Errorf("shop id required")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("shop id required"))
 	}
 
 	if _, err := ResolveRuntime(req.Auth); err != nil {
-		return nil, fmt.Errorf("platform config incomplete: please configure settings.platform_lazada first")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("platform config incomplete: please configure settings.platform_lazada first"))
 	}
 	if strings.TrimSpace(req.Auth.AccessToken) == "" && strings.TrimSpace(req.Auth.RefreshToken) == "" {
-		return nil, fmt.Errorf("shop is not authorized")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("shop is not authorized"))
 	}
 
 	extPID := strings.TrimSpace(req.ExternalProductID)
 	extSKU := strings.TrimSpace(req.ExternalSKUID)
 	if extPID == "" || extSKU == "" {
-		return nil, fmt.Errorf("product publication sku mapping incomplete")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("product publication sku mapping incomplete"))
 	}
 	if req.Stock < 0 {
-		return nil, fmt.Errorf("invalid stock quantity")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("invalid stock quantity"))
 	}
 
 	access, auth2, err := ensureFreshAccess(ctx, req.ShopID, req.Auth)
 	if err != nil {
-		return nil, mapLazadaInventorySyncTransportErr(err)
+		return nil, platformp.InventoryNotSent(mapLazadaInventorySyncTransportErr(err))
 	}
 	if strings.TrimSpace(access) == "" {
-		return nil, fmt.Errorf("shop is not authorized")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("shop is not authorized"))
 	}
 
 	cfg, err := ResolveRuntime(auth2)
 	if err != nil {
-		return nil, fmt.Errorf("platform config incomplete: please configure settings.platform_lazada first")
+		return nil, platformp.InventoryNotSent(fmt.Errorf("platform config incomplete: please configure settings.platform_lazada first"))
 	}
 
 	sellerSKU, err := resolveSellerSKUForStockUpdate(ctx, cfg, access, extPID, extSKU, strings.TrimSpace(req.SKUCode))
 	if err != nil {
-		return nil, err
+		return nil, platformp.InventoryNotSent(err)
 	}
 
 	warehouse := resolveLazadaInventoryWarehouse(req.Options, loadLazadaPublishPlain(ctx))
 	payload, err := buildLazadaPriceQuantityPayload(extPID, sellerSKU, req.Stock, warehouse)
 	if err != nil {
-		return nil, err
+		return nil, platformp.InventoryNotSent(err)
 	}
 
 	root, httpSt, err := postLazadaPriceQuantityUpdate(ctx, cfg, access, payload)
 	if err != nil {
-		return nil, mapLazadaInventoryPostErr(httpSt, root, err)
+		if httpSt == 200 && root["code"] != nil && root["data"] == nil {
+			mapped := mapLazadaInventoryPostErr(httpSt, root, err)
+			if errors.Is(mapped, platformp.ErrPlatformInventorySyncPermissionDenied) {
+				return nil, platformp.InventoryRejected(mapped)
+			}
+		}
+		return nil, platformp.InventoryHTTPFailure(httpSt, err)
+	}
+	if !confirmedQuantity(root, httpSt, extPID, sellerSKU, warehouse, req.Stock) {
+		return nil, platformp.ErrInventoryUnconfirmed
 	}
 
 	sum := platformp.TrimRawMap(map[string]any{
@@ -91,4 +101,28 @@ func (lazadaProvider) SyncInventory(ctx context.Context, req platformp.SyncInven
 		Status:            "success",
 		RawSummary:        sum,
 	}, nil
+}
+
+func confirmedQuantity(root map[string]any, status int, product, sku, warehouse string, stock int) bool {
+	expected := map[string]string{"item_id": product, "seller_sku": sku, "quantity": fmt.Sprint(stock), "warehouse_id": warehouse}
+	if status != 200 || fmt.Sprint(root["code"]) != "0" || !platformp.InventoryEchoMatches(root, expected) {
+		return false
+	}
+	raw, exists := root["data"]
+	if !exists {
+		return true
+	}
+	data, ok := raw.(map[string]any)
+	if !ok || !platformp.InventoryEchoMatches(data, expected) {
+		return false
+	}
+	if raw, exists := data["skus"]; exists {
+		lines, ok := raw.([]any)
+		if !ok || len(lines) != 1 {
+			return false
+		}
+		line, ok := lines[0].(map[string]any)
+		return ok && line["seller_sku"] != nil && platformp.InventoryEchoMatches(line, expected)
+	}
+	return true
 }

@@ -10,6 +10,7 @@ import (
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 
+	"github.com/trademind-ai/trademind/backend/internal/modules/inventory"
 	"github.com/trademind-ai/trademind/backend/internal/modules/operationlog"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/ctxkey"
@@ -86,7 +87,7 @@ func (h *Handler) ensureSourceShopVisible(c *gin.Context, sourceType, sourceID s
 		return false
 	}
 	shopID, err := uuid.Parse(strings.TrimSpace(d.ShopID))
-	if err != nil || shopID == uuid.Nil || p == nil || !p.CanViewStore(shopID) {
+	if err != nil || shopID == uuid.Nil || p == nil || !p.CanOperateStore(shopID) {
 		response.Fail(c, http.StatusNotFound, response.CodeNotFound, "not found")
 		return false
 	}
@@ -476,7 +477,7 @@ func (h *Handler) RetryInventorySync(c *gin.Context) {
 	}
 	task, err := h.Cmds.RetryInventorySync(c, tid, adminUUID(c))
 	if err != nil {
-		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, err.Error())
+		response.Fail(c, http.StatusBadRequest, response.CodeBadRequest, inventory.SyncDispatchMessage(err))
 		return
 	}
 	if h.OpLog != nil {

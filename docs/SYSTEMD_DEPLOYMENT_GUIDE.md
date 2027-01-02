@@ -19,13 +19,13 @@ sudo systemctl enable --now trademind-api
 
 ## Migrations
 
-Run once before first start or via release script:
+The backend applies [embedded SQL migrations](MIGRATION_LOCK_DESIGN.md) before serving requests. The existing startup command includes this step.
 
 ```bash
-cd backend && go run ./cmd/server/  # AutoMigrate on boot with advisory lock via single instance
+cd backend && go run ./cmd/server/
 ```
 
-Multi-instance: run migration from one node only; readiness fails until migrations complete.
+PostgreSQL instances use the same advisory lock. Wait for the first instance to finish migration and become ready before routing traffic.
 
 ## Logs
 

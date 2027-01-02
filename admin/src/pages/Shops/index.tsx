@@ -224,7 +224,7 @@ export default function ShopsPage() {
     }
     const cm = p?.capabilityStatus?.customer_message;
     if (cm === 'planned' || cm === 'disabled') {
-      message.warning(tr("当前平台客服消息接口尚未接入；请使用模拟店铺验证联调，或等待后续版本。"));
+      message.warning(tr("当前平台暂不支持客服消息同步，可使用模拟店铺测试。"));
       return;
     }
     if (cm !== 'available' && cm !== 'beta') {
@@ -242,12 +242,8 @@ export default function ShopsPage() {
       return;
     }
     const os = p?.capabilityStatus?.order_sync;
-    if (os === 'planned' || os === 'disabled') {
-      message.warning(tr("当前平台订单同步尚未接入"));
-      return;
-    }
-    if (p?.status === 'planned') {
-      message.warning(tr("平台订单同步暂未实现"));
+    if (os === 'planned' || os === 'disabled' || p?.status === 'planned') {
+      message.warning(tr("当前平台暂不支持订单同步"));
       return;
     }
     if (platform === 'douyin_shop' && p?.status === 'beta') {

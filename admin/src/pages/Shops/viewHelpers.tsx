@@ -137,7 +137,7 @@ export function formatPlatformPartnerErr(err: unknown): string {
     return trFormat("{msg}\n平台客服权限不足，请确认已在 TikTok / Shopee / Lazada 等平台开放后台申请客服消息权限并重新授权；Amazon 请在 Seller Central / SP-API Developer Console 申请 Buyer-Seller Messaging（Messaging API）相关权限并重新授权店铺。", { msg: msg });
   }
   if (msg.includes('platform customer message provider not implemented')) {
-    return trFormat("{msg}\n当前平台客服消息接口尚未接入，可使用模拟店铺验证拉取与发送联调。", { msg: msg });
+    return tr("当前平台暂不支持客服消息同步，可使用模拟店铺测试。");
   }
   if (msg.includes('manual shop does not support platform customer messages')) {
     return trFormat("{msg}\n手工店铺仅支持会话手工录入，不支持平台客服消息同步。", { msg: msg });

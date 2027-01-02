@@ -1,17 +1,18 @@
 import { type ActionType, type ProColumns } from '@ant-design/pro-components';
+import { canAdministerShops, hasShopWriteScope, permissionScopeKey } from '@/utils/shopActionAccess';
+import { usePermission } from '@/hooks/usePermission';
+import { apiErrorReason } from '@/services/request';
+import { inventorySkipSummary, inventoryDiagnostics, inventoryDispatchWarning, inventorySyncError, isUnconfirmed } from '@/utils/inventorySyncResult';
 import { tr } from '@/i18n';
 import { useLanguage } from '@/i18n/useLanguage';
 import { TmPageContainer, TechnicalDetails, TaskJsonBlock, TmProTable as ProTable } from '@/components/ui';
 import { Button, Drawer, Popconfirm, Space, Spin, Table, Tabs, Tag, Typography, message } from 'antd';
 import { formatDateTime } from '@/utils/formatTime';
 import dayjs from 'dayjs';
-import { history } from '@umijs/max';
-import { useMemo, useRef, useState } from 'react';
+import { history, Link } from '@umijs/max';
+import { useEffect, useMemo, useRef, useState } from 'react';
 import { COLLECT_TASK_STATUS } from '@/constants/status';
-import {
-  INVENTORY_SYNC_BATCH_MAX_SIZE_LABEL,
-  platformLabel,
-} from '@/constants/userFriendly';
+import { platformLabel } from '@/constants/userFriendly';
 import {
   getInventorySyncBatch,
   queryInventorySyncBatchTasks,
@@ -52,12 +53,80 @@ function taskTagFromStatus(raw: string) {
 }
 
 export default function InventorySyncBatchesPage() {
+  const { user } = usePermission();
+  return <Workspace key={permissionScopeKey(user)} />;
+}
+
+function Workspace() {
+  const { user, canWriteInventory, canManageSettings, readonly } = usePermission();
+  const listSequence = useRef(0);
+  const drawerSequence = useRef(0);
+  const retryLock = useRef(false);
+  const pageSequence = useRef(0);
+  const confirmation = useRef<InventorySyncBatchDTO | null>(null);
+  const [retrying, setRetrying] = useState(false);
+  useEffect(() => () => {
+    ++listSequence.current;
+    ++drawerSequence.current;
+    confirmation.current = null;
+  }, []);
   const language = useLanguage();
   const actionRef = useRef<ActionType>();
   const tasksActionRef = useRef<ActionType>();
   const [drawerOpen, setDrawerOpen] = useState(false);
   const [drawerLoading, setDrawerLoading] = useState(false);
   const [drawerBatch, setDrawerBatch] = useState<InventorySyncBatchDTO | null>(null);
+
+  const canRetry = (batch: InventorySyncBatchDTO) => {
+    if (retrying || !canWriteInventory || readonly || !batch.failedCount) return false;
+    if (batch.recentTasks?.some((task) => isUnconfirmed(task.errorMessage))) return false;
+    if (batch.shopId) return hasShopWriteScope(user, batch.shopId);
+    // A multi-store batch may have only a sample. The server checks every task.
+    return canAdministerShops(user) || Boolean(user?.storePermissions?.some((g) => hasShopWriteScope(user, g.storeId)) &&
+      (batch.recentTasks ?? []).every((task) => hasShopWriteScope(user, task.shopId)));
+  };
+
+  const openBatch = async (id: string) => {
+    confirmation.current = null;
+    const sequence = ++drawerSequence.current;
+    setDrawerOpen(true);
+    setDrawerLoading(true);
+    setDrawerBatch(null);
+    try {
+      const batch = await getInventorySyncBatch(id, { recentTasks: 15 });
+      if (sequence !== drawerSequence.current) return;
+      if (batch.id !== id) throw new Error('Batch identity mismatch');
+      setDrawerBatch(batch);
+    } catch {
+      if (sequence !== drawerSequence.current) return;
+      message.error(tr('加载失败'));
+      setDrawerOpen(false);
+    } finally {
+      if (sequence === drawerSequence.current) setDrawerLoading(false);
+    }
+  };
+
+  const retryBatch = async (batch: InventorySyncBatchDTO, inDrawer = false) => {
+    if (confirmation.current !== batch || retryLock.current || !canRetry(batch)) return;
+    confirmation.current = null;
+    const sequence = drawerSequence.current;
+    const list = listSequence.current;
+    retryLock.current = true;
+    setRetrying(true);
+    try {
+      await retryInventorySyncBatchFailed(batch.id);
+      if (list === listSequence.current) message.success(tr("已提交重试"));
+    } catch (e: unknown) {
+      if (list === listSequence.current) {
+        message.warning(inventoryDispatchWarning(apiErrorReason(e)), 8);
+      }
+    } finally {
+      retryLock.current = false;
+      setRetrying(false);
+      if (list === listSequence.current) actionRef.current?.reload();
+      if (inDrawer && sequence === drawerSequence.current) void openBatch(batch.id);
+    }
+  };
 
   const columns: ProColumns<InventorySyncBatchDTO>[] = useMemo(
     () => [
@@ -118,14 +187,6 @@ export default function InventorySyncBatchesPage() {
         hideInTable: true,
       },
       {
-        title: tr("店铺"),
-        dataIndex: 'shopName',
-        width: 140,
-        search: false,
-        ellipsis: true,
-        render: (_, r) => r.shopName || '—',
-      },
-      {
         title: tr("状态"),
         dataIndex: 'status',
         width: 112,
@@ -160,6 +221,14 @@ export default function InventorySyncBatchesPage() {
         search: false,
       },
       {
+        title: tr("店铺"),
+        dataIndex: 'shopName',
+        width: 140,
+        search: false,
+        ellipsis: true,
+        render: (_, r) => r.shopName || '—',
+      },
+      {
         title: tr("操作"),
         valueType: 'option',
         width: 220,
@@ -167,20 +236,7 @@ export default function InventorySyncBatchesPage() {
         render: (_, r) => (
           <Space wrap size="small">
             <a
-              onClick={async () => {
-                setDrawerOpen(true);
-                setDrawerLoading(true);
-                setDrawerBatch(null);
-                try {
-                  const b = await getInventorySyncBatch(r.id, { recentTasks: 15 });
-                  setDrawerBatch(b);
-                } catch (e: unknown) {
-                  message.error((e as Error)?.message || tr('加载失败'));
-                  setDrawerOpen(false);
-                } finally {
-                  setDrawerLoading(false);
-                }
-              }}
+              onClick={() => void openBatch(r.id)}
             >
               {tr("详情")}
             </a>
@@ -193,18 +249,11 @@ export default function InventorySyncBatchesPage() {
             </a>
             <Popconfirm
               title={tr("对该批次内失败任务发起重试？")}
-              disabled={r.failedCount <= 0}
-              onConfirm={async () => {
-                try {
-                  await retryInventorySyncBatchFailed(r.id);
-                  message.success(tr("已提交重试"));
-                  actionRef.current?.reload();
-                } catch (e: unknown) {
-                  message.error((e as Error)?.message || tr('失败'));
-                }
-              }}
+              disabled={!canRetry(r)}
+              onOpenChange={(open) => { if (open) confirmation.current = r; }}
+              onConfirm={() => retryBatch(r)}
             >
-              <Button type="link" size="small" style={{ padding: 0 }} disabled={r.failedCount <= 0}>
+              <Button type="link" size="small" style={{ padding: 0 }} disabled={!canRetry(r)}>
                 {tr("重试失败")}
               </Button>
             </Popconfirm>
@@ -212,7 +261,7 @@ export default function InventorySyncBatchesPage() {
         ),
       },
     ],
-    [language],
+    [language, retrying, user, canWriteInventory, readonly],
   );
 
   const taskColumns: ProColumns<InventorySyncTaskDTO>[] = useMemo(
@@ -239,7 +288,7 @@ export default function InventorySyncBatchesPage() {
         dataIndex: 'errorMessage',
         ellipsis: true,
         search: false,
-        render: (_, r) => r.errorMessage || '—',
+        render: (_, r) => inventorySyncError(r.errorMessage),
       },
     ],
     [language],
@@ -247,20 +296,17 @@ export default function InventorySyncBatchesPage() {
 
   return (
     <TmPageContainer title={tr("库存同步批次")}>
-      <Typography.Paragraph type="secondary" style={{ marginBottom: 16 }}>
-        {tr("批量创建的库存同步任务会归入批次；后台任务进程完成后按任务聚合回写批次统计。单次创建上限见")}{' '}
-        <Typography.Link href="/settings/inventory">{tr("设置 · 库存 / 订单")}</Typography.Link>{' '}
-        {tr("中的单次创建上限")}: {INVENTORY_SYNC_BATCH_MAX_SIZE_LABEL}
-      </Typography.Paragraph>
       <ProTable<InventorySyncBatchDTO>
         rowKey="id"
         actionRef={actionRef}
         columns={columns}
-        scroll={{ x: 1400 }}
+        scroll={{ x: 1280 }}
         search={{ labelWidth: 'auto', defaultCollapsed: false }}
         pagination={{ pageSize: 20, showSizeChanger: true }}
-        headerTitle={tr("批次列表")}
+        headerTitle={canManageSettings ? <Link to="/settings/inventory">{tr("每批任务上限")}</Link> : undefined}
         request={async (params) => {
+          confirmation.current = null;
+          const sequence = ++listSequence.current;
           try {
             const res = await queryInventorySyncBatches({
               page: params.current,
@@ -273,20 +319,23 @@ export default function InventorySyncBatchesPage() {
               start: typeof params.start === 'string' ? params.start : undefined,
               end: typeof params.end === 'string' ? params.end : undefined,
             });
+            if (sequence !== listSequence.current) return { data: [], total: 0, success: false };
             return { data: res.items ?? [], total: res.pagination.total, success: true };
-          } catch (e: unknown) {
-            message.error((e as Error)?.message || tr('加载失败'));
+          } catch {
+            if (sequence === listSequence.current) message.error(tr('加载失败'));
             return { data: [], total: 0, success: false };
           }
         }}
       />
 
       <Drawer
-        width={720}
+        width="min(720px, 100vw)"
         title={drawerBatch ? `${tr("批次")} ${drawerBatch.batchNo}` : tr("批次详情")}
         open={drawerOpen}
         destroyOnHidden
         onClose={() => {
+          ++drawerSequence.current;
+          confirmation.current = null;
           setDrawerOpen(false);
           setDrawerBatch(null);
         }}
@@ -309,14 +358,14 @@ export default function InventorySyncBatchesPage() {
                         <Typography.Text strong>{tr("计数：")}</Typography.Text>{' '}
                         {tr("总计")} {drawerBatch.totalCount} · {tr("待处理")} {drawerBatch.pendingCount} · {tr("运行中")} {drawerBatch.runningCount} · {tr("成功")} {drawerBatch.successCount} · {tr("失败")} {drawerBatch.failedCount} · {tr("跳过")} {drawerBatch.skippedCount}
                       </Typography.Paragraph>
-                      {drawerBatch.skippedReason ? (
+                      {drawerBatch.skippedCount > 0 ? (
                         <Typography.Paragraph>
-                          <Typography.Text strong>{tr("跳过摘要：")}</Typography.Text> {drawerBatch.skippedReason}
+                          <Typography.Text strong>{tr("跳过摘要：")}</Typography.Text> {inventorySkipSummary(drawerBatch.skippedReason)}
                         </Typography.Paragraph>
                       ) : null}
                       <TechnicalDetails>
-                        <TaskJsonBlock title={tr("批次输入")} value={drawerBatch.input} />
-                        <TaskJsonBlock title={tr("批次输出")} value={drawerBatch.output} last />
+                        <TaskJsonBlock title={tr("批次输入")} value={inventoryDiagnostics(drawerBatch.input)} />
+                        <TaskJsonBlock title={tr("批次输出")} value={inventoryDiagnostics(drawerBatch.output)} last />
                       </TechnicalDetails>
                       <Typography.Paragraph style={{ marginBottom: 0 }}>
                         <Typography.Text strong>{tr("最近任务（最多 15 条）")}</Typography.Text>
@@ -349,7 +398,7 @@ export default function InventorySyncBatchesPage() {
                             title: tr("错误"),
                             dataIndex: 'errorMessage',
                             ellipsis: true,
-                            render: (t: string | undefined) => t || '—',
+                            render: (t: string | undefined) => inventorySyncError(t),
                           },
                         ]}
                       />
@@ -364,20 +413,11 @@ export default function InventorySyncBatchesPage() {
                         </Button>
                         <Popconfirm
                           title={tr("对该批次内失败任务发起重试？")}
-                          disabled={drawerBatch.failedCount <= 0}
-                          onConfirm={async () => {
-                            try {
-                              await retryInventorySyncBatchFailed(drawerBatch.id);
-                              message.success(tr("已提交重试"));
-                              const b = await getInventorySyncBatch(drawerBatch.id, { recentTasks: 15 });
-                              setDrawerBatch(b);
-                              actionRef.current?.reload();
-                            } catch (e: unknown) {
-                              message.error((e as Error)?.message || tr('失败'));
-                            }
-                          }}
+                          disabled={!canRetry(drawerBatch)}
+                          onOpenChange={(open) => { if (open) confirmation.current = drawerBatch; }}
+                          onConfirm={() => retryBatch(drawerBatch, true)}
                         >
-                          <Button disabled={drawerBatch.failedCount <= 0}>{tr("重试失败项")}</Button>
+                          <Button disabled={!canRetry(drawerBatch)}>{tr("重试失败项")}</Button>
                         </Popconfirm>
                       </Space>
                     </Space>
@@ -395,11 +435,19 @@ export default function InventorySyncBatchesPage() {
                       pagination={{ pageSize: 15, showSizeChanger: true }}
                       columns={taskColumns}
                       request={async (p) => {
-                        const res = await queryInventorySyncBatchTasks(drawerBatch.id, {
-                          page: p.current,
-                          pageSize: p.pageSize,
-                        });
-                        return { data: res.list, total: res.pagination.total, success: true };
+                        const sequence = drawerSequence.current;
+                        const page = ++pageSequence.current;
+                        const current = () => sequence === drawerSequence.current && page === pageSequence.current;
+                        try {
+                          const res = await queryInventorySyncBatchTasks(drawerBatch.id, {
+                            page: p.current,
+                            pageSize: p.pageSize,
+                          });
+                          if (current()) return { data: res.list, total: res.pagination.total, success: true };
+                        } catch {
+                          if (current()) message.error(tr('加载失败'));
+                        }
+                        return { data: [], total: 0, success: false };
                       }}
                     />
                   ),

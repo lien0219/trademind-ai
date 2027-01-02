@@ -14,13 +14,13 @@ const legacyTableSource = new Set([
   path.normalize('backend/internal/testing/integration/database_migration_test.go'),
 ]);
 
-function goFiles(directory) {
+function databaseSources(directory) {
   const entries = readdirSync(directory, { withFileTypes: true });
   const files = [];
   for (const entry of entries) {
     const fullPath = path.join(directory, entry.name);
-    if (entry.isDirectory()) files.push(...goFiles(fullPath));
-    else if (entry.isFile() && entry.name.endsWith('.go')) files.push(fullPath);
+    if (entry.isDirectory()) files.push(...databaseSources(fullPath));
+    else if (entry.isFile() && (entry.name.endsWith('.go') || entry.name.endsWith('.sql'))) files.push(fullPath);
   }
   return files;
 }
@@ -59,7 +59,7 @@ function databaseObjectReferences(source) {
 const violations = [];
 const tables = new Map();
 const databaseObjects = new Map();
-for (const file of goFiles(backendRoot)) {
+for (const file of databaseSources(backendRoot)) {
   const source = readFileSync(file, 'utf8');
   const fileName = relative(file);
   const isTest = fileName.endsWith('_test.go');

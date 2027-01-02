@@ -65,6 +65,10 @@ async function expectOperationTaskListLayout(page: Page) {
   expect(metrics.tableLeft, `table left ${JSON.stringify(metrics)}`).toBeGreaterThanOrEqual(0);
   expect(metrics.tableRight, `table right ${JSON.stringify(metrics)}`).toBeLessThanOrEqual(metrics.viewportWidth + 1);
   expect(metrics.tableScrollWidth, `table internal scroll ${JSON.stringify(metrics)}`).toBeGreaterThan(metrics.tableClientWidth);
+  const next = page.getByRole('button', { name: '下一批' });
+  await expect(next).toBeVisible();
+  const nextRight = await next.evaluate((button) => button.getBoundingClientRect().right);
+  expect(Math.abs(nextRight - metrics.tableRight), 'batch controls align with the table edge').toBeLessThanOrEqual(1);
   await expect(tableScroller).toBeVisible();
 }
 

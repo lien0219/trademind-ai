@@ -3,6 +3,9 @@ package config
 import (
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/stretchr/testify/require"
 )
 
 func TestProductionCapabilityValidateZeroValueUsesSafeL0Defaults(t *testing.T) {
@@ -72,4 +75,45 @@ func enabledDraftWriteConfig() ProductionCapabilityConfig {
 		CurrentAllowedLevel: "L3", RealProviderEnabled: true, RealPlatformNetworkEnabled: true,
 		RealCredentialsEnabled: true, RealProductDraftWriteEnabled: true, BackgroundWorkerEnabled: true,
 	}
+}
+
+func TestPlatformEnvironmentAliases(t *testing.T) {
+	for _, keys := range [][2]string{
+		{"PLATFORM_CAPABILITY_LEVEL", "P10_CURRENT_ALLOWED_LEVEL"},
+		{"PLATFORM_REAL_NETWORK_ENABLED", "P10_REAL_PLATFORM_NETWORK_ENABLED"},
+		{"PLATFORM_PROVIDER_CONNECT_TIMEOUT_SECONDS", "P10_PROVIDER_CONNECT_TIMEOUT_SECONDS"},
+		{"PLATFORM_LOCAL_CREDENTIAL_KEY", "P10_LOCAL_CREDENTIAL_KEY"},
+	} {
+		for _, key := range keys {
+			t.Setenv(key, "")
+		}
+	}
+	t.Setenv("P10_CURRENT_ALLOWED_LEVEL", "L1")
+	t.Setenv("P10_REAL_PLATFORM_NETWORK_ENABLED", "true")
+	t.Setenv("P10_PROVIDER_CONNECT_TIMEOUT_SECONDS", "11")
+	legacy, err := loadProductionCapabilityConfig()
+	require.NoError(t, err)
+	require.True(t, legacy.RealPlatformNetworkEnabled)
+	require.Equal(t, 11*time.Second, legacy.ProviderConnectTimeout)
+	t.Setenv("PLATFORM_CAPABILITY_LEVEL", "L1")
+	t.Setenv("PLATFORM_REAL_NETWORK_ENABLED", "true")
+	t.Setenv("PLATFORM_PROVIDER_CONNECT_TIMEOUT_SECONDS", "11")
+	both, err := loadProductionCapabilityConfig()
+	require.NoError(t, err)
+	require.Equal(t, legacy, both)
+	t.Setenv("P10_CURRENT_ALLOWED_LEVEL", "")
+	t.Setenv("P10_REAL_PLATFORM_NETWORK_ENABLED", "")
+	t.Setenv("P10_PROVIDER_CONNECT_TIMEOUT_SECONDS", "")
+	current, err := loadProductionCapabilityConfig()
+	require.NoError(t, err)
+	require.Equal(t, legacy, current)
+	t.Setenv("P10_REAL_PLATFORM_NETWORK_ENABLED", "false")
+	_, err = loadProductionCapabilityConfig()
+	require.ErrorContains(t, err, "PLATFORM_REAL_NETWORK_ENABLED")
+	t.Setenv("P10_REAL_PLATFORM_NETWORK_ENABLED", "")
+	t.Setenv("P10_LOCAL_CREDENTIAL_KEY", "original-private-value")
+	t.Setenv("PLATFORM_LOCAL_CREDENTIAL_KEY", "changed-private-value")
+	_, err = loadProductionCapabilityConfig()
+	require.ErrorContains(t, err, "PLATFORM_LOCAL_CREDENTIAL_KEY")
+	require.NotContains(t, err.Error(), "private-value")
 }

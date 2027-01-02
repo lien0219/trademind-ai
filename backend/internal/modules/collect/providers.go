@@ -17,6 +17,7 @@ type CollectProviderDTO struct {
 	Description    string   `json:"description"`
 	Status         string   `json:"status"`
 	BatchSupported bool     `json:"batchSupported"`
+	BatchMaxItems  int      `json:"batchMaxItems,omitempty"`
 	URLPatterns    []string `json:"urlPatterns"`
 	Features       []string `json:"features"`
 	Notes          string   `json:"notes"`
@@ -92,12 +93,12 @@ func defaultCollectProvidersFallback() []CollectProviderDTO {
 		{
 			Source:         "shein_temu",
 			Name:           "SHEIN/Temu采集器",
-			Description:    "公开结构化数据解析候选，待分别完成平台预生产验收。",
+			Description:    "SHEIN 和 Temu 商品采集暂未开放。",
 			Status:         "planned",
 			BatchSupported: false,
 			URLPatterns:    []string{},
 			Features:       []string{},
-			Notes:          "当前不接受采集任务，需逐平台完成隔离预生产验收后再启用。",
+			Notes:          "暂不接受采集任务。",
 		},
 		{
 			Source:         "custom",
@@ -172,7 +173,7 @@ func (s *Service) ResolveCollectProviders(ctx context.Context) []CollectProvider
 	return list
 }
 
-func (s *Service) collectProviderCatalog(ctx context.Context) []CollectProviderDTO {
+func (s *Service) collectProviderCatalog(ctx context.Context, tenantID int64) []CollectProviderDTO {
 	list, err := s.liveCollectProviders(ctx)
 	if err != nil {
 		list = defaultCollectProvidersFallback()
@@ -185,9 +186,33 @@ func (s *Service) collectProviderCatalog(ctx context.Context) []CollectProviderD
 	} else {
 		for i := range list {
 			list[i].CatalogOrigin = "live"
+			list[i].BatchMaxItems = 0 // never trust limits from the upstream catalogue
 		}
+		s.addBatchLimits(ctx, tenantID, list)
 	}
 	return list
+}
+
+// Show the same caps as batch admission. A failed policy read must not
+// prevent single-link use of the catalogue. Creation rechecks all policies.
+func (s *Service) addBatchLimits(ctx context.Context, tenantID int64, list []CollectProviderDTO) {
+	var tenantCap int
+	if tenantID > 0 && s.DB != nil {
+		policy, _, err := tenantconfig.ReadCollect(ctx, s.DB, tenantID)
+		if err != nil {
+			return
+		}
+		tenantCap = policy.MaxBatchURLs
+	}
+	limits, err := s.Settings.BatchLimits(ctx)
+	if err != nil {
+		return
+	}
+	for i := range list {
+		if list[i].BatchSupported {
+			list[i].BatchMaxItems = s.batchMaxURLsForSource(ctx, list[i].Source, tenantCap, limits["collect_batch_max_urls"])
+		}
+	}
 }
 
 // ValidateSourceForCollect requires the live registry. Single-link tasks can use

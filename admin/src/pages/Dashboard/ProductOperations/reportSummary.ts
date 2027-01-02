@@ -1,7 +1,7 @@
 import dayjs from 'dayjs';
 import utc from 'dayjs/plugin/utc';
 import timezone from 'dayjs/plugin/timezone';
-import type { CurrencyOverview, ProfitAnalysis } from '@/types/profitAnalysis';
+import type { CurrencyOverview, ProfitAnalysis, ProfitPeriod } from '@/types/profitAnalysis';
 import { queryProfitAnalysis, type OrderProfitListParams } from '@/services/profitability';
 import { feeKeys } from '@/utils/skuEvidence';
 
@@ -43,14 +43,18 @@ export function reportPeriod(period: Period, date: string | undefined, zone: str
 const count = (v: number) => Number.isSafeInteger(v) && v >= 0;
 function validSummary(row: CurrencyOverview) {
   if (!row) return false;
-  const { verifiedCount, pendingCount, unknownRevenueCount, knownPendingRevenueMinor, verifiedRevenueMinor,
-    verifiedProfitMinor, completeBps, fees, marginBps } = row;
+  const { verifiedCount, pendingCount, unknownRevenueCount, knownPendingRevenueMinor, completeBps } = row;
   const total = verifiedCount + pendingCount;
   if (!/^[A-Z]{3}$/.test(row.currency) || ![verifiedCount, pendingCount, unknownRevenueCount, total].every(count) ||
       total === 0 || total > 30000 || unknownRevenueCount > pendingCount || completeBps !== Math.trunc(verifiedCount * 10000 / total) ||
       (pendingCount > unknownRevenueCount ? !Number.isSafeInteger(knownPendingRevenueMinor) : knownPendingRevenueMinor !== null) ||
       !row.gapCounts || Array.isArray(row.gapCounts) || typeof row.gapCounts !== 'object' ||
       Object.values(row.gapCounts).some((v) => !count(v) || v > total)) return false;
+  return validPeriodAmounts(row);
+}
+
+export function validPeriodAmounts(row: ProfitPeriod) {
+  const { verifiedCount, verifiedRevenueMinor, verifiedProfitMinor, fees, marginBps } = row;
   if (!verifiedCount) return verifiedRevenueMinor === null && verifiedProfitMinor === null && marginBps === null && !fees;
   if (!fees || verifiedRevenueMinor == null || verifiedProfitMinor == null ||
       !Number.isSafeInteger(verifiedRevenueMinor) || !Number.isSafeInteger(verifiedProfitMinor) ||

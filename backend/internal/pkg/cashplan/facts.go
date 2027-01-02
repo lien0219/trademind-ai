@@ -53,6 +53,9 @@ type Document struct {
 	Movements                                        []Movement
 }
 
+// MaxMovements bounds the cash-flow report, including reversed movements.
+const MaxMovements = 100000
+
 type Movement struct {
 	ID, Actor             uuid.UUID
 	Amount                int64

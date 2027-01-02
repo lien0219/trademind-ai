@@ -1,6 +1,6 @@
 import { theme as antdTheme } from "antd";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import { ADMIN_DRAWER_WIDTH, createAdminDrawerConfig } from "../componentConfig";
+import { ADMIN_DRAWER_WIDTH, createAdminDrawerConfig, createAdminPaginationConfig } from "../componentConfig";
 import { createAdminThemeConfig } from "../themeConfig";
 import {
   THEME_MODE_STORAGE_KEY,
@@ -60,6 +60,23 @@ describe("Admin theme config", () => {
     expect(lightAgain.token?.colorBgElevated).toBe("#ffffff");
     expect(lightAgain.cssVar).toEqual({ key: "trademind-admin-light" });
     expect(lightAgain.components?.Table?.headerBg).toBe("#f8fafc");
+  });
+
+  it("right-aligns pagination without changing page size controls or spacing", () => {
+    const pagination = createAdminPaginationConfig({
+      className: "report-pager",
+      showSizeChanger: false,
+      style: { marginTop: 16, justifyContent: "center" },
+    });
+
+    expect(pagination.className).toBe("tm-pagination report-pager");
+    expect(pagination.showSizeChanger).toBe(false);
+    expect(pagination.style).toMatchObject({
+      marginTop: 16,
+      width: "100%",
+      justifyContent: "flex-end",
+      flexWrap: "wrap",
+    });
   });
 
   it("applies the responsive project width to every drawer wrapper", () => {

@@ -1,3 +1,4 @@
+import { permissionScopeKey } from '@/utils/shopActionAccess';
 import { usePermission } from '@/hooks/usePermission';
 import { PERMISSIONS } from '@/utils/permission';
 import { useLanguage } from '@/i18n/useLanguage';
@@ -39,12 +40,10 @@ import {
 import dayjs, { type Dayjs } from 'dayjs';
 import { createTenantReadGuard } from '@/utils/tenantAsync';
 import type { ReactNode } from 'react';
-import { useCallback, useEffect, useMemo, useState } from 'react';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { PAGE_COPY } from '@/constants/copywriting';
-import { layoutTokens } from '@/constants/layoutTokens';
 import { PLATFORM_OPTIONS } from '@/constants/userFriendly';
 import {
-  DEFAULT_FUNNEL,
   DEFAULT_QUICK_LINKS,
   EMPTY_SUMMARY,
   mergeExceptions,
@@ -63,6 +62,8 @@ import {
   type DashboardFunnelStep,
   type DashboardRecentItem,
   type DashboardSummary,
+  type MetricIssue,
+  type MetricIssues,
   type DashboardTodo,
   type ProductOperationDashboard,
 } from '@/services/dashboard';
@@ -70,6 +71,9 @@ import { useUrlQueryState } from '@/hooks/useUrlState';
 import { appendSourceToUrl, isNavSourceValue, resolveProductSourceFromQuery } from '@/utils/urlState';
 
 import { readShops, useDashboardRead } from './useDashboardRead';
+import { canAccessPath } from '@/utils/menuAccess';
+import { bindCard, issueLabel, metricIssue } from './metricStatus';
+import MetricWarning from './MetricWarning';
 import PeriodReport from './PeriodReport';
 import OperationsQueue from './OperationsQueue';
 import './index.less';
@@ -115,10 +119,11 @@ function RecentActivityRow({
 }) {
   const meta = RECENT_TYPE_META[bucket] ?? RECENT_TYPE_META['AI 图片'];
   const { title, subtitle } = formatRecentItem(item);
-  const statusLabel = recentStatusLabel(item.status);
+  const statusLabel = item.type === 'inventory_alert' ? tr('低库存') : recentStatusLabel(item.status);
   const statusColor = recentStatusColor(item.status);
   const displaySubtitle =
-    item.type === 'image_task' ? recentTranslateWarningSubtitle(subtitle) ?? subtitle : subtitle;
+    item.type === 'inventory_alert' ? undefined :
+      item.type === 'image_task' ? recentTranslateWarningSubtitle(subtitle) ?? subtitle : subtitle;
 
   return (
     <div
@@ -278,7 +283,7 @@ function parseRange(start?: string, end?: string): [Dayjs, Dayjs] | undefined {
 
 function TodoCardItem({ item }: { item: DashboardTodo }) {
   const actionLabel = tr(TODO_ACTION_LABEL[item.key] ?? '去处理');
-  const hasCount = (item.count ?? 0) > 0;
+  const hasCount = !item.issue && item.count > 0;
   return (
     <ProCard
       variant="outlined"
@@ -289,10 +294,11 @@ function TodoCardItem({ item }: { item: DashboardTodo }) {
         <Space align="center" style={{ justifyContent: 'space-between', width: '100%' }}>
           <Typography.Text strong>{tr(item.title)}</Typography.Text>
           <Typography.Title level={3} style={{ margin: 0 }}>
-            {item.count ?? 0}
+            {item.issue ? '—' : item.count}
           </Typography.Title>
         </Space>
-        <Button type="primary" block onClick={() => history.push(appendSourceToUrl(item.link))}>
+        {item.issue && <Typography.Text type="warning">{issueLabel(item.issue)}</Typography.Text>}
+        <Button type="primary" block disabled={item.issue === 'restricted'} onClick={() => history.push(appendSourceToUrl(item.link))}>
           {actionLabel}
         </Button>
       </Space>
@@ -306,15 +312,15 @@ function ExceptionRow({ item }: { item: DashboardException }) {
       variant="outlined"
       bodyStyle={{ padding: '16px 18px' }}
       style={{ margin: 0 }}
-      hoverable
-      onClick={() => history.push(appendSourceToUrl(item.link))}
+      hoverable={item.issue !== 'restricted'}
+      onClick={item.issue === 'restricted' ? undefined : () => history.push(appendSourceToUrl(item.link))}
     >
       <Row align="middle" gutter={16} wrap={false}>
         <Col flex="auto">
           <Space direction="vertical" size={6}>
-            <Space>
-            <Typography.Text strong>{tr(item.title)}</Typography.Text>
-              <Tag color={item.count > 0 ? 'error' : 'default'}>{item.count ?? 0}</Tag>
+            <Space wrap>
+              <Typography.Text strong>{tr(item.title)}</Typography.Text>
+              <Tag style={{ whiteSpace: 'normal', overflowWrap: 'anywhere' }} color={item.issue ? 'warning' : item.count > 0 ? 'error' : 'default'}>{item.issue ? issueLabel(item.issue) : item.count}</Tag>
             </Space>
             {item.lastOccurredAt ? (
               <Typography.Text type="secondary" style={{ fontSize: 12 }}>
@@ -324,7 +330,7 @@ function ExceptionRow({ item }: { item: DashboardException }) {
           </Space>
         </Col>
         <Col>
-          <Button type="link" icon={<ArrowRightOutlined />}>
+          <Button type="link" disabled={item.issue === 'restricted'} icon={<ArrowRightOutlined />}>
             {tr('去处理')}
           </Button>
         </Col>
@@ -472,7 +478,8 @@ function QuickLinkGroups({ links }: { links: { title: string; link: string }[] }
   );
 }
 
-function buildKpiCards(summary: DashboardSummary): {
+function buildKpiCards(summary: DashboardSummary, issues: MetricIssues = {}): {
+  issue?: MetricIssue;
   title: string;
   value: number;
   link: string;
@@ -482,6 +489,7 @@ function buildKpiCards(summary: DashboardSummary): {
   return [
     {
       title: tr('采集失败'),
+      issue: metricIssue(issues, 'collectFailedCount'),
       value: summary.collectFailedCount ?? 0,
       link: '/collect/tasks?status=failed',
       intent: 'warning',
@@ -489,12 +497,14 @@ function buildKpiCards(summary: DashboardSummary): {
     },
     {
       title: tr("商品草稿"),
+      issue: metricIssue(issues, 'draftTotal', 'draftProducts', 'readyProducts'),
       value: summary.draftTotal ?? summary.draftProducts + summary.readyProducts,
       link: '/product/drafts',
       emptyHint: tr('还没有商品草稿'),
     },
     {
       title: tr("AI 待复核"),
+      issue: metricIssue(issues, 'aiPendingProducts', 'aiReplySuggestionPendingCount'),
       value: (summary.aiPendingProducts ?? 0) + (summary.aiReplySuggestionPendingCount ?? 0),
       link: '/ai/operation-workbench',
       intent: 'ai',
@@ -502,6 +512,7 @@ function buildKpiCards(summary: DashboardSummary): {
     },
     {
       title: tr("基础资料异常"),
+      issue: metricIssue(issues, 'readinessBlocked', 'readinessBlockedProducts'),
       value: summary.readinessBlocked ?? summary.readinessBlockedProducts ?? 0,
       link: '/product/drafts?readiness=blocked',
       intent: 'warning',
@@ -509,6 +520,7 @@ function buildKpiCards(summary: DashboardSummary): {
     },
     {
       title: tr("刊登任务异常"),
+      issue: metricIssue(issues, 'publishFailedTasks'),
       value: summary.publishFailedTasks ?? 0,
       link: '/product/publish-tasks?status=failed',
       intent: 'danger',
@@ -516,6 +528,7 @@ function buildKpiCards(summary: DashboardSummary): {
     },
     {
       title: tr("订单异常"),
+      issue: metricIssue(issues, 'orderExceptions', 'orderExceptionTotal'),
       value: summary.orderExceptions ?? summary.orderExceptionTotal ?? 0,
       link: '/orders/exceptions',
       intent: 'danger',
@@ -523,6 +536,7 @@ function buildKpiCards(summary: DashboardSummary): {
     },
     {
       title: tr("库存异常"),
+      issue: metricIssue(issues, 'inventoryAlerts', 'lowStockSkus', 'outOfStockSkus', 'inventorySyncFailedCount'),
       value:
         (summary.inventoryAlerts ?? summary.lowStockSkus + summary.outOfStockSkus) +
         (summary.inventorySyncFailedCount ?? 0),
@@ -532,6 +546,7 @@ function buildKpiCards(summary: DashboardSummary): {
     },
     {
       title: tr("客服待回复"),
+      issue: metricIssue(issues, 'customerPendingReplyCount'),
       value: summary.customerPendingReplyCount ?? summary.customerPendingConversations ?? 0,
       link: '/customer/conversations?status=pending_reply',
       intent: 'data',
@@ -539,6 +554,7 @@ function buildKpiCards(summary: DashboardSummary): {
     },
     {
       title: tr("失败任务"),
+      issue: metricIssue(issues, 'failedTaskTotal', 'failedTasks'),
       value: summary.failedTaskTotal ?? summary.failedTasks ?? 0,
       link: '/ops/task-center/failures',
       intent: 'danger',
@@ -546,6 +562,7 @@ function buildKpiCards(summary: DashboardSummary): {
     },
     {
       title: tr("配置风险"),
+      issue: summary.configRiskCount == null ? 'unavailable' : metricIssue(issues, 'configRiskCount'),
       value: summary.configRiskCount ?? 0,
       link: '/settings/config-status',
       intent: 'warning',
@@ -563,11 +580,12 @@ function mergeRecentItems(
     { items: recent.aiTasks ?? [], label: 'ai_text' },
     { items: recent.imageTasks ?? [], label: 'ai_image' },
     { items: recent.publishTasks ?? [], label: 'publish' },
+    { items: recent.inventoryAlerts ?? [], label: 'inventory' },
     { items: recent.failedTasks ?? [], label: 'failed' },
   ];
   return buckets
     .flatMap(({ items, label }) =>
-      items.map((x) => ({
+      (Array.isArray(items) ? items : []).filter((x) => typeof x?.link === 'string' && typeof x.title === 'string').map((x) => ({
         ...x,
         bucket: RECENT_TYPE_KEY[x.type] ?? label,
       })),
@@ -586,14 +604,14 @@ const FUNNEL_STEP_META: Record<string, { icon: ReactNode; color: string; bg: str
 };
 
 function FunnelSteps({ steps }: { steps: DashboardFunnelStep[] }) {
-  const list = steps.length ? steps : DEFAULT_FUNNEL;
-  const topCount = list[0]?.count ?? 0;
-  const max = Math.max(...list.map((s) => s.count ?? 0), 1);
+  const list = steps;
+  const topCount = list[0]?.issue ? 0 : list[0]?.count ?? 0;
+  const max = Math.max(...list.map((s) => s.issue ? 0 : s.count ?? 0), 1);
 
   return (
     <div style={{ display: 'flex', flexDirection: 'column', gap: 4 }}>
       {list.map((step, index) => {
-        const count = step.count ?? 0;
+        const count = step.issue ? 0 : step.count ?? 0;
         const meta = FUNNEL_STEP_META[step.key] ?? FUNNEL_STEP_META.collected;
         const barPct = count > 0 ? Math.max(8, Math.round((count / max) * 100)) : 0;
         const convPct = topCount > 0 ? Math.round((count / topCount) * 100) : 0;
@@ -683,9 +701,9 @@ function FunnelSteps({ steps }: { steps: DashboardFunnelStep[] }) {
                     strong
                     style={{ fontSize: 18, color: count > 0 ? meta.color : undefined, lineHeight: 1 }}
                   >
-                    {count}
+                    {step.issue ? '—' : count}
                   </Typography.Text>
-                  {index > 0 && topCount > 0 ? (
+                  {!step.issue && index > 0 && topCount > 0 ? (
                     <Tag
                       bordered={false}
                       style={{
@@ -747,7 +765,7 @@ export default function ProductOperationsDashboardPage() {
   useLanguage();
   const { can, user } = usePermission();
   const [autoRefresh, setAutoRefresh] = useState(true);
-  const session = `${user?.tenantId}:${user?.id}`;
+  const session = permissionScopeKey(user);
   const { state, setState } = useUrlQueryState<{ view?: string }>(['view']);
   const canUseBoard = can(PERMISSIONS.PRODUCT_VIEW) && user?.tenantId !== 0;
   const canReport = canUseBoard && can(PERMISSIONS.ORDER_PROFIT_VIEW);
@@ -763,7 +781,7 @@ export default function ProductOperationsDashboardPage() {
   </nav>;
   if (view === 'products') return <ProductBoard key={session} tabs={tabs} autoRefresh={autoRefresh}
     onToggleRefresh={() => setAutoRefresh((value) => !value)} />;
-  return <TmPageContainer title={PAGE_COPY.dashboard.title} contentMaxWidth={layoutTokens.dashboardMaxWidth}>
+  return <TmPageContainer title={PAGE_COPY.dashboard.title}>
     {tabs}
     {report ? <PeriodReport key={`${session}:${report}`} period={report} /> : <OperationsQueue key={session} />}
   </TmPageContainer>;
@@ -772,16 +790,16 @@ export default function ProductOperationsDashboardPage() {
 function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
   tabs: ReactNode; autoRefresh: boolean; onToggleRefresh: () => void;
 }) {
-  const language = useLanguage();
+  useLanguage();
   const dashboardEmptyLocale = useListEmptyLocale('dashboard');
   const { state: urlState, setState: setUrlState, clearState: clearUrlState } =
     useUrlQueryState<Record<(typeof DASHBOARD_QUERY_KEYS)[number], string | undefined>>(
       DASHBOARD_QUERY_KEYS,
     );
-  const { can } = usePermission();
+  const { can, user } = usePermission();
   const filters = useMemo(() => buildDashboardFiltersFromUrl(urlState), [urlState]);
   const shops = useDashboardRead(readShops, can(PERMISSIONS.STORE_VIEW));
-  const [board, setBoard] = useState<ProductOperationDashboard | null>(null);
+  const [loaded, setLoaded] = useState<{ key: string; data: ProductOperationDashboard }>();
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState<Error | null>(null);
 
@@ -796,47 +814,78 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
     };
   }, [filters]);
 
+  const queryKey = JSON.stringify(queryParams);
+  const board = loaded?.key === queryKey ? loaded.data : null;
   const boardGuard = useMemo(createTenantReadGuard, []);
+  const pending = useRef<AbortController | null>(null);
   const loadBoard = useCallback(async () => {
+    if (pending.current) return;
+    const controller = new AbortController();
+    pending.current = controller;
     const current = boardGuard.begin();
     setLoading(true);
     setError(null);
     try {
-      const res = await queryProductOperationDashboard(queryParams);
+      const res = await queryProductOperationDashboard(queryParams, controller.signal);
       if (!current()) return;
-      if (!res?.summary) throw new Error(tr('看板数据加载失败，请稍后重试'));
-      setBoard(res);
+      if ((Object.keys(EMPTY_SUMMARY) as (keyof DashboardSummary)[]).some((key) =>
+        key !== 'configRiskCount' && !Number.isSafeInteger(res.summary[key]))) {
+        throw new Error('Missing dashboard metric');
+      }
+      setLoaded({ key: queryKey, data: res });
     } catch (e) {
       if (!current()) return;
-      setBoard(null);
+      setLoaded(undefined);
       setError(e instanceof Error ? e : new Error(String(e ?? 'load_failed')));
     } finally {
+      if (pending.current === controller) pending.current = null;
       if (current()) setLoading(false);
     }
-  }, [queryParams, boardGuard]);
+  }, [queryParams, queryKey, boardGuard]);
 
   useEffect(() => {
-    setBoard(null);
+    setLoaded(undefined);
     void loadBoard();
-    return () => boardGuard.invalidate();
+    return () => {
+      boardGuard.invalidate();
+      pending.current?.abort();
+      pending.current = null;
+    };
   }, [loadBoard, boardGuard]);
 
-  const scopeDraftLink = useCallback(<T extends { link: string },>(item: T): T => {
+  const accessible = ({ link, issue }: { link: string; issue?: MetricIssue }) =>
+    issue !== 'restricted' && /^\/[a-z]/.test(link) && canAccessPath(link.split('?')[0], user?.role,
+      user?.permissions, user?.platformOperator, user?.tenantId, user?.isRoot);
+  const scopeLink = <T extends { link: string },>(item: T): T => {
     const [path, search] = item.link.split('?');
-    if (path !== '/product/drafts') return item;
     const params = new URLSearchParams(search);
-    if (queryParams.source) params.set('productSource', queryParams.source);
-    if (queryParams.start) params.set('updatedFrom', queryParams.start);
-    if (queryParams.end) params.set('updatedTo', queryParams.end);
+    if (path === '/product/drafts') {
+      if (queryParams.source) params.set('productSource', queryParams.source);
+      if (queryParams.start) params.set('updatedFrom', queryParams.start);
+      if (queryParams.end) params.set('updatedTo', queryParams.end);
+    }
+    const timed = ['/customer/conversations', '/product/publish-tasks', '/ops/task-center/failures', '/orders/exceptions'];
+    if (timed.includes(path) || ['/inventory/alerts', '/inventory/sync-tasks'].includes(path)) {
+      if (queryParams.shopId) params.set('shopId', queryParams.shopId);
+      if (queryParams.platform) params.set('platform', queryParams.platform);
+    }
+    if (timed.includes(path)) {
+      if (queryParams.start) params.set('start', queryParams.start);
+      if (queryParams.end) params.set('end', queryParams.end);
+    }
+    if (path === '/ops/task-center/failures') params.set('normalizedStatus', 'failed');
+    if (path === '/orders/exceptions') params.set('status', 'open');
     return { ...item, link: params.size ? `${path}?${params}` : path };
-  }, [queryParams]);
+  };
   const summary = board?.summary ?? EMPTY_SUMMARY;
-  const todos = useMemo(() => mergeTodos(board?.todos).map(scopeDraftLink), [board?.todos, language, scopeDraftLink]);
-  const funnelSteps = useMemo(() => mergeFunnel(board?.funnel).map(scopeDraftLink), [board?.funnel, language, scopeDraftLink]);
-  const exceptions = useMemo(() => mergeExceptions(board?.exceptions), [board?.exceptions, language]);
-  const quickLinks = DEFAULT_QUICK_LINKS;
-  const recentFlat = useMemo(() => mergeRecentItems(board?.recent), [board?.recent, language]);
-  const kpiCards = useMemo(() => buildKpiCards(summary).map(scopeDraftLink), [summary, language, scopeDraftLink]);
+  const bind = <T extends { key: string; count: number; link: string },>(item: T) =>
+    scopeLink(bindCard(item, summary, board?.metricIssues));
+  const todos = mergeTodos(board?.todos).map(bind).filter(accessible);
+  const funnelSteps = mergeFunnel(board?.funnel).map(bind).filter(accessible);
+  const exceptions = mergeExceptions(board?.exceptions).map(bind).filter(accessible);
+  const quickLinks = DEFAULT_QUICK_LINKS.filter(accessible);
+  const recentFlat = mergeRecentItems(board?.recent).filter(accessible).map(scopeLink);
+  const kpiCards = buildKpiCards(summary, board?.metricIssues).map(scopeLink).filter(accessible);
 
   const doRefresh = useCallback(() => {
     void loadBoard();
@@ -862,7 +911,6 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
   return (
     <TmPageContainer
       title={PAGE_COPY.dashboard.title}
-      contentMaxWidth={layoutTokens.dashboardMaxWidth}
       extra={
         <OperationToolbar>
           <Button
@@ -935,7 +983,7 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
         <Result
           status="error"
           title={tr("看板数据加载失败，请稍后重试")}
-          subTitle={error instanceof Error ? error.message : tr('网络或服务异常')}
+          subTitle={tr('网络或服务异常')}
           extra={
             <Button type="primary" onClick={doRefresh}>
               {tr('重新加载')}
@@ -946,6 +994,9 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
         <DashboardSkeleton />
       ) : (
         <>
+          {([board.recentIssue, ...Object.values(board.metricIssues ?? {})].some((v) => v && v !== 'restricted')) && (
+            <MetricWarning loading={loading} retry={doRefresh} />
+          )}
           {/* 1. 顶部欢迎区 + KPI */}
           <ProCard variant="outlined" style={{ marginBottom: 16 }} bodyStyle={{ padding: '20px 24px' }}>
             <Row align="middle" gutter={[16, 16]} wrap style={{ marginBottom: 20 }}>
@@ -956,8 +1007,8 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
               </Col>
               <Col>
                 <OperationToolbar>
-                  {welcomeActions.map((a) => (
-                    <Button key={a.link} icon={a.icon} onClick={() => history.push(appendSourceToUrl(scopeDraftLink(a).link))}>
+                  {welcomeActions.filter(accessible).map((a) => (
+                    <Button key={a.link} icon={a.icon} onClick={() => history.push(appendSourceToUrl(scopeLink(a).link))}>
                       {a.label}
                     </Button>
                   ))}
@@ -969,10 +1020,10 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
                 <Col xs={12} sm={8} md={6} lg={4} xl={4} key={card.title}>
                   <MetricCard
                     title={card.title}
-                    value={card.value}
-                    description={card.value > 0 ? undefined : card.emptyHint}
+                    value={card.issue ? '—' : card.value}
+                    description={card.issue ? issueLabel(card.issue) : card.value > 0 ? undefined : card.emptyHint}
                     intent={card.intent}
-                    onClick={() => history.push(appendSourceToUrl(card.link))}
+                    onClick={card.issue === 'restricted' ? undefined : () => history.push(appendSourceToUrl(card.link))}
                   />
                 </Col>
               ))}
@@ -1023,7 +1074,9 @@ function ProductBoard({ tabs, autoRefresh, onToggleRefresh }: {
                 ))}
               </div>
             ) : (
-              dashboardEmptyLocale.emptyText
+              board.recentIssue ? <Typography.Text type="secondary">
+                {board.recentIssue === 'restricted' ? tr('无可见店铺') : tr('数据暂不可用')}
+              </Typography.Text> : dashboardEmptyLocale.emptyText
             )}
           </ProCard>
 

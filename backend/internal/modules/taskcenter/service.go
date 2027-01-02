@@ -3,6 +3,7 @@ package taskcenter
 import (
 	"context"
 	"fmt"
+	"slices"
 	"sort"
 	"strings"
 	"time"
@@ -21,26 +22,31 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/settings"
 	"github.com/trademind-ai/trademind/backend/internal/modules/shop"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/pagination"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/gorm"
 )
 
 // Service aggregates read models across task tables and dispatches retries.
 type Service struct {
-	DB             *gorm.DB
-	Cfg            *config.Config
-	OpLog          *operationlog.Service
-	Settings       *settings.Service
-	Collect        *collect.Service
-	Image          *imagetask.Service
-	OrderSync      *ordersync.Service
-	CustomerSync   *customersync.Service
-	ProductPublish *productpublish.Service
-	Inventory      *inventory.Service
-	AIProductText  *aiproducttext.Service
+	// Initialized only on a single-tenant, single-snapshot service copy.
+	shopLabels, productLabels map[uuid.UUID]string
+	DB                        *gorm.DB
+	Cfg                       *config.Config
+	OpLog                     *operationlog.Service
+	Settings                  *settings.Service
+	Collect                   *collect.Service
+	Image                     *imagetask.Service
+	OrderSync                 *ordersync.Service
+	CustomerSync              *customersync.Service
+	ProductPublish            *productpublish.Service
+	Inventory                 *inventory.Service
+	AIProductText             *aiproducttext.Service
 }
 
 // ListFailureParams binds list query options.
 type ListFailureParams struct {
+	pageIDs          []string
+	shopSet          map[uuid.UUID]struct{}
 	TaskType         string // single-type filter (empty=all)
 	Status           string // raw status on source row
 	NormalizedStatus string // filter mapped norm
@@ -66,6 +72,16 @@ type ListFailureParams struct {
 	RestrictShopScope bool
 	TenantID          int64
 	TenantScopeSet    bool
+}
+
+func (p *ListFailureParams) indexShops() {
+	if !p.RestrictShopScope || len(p.AllowedShopIDs) == 0 {
+		return
+	}
+	p.shopSet = make(map[uuid.UUID]struct{}, len(p.AllowedShopIDs))
+	for _, id := range p.AllowedShopIDs {
+		p.shopSet[id] = struct{}{}
+	}
 }
 
 func taskCursorScope(p ListFailureParams) (filterFingerprint string, shopScopeHash string) {
@@ -111,72 +127,20 @@ func (s *Service) applyTenantListFilter(q *gorm.DB, p ListFailureParams) *gorm.D
 	return q
 }
 
-func (s *Service) summarizeScopedMarks(ctx context.Context, tenantID int64, tasks []UnifiedTaskDTO) (ignored int64, handled int64, err error) {
-	if s == nil || s.DB == nil {
-		return 0, 0, fmt.Errorf("taskcenter: no db")
-	}
-	idsByType := make(map[string]map[string]struct{})
-	for _, task := range tasks {
-		if task.TenantID != tenantID {
-			continue
-		}
-		taskType := strings.TrimSpace(task.TaskType)
-		sourceID := strings.TrimSpace(task.SourceID)
-		if taskType == "" || sourceID == "" {
-			continue
-		}
-		if idsByType[taskType] == nil {
-			idsByType[taskType] = make(map[string]struct{})
-		}
-		idsByType[taskType][sourceID] = struct{}{}
-	}
-	for taskType, sourceIDs := range idsByType {
-		ids := make([]string, 0, len(sourceIDs))
-		for sourceID := range sourceIDs {
-			ids = append(ids, sourceID)
-		}
-		marks, fetchErr := s.fetchMarks(ctx, tenantID, taskType, ids)
-		if fetchErr != nil {
-			return 0, 0, fetchErr
-		}
-		for sourceID := range sourceIDs {
-			flags := marks[markKey(taskType, sourceID)]
-			if flags.Ignored {
-				ignored++
-			}
-			if flags.Handled {
-				handled++
-			}
-		}
-	}
-	return ignored, handled, nil
-}
-
 func (s *Service) Summary(ctx context.Context, p ListFailureParams) (FailuresSummary, error) {
-	merged, err := s.collectMerged(ctx, p, maxMergeFetchPerTbl)
-	if err != nil {
-		return FailuresSummary{}, err
+	if s == nil || s.DB == nil {
+		return FailuresSummary{}, fmt.Errorf("taskcenter: no db")
 	}
-	su := FailuresSummary{
-		ByType:     map[string]int64{},
-		ByPlatform: map[string]int64{},
+	if p.TenantID < 0 || !p.TenantScopeSet && p.TenantID == 0 {
+		return FailuresSummary{}, errTaskTenantMissing
 	}
-	su.fillFromMerged(merged)
-	markParams := p
-	markParams.IncludeMarked = true
-	markParams.RequireIgnored = false
-	markParams.RequireHandled = false
-	markedTasks, err := s.collectMerged(ctx, markParams, maxMergeFetchPerTbl)
-	if err != nil {
-		return FailuresSummary{}, err
-	}
-	ig, hd, err := s.summarizeScopedMarks(ctx, p.TenantID, markedTasks)
-	if err != nil {
-		return FailuresSummary{}, err
-	}
-	su.IgnoredCount = ig
-	su.HandledCount = hd
-	return su, nil
+	p.indexShops()
+	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (FailuresSummary, error) {
+		scoped := *s
+		scoped.DB = tx
+		scoped.shopLabels, scoped.productLabels = map[uuid.UUID]string{}, map[uuid.UUID]string{}
+		return scoped.summarize(ctx, p, time.Now().UTC())
+	})
 }
 
 func passesUnifiedFilters(d UnifiedTaskDTO, p ListFailureParams) bool {
@@ -204,12 +168,9 @@ func passesUnifiedFilters(d UnifiedTaskDTO, p ListFailureParams) bool {
 		if err != nil {
 			return false
 		}
-		allowed := false
-		for _, id := range p.AllowedShopIDs {
-			if id == sid {
-				allowed = true
-				break
-			}
+		_, allowed := p.shopSet[sid]
+		if p.shopSet == nil {
+			allowed = slices.Contains(p.AllowedShopIDs, sid)
 		}
 		if !allowed {
 			return false
@@ -224,38 +185,10 @@ func passesUnifiedFilters(d UnifiedTaskDTO, p ListFailureParams) bool {
 	if wr := strings.TrimSpace(p.RecoveryStatus); wr != "" && !strings.EqualFold(wr, strings.TrimSpace(d.RecoveryStatus)) {
 		return false
 	}
-	if !keywordMatches(p.Keyword, d.Title, d.ErrorMessage, d.ID, d.Platform, d.ShopName, d.RelatedResourceTitle, d.FailureCategory) {
+	if !keywordMatches(p.Keyword, d.Title, d.ErrorMessage, d.ID, d.Platform, d.ShopName, d.RelatedResourceTitle, d.RelatedResourceID, d.FailureCategory) {
 		return false
 	}
 	return true
-}
-
-func (s *Service) collectMerged(ctx context.Context, p ListFailureParams, perTypeLimit int) ([]UnifiedTaskDTO, error) {
-	if s == nil || s.DB == nil {
-		return nil, fmt.Errorf("taskcenter: no db")
-	}
-	now := time.Now().UTC()
-	types := taskTypesFor(p)
-	if len(types) == 0 {
-		return nil, fmt.Errorf("%w: invalid taskType", errTaskInvalidRequest)
-	}
-	var merged []UnifiedTaskDTO
-	for _, tt := range types {
-		part, err := s.listOneType(ctx, tt, p, now, perTypeLimit, TaskSourceCursor{SourceID: tt})
-		if err != nil {
-			return nil, err
-		}
-		for i := range part {
-			applyClassification(&part[i])
-			d := part[i]
-			if !passesUnifiedFilters(d, p) {
-				continue
-			}
-			merged = append(merged, d)
-		}
-	}
-	sortUnifiedDesc(merged)
-	return merged, nil
 }
 
 func (s *Service) marksSubquery(tx *gorm.DB, taskType string, idSQL string, tenantID int64) *gorm.DB {
@@ -267,6 +200,10 @@ func (s *Service) marksSubquery(tx *gorm.DB, taskType string, idSQL string, tena
 }
 
 func (s *Service) applyMarkFilters(db *gorm.DB, taskType string, idSQL string, p ListFailureParams) *gorm.DB {
+	return s.markedRows(p.filterSource(db, taskType), taskType, idSQL, p)
+}
+
+func (s *Service) markedRows(db *gorm.DB, taskType string, idSQL string, p ListFailureParams) *gorm.DB {
 	switch {
 	case p.RequireIgnored:
 		sub := db.Session(&gorm.Session{NewDB: true}).Table("task_failure_marks AS m").Select("1").
@@ -300,7 +237,7 @@ func (s *Service) applyTimeRange(db *gorm.DB, p ListFailureParams) *gorm.DB {
 	return db
 }
 
-func failureRowFilter(db *gorm.DB, now time.Time, includeResolved bool, trackRetryStale bool) *gorm.DB {
+func failureRowFilter(db *gorm.DB, now time.Time, includeResolved bool) *gorm.DB {
 	if includeResolved {
 		return db
 	}
@@ -311,19 +248,10 @@ func failureRowFilter(db *gorm.DB, now time.Time, includeResolved bool, trackRet
 			AND locked_until IS NOT NULL
 			AND locked_by IS NOT NULL
 			AND TRIM(locked_by) <> ''
-			AND locked_until < ?
+			AND locked_until <= ?
 		)`
 	args := []any{[]string{"failed", "retrying", "partial_success"}, now}
-	if trackRetryStale {
-		staleCut := now.Add(-staleRetryAfterDrift * time.Minute)
-		q += `
-		OR (
-			status = 'retrying'
-			AND next_retry_at IS NOT NULL
-			AND next_retry_at < ?
-		)`
-		args = append(args, staleCut)
-	}
+	// Stale retries are a subset of retrying. The classifier uses the same fixed now.
 	return db.Where("("+strings.TrimSpace(q)+")", args...)
 }
 
@@ -333,7 +261,7 @@ func (s *Service) fetchMarks(ctx context.Context, tenantID int64, taskType strin
 		return out, nil
 	}
 	var rows []TaskFailureMark
-	if err := s.DB.WithContext(ctx).
+	if err := s.DB.WithContext(ctx).Select("task_type", "source_id", "mark_type").
 		Where("tenant_id = ? AND task_type = ? AND source_id IN ? AND mark_type IN ?", tenantID, taskType, ids, []string{MarkIgnored, MarkHandled}).
 		Find(&rows).Error; err != nil {
 		return nil, err
@@ -352,42 +280,83 @@ func (s *Service) fetchMarks(ctx context.Context, tenantID int64, taskType strin
 	return out, nil
 }
 
-func (s *Service) batchShopNames(ctx context.Context, ids []uuid.UUID) map[uuid.UUID]string {
-	out := map[uuid.UUID]string{}
+// Deduplicate IDs within each window. Keep at most one window of labels
+// between reads. Never retain names or missing rows across requests.
+func labelWindow(cache map[uuid.UUID]string, ids []uuid.UUID) (map[uuid.UUID]string, []uuid.UUID) {
+	out := make(map[uuid.UUID]string, len(ids))
+	// A cache miss may belong to another tenant. Only the scoped query
+	// can add it to the result, even when a valid label is empty.
+	requested := make(map[uuid.UUID]struct{})
+	var missing []uuid.UUID
+	for _, id := range ids {
+		if label, ok := cache[id]; ok {
+			out[id] = label
+			continue
+		}
+		if _, seen := requested[id]; !seen {
+			requested[id] = struct{}{}
+			missing = append(missing, id)
+		}
+	}
+	return out, missing
+}
+
+func rememberLabels(cache, labels map[uuid.UUID]string) {
+	if cache == nil {
+		return
+	}
+	if len(cache)+len(labels) > taskReadBatch {
+		clear(cache)
+	}
+	for id, label := range labels {
+		if len(cache) >= taskReadBatch {
+			break
+		}
+		cache[id] = label
+	}
+}
+
+func (s *Service) batchShopNames(ctx context.Context, tenantID int64, ids []uuid.UUID) (map[uuid.UUID]string, error) {
 	if s == nil || s.DB == nil || len(ids) == 0 {
-		return out
+		return map[uuid.UUID]string{}, nil
+	}
+	out, ids := labelWindow(s.shopLabels, ids)
+	if len(ids) == 0 {
+		return out, nil
 	}
 	var rows []shop.Shop
 	if err := s.DB.WithContext(ctx).
 		Model(&shop.Shop{}).
 		Select("id", "shop_name").
-		Where("id IN ?", ids).
+		Where("tenant_id = ? AND id IN ?", tenantID, ids).
 		Find(&rows).Error; err != nil {
-		return out
+		return nil, err
 	}
 	for i := range rows {
 		out[rows[i].ID] = rows[i].ShopName
 	}
-	return out
+	rememberLabels(s.shopLabels, out)
+	return out, nil
 }
 
-func (s *Service) batchProductTitles(ctx context.Context, ids []uuid.UUID) map[uuid.UUID]string {
-	out := map[uuid.UUID]string{}
+func (s *Service) batchProductTitles(ctx context.Context, tenantID int64, ids []uuid.UUID) (map[uuid.UUID]string, error) {
+	out, ids := labelWindow(s.productLabels, ids)
 	if len(ids) == 0 {
-		return out
+		return out, nil
 	}
 	var rows []product.Product
 	if err := s.DB.WithContext(ctx).
-		Model(&product.Product{}).Unscoped().
+		Model(&product.Product{}).
 		Select("id", "title").
-		Where("id IN ?", ids).
+		Where("tenant_id = ? AND id IN ?", tenantID, ids).
 		Find(&rows).Error; err != nil {
-		return out
+		return nil, err
 	}
 	for i := range rows {
 		out[rows[i].ID] = rows[i].Title
 	}
-	return out
+	rememberLabels(s.productLabels, out)
+	return out, nil
 }
 
 func clampPage(page, pageSize int) (int, int) {
@@ -401,23 +370,6 @@ func clampPage(page, pageSize int) (int, int) {
 		pageSize = 100
 	}
 	return page, pageSize
-}
-
-func mergeFetchLimit(page, pageSize int) int {
-	if page < 1 {
-		page = 1
-	}
-	if pageSize < 1 {
-		pageSize = 20
-	}
-	n := page * pageSize * 5
-	if n < pageSize*15 {
-		n = pageSize * 15
-	}
-	if n > maxMergeFetchPerTbl {
-		n = maxMergeFetchPerTbl
-	}
-	return n
 }
 
 func normMatchesFilter(dto UnifiedTaskDTO, want string) bool {
@@ -483,6 +435,9 @@ func (s *Service) ListFailures(ctx context.Context, p ListFailureParams) (ListFa
 	if s == nil || s.DB == nil {
 		return zero, fmt.Errorf("taskcenter: no db")
 	}
+	if p.TenantID < 0 || !p.TenantScopeSet && p.TenantID == 0 {
+		return zero, errTaskTenantMissing
+	}
 	if p.UseCursor && p.Limit > 0 {
 		p.PageSize = p.Limit
 	}
@@ -493,6 +448,7 @@ func (s *Service) ListFailures(ctx context.Context, p ListFailureParams) (ListFa
 		return zero, fmt.Errorf("%w: invalid taskType", errTaskInvalidRequest)
 	}
 
+	p.indexShops()
 	filterFingerprint, shopScopeHash := taskCursorScope(p)
 	var mergeCur *TaskMergeCursorPayload
 	if p.UseCursor && strings.TrimSpace(p.Cursor) != "" {
@@ -503,61 +459,64 @@ func (s *Service) ListFailures(ctx context.Context, p ListFailureParams) (ListFa
 		mergeCur = &decoded
 	}
 
-	limit := pageSize
-	if p.UseCursor {
-		merged, sourceCursors, hasMore, err := s.mergeTaskSources(ctx, p, mergeCur, limit)
+	offset := 0
+	if !p.UseCursor {
+		if page-1 > pagination.MaxOffset/pageSize {
+			return zero, pagination.ErrOffsetTooDeep
+		}
+		offset = (page - 1) * pageSize
+	}
+	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (ListFailuresResult, error) {
+		scoped := *s
+		scoped.DB = tx
+		scoped.shopLabels, scoped.productLabels = map[uuid.UUID]string{}, map[uuid.UUID]string{}
+		now := time.Now().UTC()
+		var stream map[string]bool
+		if !(p.dashboardFailures() && offset > 0) {
+			stream = make(map[string]bool)
+		}
+		summary, err := scoped.summarizeSources(ctx, p, now, stream)
 		if err != nil {
 			return zero, err
 		}
-		if err := s.attachAlertStatuses(ctx, merged); err != nil {
-			return zero, err
+		out := ListFailuresResult{List: []UnifiedTaskDTO{}, Limit: pageSize, Summary: summary}
+		if len(stream) == 0 {
+			for _, n := range summary.ByType {
+				out.Total += n
+			}
+			if out.Total <= int64(offset) {
+				return out, nil
+			}
 		}
-		summary := FailuresSummary{ByType: map[string]int64{}, ByPlatform: map[string]int64{}}
-		summary.fillFromMerged(merged)
-		nextCursor, err := buildNextMergeCursor(hasMore, p.TenantID, shopScopeHash, filterFingerprint, sourceCursors, types)
+		if p.dashboardFailures() && offset > 0 {
+			out.List, err = scoped.failedPage(ctx, p, offset)
+			out.HasMore = int64(offset+pageSize) < out.Total
+		} else {
+			var cursors map[string]TaskSourceCursor
+			out.List, cursors, out.HasMore, err = scoped.mergeTaskSources(ctx, p, mergeCur, offset, now, &out.Summary, stream)
+			if len(stream) > 0 {
+				for _, n := range out.Summary.ByType {
+					out.Total += n
+				}
+				if !p.UseCursor {
+					out.HasMore = int64(offset+pageSize) < out.Total
+				}
+			}
+			if err == nil && p.UseCursor {
+				out.NextCursor, err = buildNextMergeCursor(out.HasMore, p.TenantID, shopScopeHash, filterFingerprint, cursors, types)
+			}
+		}
 		if err != nil {
 			return zero, err
 		}
-		return ListFailuresResult{
-			List:       merged,
-			Total:      int64(len(merged)),
-			Summary:    summary,
-			Limit:      pageSize,
-			NextCursor: nextCursor,
-			HasMore:    hasMore,
-		}, nil
-	}
-
-	if _, err := pagination.NormalizePage(page, pageSize); err != nil {
-		return zero, err
-	}
-	merged, err := s.collectMerged(ctx, p, mergeFetchLimit(page, pageSize))
-	if err != nil {
-		return zero, err
-	}
-	if err := s.attachAlertStatuses(ctx, merged); err != nil {
-		return zero, err
-	}
-	summary := FailuresSummary{ByType: map[string]int64{}, ByPlatform: map[string]int64{}}
-	summary.fillFromMerged(merged)
-
-	start := (page - 1) * pageSize
-	end := start + pageSize
-	if start > len(merged) {
-		start = len(merged)
-	}
-	if end > len(merged) {
-		end = len(merged)
-	}
-	pageRows := merged[start:end]
-
-	return ListFailuresResult{
-		List:    pageRows,
-		Total:   int64(len(merged)),
-		Summary: summary,
-		Limit:   pageSize,
-		HasMore: end < len(merged),
-	}, nil
+		if !p.UseCursor && int64(len(out.List)) != max(0, min(int64(pageSize), out.Total-int64(offset))) {
+			return zero, fmt.Errorf("taskcenter: inconsistent failure page")
+		}
+		if err := scoped.attachAlertStatuses(ctx, out.List); err != nil {
+			return zero, err
+		}
+		return out, nil
+	})
 }
 
 func (su *FailuresSummary) fillFromMerged(rows []UnifiedTaskDTO) {
@@ -570,7 +529,7 @@ func (su *FailuresSummary) fillFromMerged(rows []UnifiedTaskDTO) {
 	if su.ByPlatform == nil {
 		su.ByPlatform = map[string]int64{}
 	}
-	var latest *time.Time
+	latest := su.LatestFailedAt
 	for i := range rows {
 		d := rows[i]
 		su.ByType[d.TaskType]++

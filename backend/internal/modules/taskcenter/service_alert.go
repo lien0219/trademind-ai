@@ -14,6 +14,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/modules/settings"
 	"github.com/trademind-ai/trademind/backend/internal/modules/taskcenter/failureclassifier"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/gorm"
 )
 
@@ -150,6 +151,15 @@ func (s *Service) ListAlerts(ctx context.Context, p ListAlertsParams) (ListAlert
 	if s == nil || s.DB == nil {
 		return out, fmt.Errorf("taskcenter: no db")
 	}
+	return repository.ReadSnapshot(ctx, s.DB, func(tx *gorm.DB) (ListAlertsResult, error) {
+		scoped := *s
+		scoped.DB = tx
+		return scoped.alertPage(ctx, p)
+	})
+}
+
+func (s *Service) alertPage(ctx context.Context, p ListAlertsParams) (ListAlertsResult, error) {
+	var out ListAlertsResult
 	page, pageSize := clampPage(p.Page, p.PageSize)
 	q := s.DB.WithContext(ctx).Model(&TaskAlert{})
 	q = q.Where("tenant_id = ?", p.TenantID)
@@ -180,15 +190,21 @@ func (s *Service) ListAlerts(ctx context.Context, p ListAlertsParams) (ListAlert
 		return out, err
 	}
 	var rows []TaskAlert
+	if total == 0 || int64(page-1) > (total-1)/int64(pageSize) {
+		return ListAlertsResult{Total: total, List: []TaskAlertDTO{}}, nil
+	}
 	off := (page - 1) * pageSize
-	if err := q.Order("last_seen_at DESC").Offset(off).Limit(pageSize).Find(&rows).Error; err != nil {
+	if err := q.Order("last_seen_at DESC, id DESC").Offset(off).Limit(pageSize).Find(&rows).Error; err != nil {
 		return out, err
 	}
 	ids := make([]uuid.UUID, 0, len(rows))
 	for i := range rows {
 		ids = append(ids, rows[i].ID)
 	}
-	badges := s.notificationBadgeMap(ctx, ids)
+	badges, err := s.notificationBadgeMap(ctx, ids)
+	if err != nil {
+		return out, err
+	}
 	list := make([]TaskAlertDTO, 0, len(rows))
 	for i := range rows {
 		st := badges[rows[i].ID]
@@ -334,7 +350,7 @@ func (s *Service) scanAndGenerateTaskAlerts(ctx context.Context, scope ListFailu
 		failedAudit := requestAudit
 		failedAudit.Action = "task_center.alert.scan.completed"
 		failedAudit.Status = "failed"
-		failedAudit.Message = truncateRunes(fmt.Sprintf("scanned=%d gen=%d up=%d skip=%d error=%s", sum.ScannedCount, sum.GeneratedCount, sum.UpdatedCount, sum.IgnoredCount, err.Error()), 1000)
+		failedAudit.Message = fmt.Sprintf("scanned=%d gen=%d up=%d skip=%d", sum.ScannedCount, sum.GeneratedCount, sum.UpdatedCount, sum.IgnoredCount)
 		var auditErr error
 		if ginC != nil {
 			auditErr = s.writeRequiredAudit(ginC, failedAudit)

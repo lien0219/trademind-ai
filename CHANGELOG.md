@@ -4,6 +4,50 @@ All notable changes to TradeMind are documented here.
 
 ## Unreleased
 
+- Align Admin pagination with the right edge of each list, table or drawer. On phones, show totals above the page buttons for multi-page lists.
+- Show the current Admin build version on its own sidebar row and let users check the latest stable GitHub release on demand.
+
+## v0.3.9
+
+- Apply embedded, versioned PostgreSQL migrations on startup. Preserve legacy setup on first adoption and verify migration history before applying new files. See the [migration guide](docs/MIGRATION_LOCK_DESIGN.md).
+
+- Let Root manage system alert recovery notifications in Site and alerts. Preserve the resolved status on delivery and retry. Remove unused cache singleflight, rate limit fallback and alert scan lookback options.
+- Manage 46 operational limits in system settings, including session lifetimes, login lockouts, worker heartbeats, stale detection, task recovery, alert scan timeouts, webhook request size, Douyin Shop inventory reads and offline OAuth state expiry. Existing environment values remain deployment defaults. Batch limits apply on the next request and other overrides apply after backend restart.
+- Move pre-production declarations to the [deployment instructions](docs/env.md#独立预生产). Keep legacy `P10_*` names working and reject conflicting new and old values.
+- Move [optional deployment examples](docs/env.md#按需部署配置) out of the root template and restrict the full Compose Collector to its required environment variables. Remove the unused password reset option. Users must still change an administrator-issued password at sign-in.
+
+- Fence inventory writes against stale leases, credential rotation and changed listings. Keep ambiguous marketplace responses under review.
+- Detect queue movements during reservation checks and verify batch details against current members. Reject inconsistent returns and out-of-range stock movements.
+- Release the cash flow read transaction before report calculations. Report isolated query costs and lock contention in CI.
+- Defer workspace discovery, reuse localized date formatting and invalidate stale inventory confirmations.
+
+- Protect reserved inventory messages during recovery, verify shop and listing identity at completion, and preserve review warnings alongside partial dispatch counts.
+- Show related listing attempts on demand, compact the Admin translation payload and logo, and defer image provider requests until dialogs open.
+- Reuse ordered ledger rows across multi-document reports and extend isolated query plans with dense SKU selections and join statistics.
+
+- Guard threshold updates against concurrent policy creation and operator revocation, and verify linked stock movements on order and return operations.
+- Keep queued work pending during backlogs, distinguish unsent attempts from unknown provider outcomes, and verify batch completion against active tasks.
+- Reuse verified ledger entries on replay and bound label lookups within a task snapshot. Pack Admin translations by language and decode them on first use.
+
+- Return the effective inventory confirmation threshold and a full-scope digest in previews. Verify submitted digests and commit the audit entry with the threshold update.
+- Serialize sync claims per listing, reconcile terminal batch counts, and block overlapping order restores and physical returns.
+- Recheck scoped ledgers on receipt and payment replay and reuse failure classification windows for cursor pages.
+
+- Guard inventory retries and worker completion by attempt. Report partial dispatch, refresh both batches when tasks move, and require review of uncertain platform writes.
+- Commit order deduction claims with stock movements, protect reservations and damaged stock, and validate receipt and payment evidence on replay.
+- Recheck threshold selections at confirmation, share classification windows across failure counts and pages, and index translations once on demand.
+
+- Keep inventory sync actions within selected listings and writable shops. Check access to every task before exposing or retrying an entire batch.
+- Count filtered failures across all source pages and fetch order exception details after pagination. Discard stale dashboard and drawer results when access changes.
+- Verify receipt and payment evidence, reversal references and per-currency cash-flow trends. Preserve valid historical credits and incomplete amounts.
+- Reduce the Admin entry bundle by keeping UTF-8 text in minified JavaScript.
+
+- Batch inventory alert counts across authorized shops, preserve shop thresholds and scope list results to the matching publications. Dashboard summaries avoid loading detail pages.
+- Align open exceptions and failed task drill-downs with dashboard counts. Preserve incomplete metric states on legacy responses and validate cash movements against the UTC ledger snapshot.
+
+- The dashboard distinguishes incomplete store counts, unavailable metrics and missing store access. The operations queue supports filters by business area and priority and can reload one source at a time.
+- Receivables forecasts and queue alerts now read both ledgers in one cash-flow transaction per request. Currencies with unresolved evidence retain a visible gap.
+
 ## v0.3.8
 
 ### Container publishing

@@ -305,7 +305,7 @@ func (s *Service) ListReturnableItems(ctx context.Context, tenantID int64, order
 	for _, item := range orderItems {
 		deduct := deducted[item.ID]
 		remaining := deduct.Quantity - restored[item.ID] - allocated[item.ID]
-		if remaining <= 0 || item.ProductSKUID == nil || deduct.ProductSKUID == uuid.Nil || deduct.WarehouseID == nil || *deduct.WarehouseID != *orderRow.WarehouseID {
+		if remaining <= 0 || item.ProductSKUID == nil || *item.ProductSKUID != deduct.ProductSKUID || deduct.ProductSKUID == uuid.Nil || deduct.WarehouseID == nil || *deduct.WarehouseID != *orderRow.WarehouseID {
 			continue
 		}
 		out.List = append(out.List, ReturnableItem{
@@ -360,6 +360,16 @@ func (s *Service) transition(ctx context.Context, tenantID int64, id uuid.UUID, 
 		if err := tx.Where("tenant_id = ? AND sales_return_id = ? AND action = ?", tenantID, id, action).First(&done).Error; err == nil {
 			if done.IdempotencyKey != key || done.RequestHash != hash {
 				return ErrIdempotencyConflict
+			}
+			if action == "complete" {
+				if row.Status != StatusCompleted || done.ToStatus != StatusCompleted {
+					return ErrIdempotencyConflict
+				}
+				if row.Type == TypeReturnRefund {
+					if err := verifyReturnReceipts(tx, &row); err != nil {
+						return err
+					}
+				}
 			}
 			outID = row.ID
 			return nil
@@ -443,6 +453,49 @@ func (s *Service) transition(ctx context.Context, tenantID int64, id uuid.UUID, 
 	return s.Get(ctx, tenantID, outID)
 }
 
+// A replay is read-only. Never call the stock writer to infer whether a
+// missing effect was applied. For a new receipt, also check prior physical
+// receipts on the order while the transaction still holds its SKU locks.
+func verifyReturnReceipts(tx *gorm.DB, row *SalesReturn) error {
+	if len(row.Items) == 0 {
+		return inventory.ErrOrderInventoryState
+	}
+	var evidence struct{ Expected, Effects, Verified int64 }
+	scope := func() *gorm.DB {
+		q := tx.Table("sales_returns r").Where("r.tenant_id=? AND r.order_id=? AND r.type=?", row.TenantID, row.OrderID, TypeReturnRefund)
+		if row.Status == StatusCompleted {
+			return q.Where("r.id=?", row.ID)
+		}
+		return q.Where("(r.status=? OR r.id=?)", StatusCompleted, row.ID)
+	}
+	effects := scope().Joins("JOIN sales_return_inventory_effects e ON e.tenant_id=r.tenant_id AND e.sales_return_id=r.id").Select("COUNT(*)")
+	err := scope().Joins("JOIN sales_return_items i ON i.sales_return_id=r.id AND i.tenant_id=r.tenant_id").
+		Joins("LEFT JOIN order_items oi ON oi.id=i.order_item_id AND oi.order_id=r.order_id AND oi.product_sku_id=i.product_sku_id").
+		Joins(`LEFT JOIN sales_return_inventory_effects e ON oi.id IS NOT NULL AND e.tenant_id=r.tenant_id AND e.sales_return_id=r.id AND e.sales_return_item_id=i.id
+			AND e.order_id=r.order_id AND e.order_item_id=i.order_item_id AND e.warehouse_id=r.warehouse_id
+			AND e.product_sku_id=i.product_sku_id AND e.quantity=i.quantity AND e.quantity>0 AND e.disposition=i.disposition
+			AND e.business_event_key=('sales_return:' || r.id || ':' || i.id)`).
+		Joins(`LEFT JOIN inventory_movements m ON m.id=e.movement_id AND m.tenant_id=e.tenant_id AND m.business_event_key=e.business_event_key
+			AND m.source_type='sales_return' AND m.source_id=e.sales_return_id AND m.movement_type=? AND m.warehouse_id=e.warehouse_id
+			AND m.product_sku_id=e.product_sku_id AND m.quantity=e.quantity AND m.remark=e.disposition
+			AND m.before_on_hand=e.before_on_hand AND m.after_on_hand=e.after_on_hand AND m.after_on_hand-m.before_on_hand=e.quantity
+			AND m.before_reserved=m.after_reserved AND m.before_damaged=e.before_damaged AND m.after_damaged=e.after_damaged`, inventory.MovementSalesReturn).
+		Joins(`LEFT JOIN inventory_change_logs l ON l.id=e.change_log_id AND l.tenant_id=e.tenant_id AND l.business_event_key=m.business_event_key
+			AND l.ref_order_id=e.order_id AND l.ref_order_item_id=e.order_item_id AND l.change_type=? AND l.product_sku_id=e.product_sku_id
+			AND l.product_id=m.product_id AND l.remark=e.disposition AND l.after_stock-l.before_stock=l.delta
+			AND ((e.disposition=? AND e.before_damaged=e.after_damaged AND l.delta=e.quantity) OR
+				(e.disposition=? AND e.after_damaged-e.before_damaged=e.quantity AND l.delta=0))`,
+			inventory.ChangeSalesReturn, inventory.ReturnDispositionSellable, inventory.ReturnDispositionDamaged).
+		Select("COUNT(i.id) AS expected, (?) AS effects, COUNT(l.id) AS verified", effects).Scan(&evidence).Error
+	if err != nil {
+		return err
+	}
+	if evidence.Expected == 0 || evidence.Expected != evidence.Effects || evidence.Verified != evidence.Expected {
+		return fmt.Errorf("%w: verify physical receipts for order %s", inventory.ErrOrderInventoryState, row.OrderID)
+	}
+	return nil
+}
+
 func (s *Service) receiveTx(ctx context.Context, tx *gorm.DB, row *SalesReturn, actor *uuid.UUID, reason string) error {
 	if row == nil || row.WarehouseID == uuid.Nil || len(row.Items) == 0 {
 		return ErrInvalidInput
@@ -450,6 +503,13 @@ func (s *Service) receiveTx(ctx context.Context, tx *gorm.DB, row *SalesReturn, 
 	if _, err := s.warehouseService().RequireActive(ctx, tx, row.TenantID, row.WarehouseID); err != nil {
 		return ErrWarehouseUnavailable
 	}
+	// Match the inventory order path's SKU lock order.
+	sort.Slice(row.Items, func(i, j int) bool {
+		if row.Items[i].ProductSKUID == row.Items[j].ProductSKUID {
+			return row.Items[i].OrderItemID.String() < row.Items[j].OrderItemID.String()
+		}
+		return row.Items[i].ProductSKUID.String() < row.Items[j].ProductSKUID.String()
+	})
 	for _, item := range row.Items {
 		eventKey := "sales_return:" + row.ID.String() + ":" + item.ID.String()
 		stockResult, err := s.Stock.ReceiveSalesReturn(ctx, tx, inventory.SalesReturnStockInput{
@@ -472,7 +532,7 @@ func (s *Service) receiveTx(ctx context.Context, tx *gorm.DB, row *SalesReturn, 
 			return fmt.Errorf("create sales return inventory effect: %w", err)
 		}
 	}
-	return nil
+	return verifyReturnReceipts(tx, row)
 }
 
 func enrich(ctx context.Context, db *gorm.DB, tenantID int64, row *SalesReturn) error {

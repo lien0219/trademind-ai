@@ -1,3 +1,5 @@
+import { tr } from '@/i18n';
+
 /** 运维「平台运行状态」统一入口。 */
 export const PLATFORM_RUNTIME_ROUTE = '/ops/platform-runtime';
 
@@ -18,16 +20,18 @@ export function platformRuntimeHref(platform: string = DEFAULT_PLATFORM_RUNTIME)
   return `${PLATFORM_RUNTIME_ROUTE}?platform=${encodeURIComponent(key)}`;
 }
 
-/** 发布门禁总体结论（后端英文常量 → 用户可见中文） */
-export const RELEASE_GATE_CONCLUSION_LABEL: Record<string, string> = {
-  'Release Candidate': '发布候选',
-  'Gray Release Ready': '灰度发布就绪',
-};
-
+// 兼容不同版本的接口结论，界面仅展示当前发布条件。
 export function releaseGateConclusionLabel(raw?: string | null): string {
-  const k = (raw || '').trim();
-  if (!k) return '—';
-  return RELEASE_GATE_CONCLUSION_LABEL[k] || k;
+  switch (raw?.trim()) {
+    case 'Release Candidate':
+    case '发布候选':
+      return tr('尚未满足发布条件');
+    case 'Gray Release Ready':
+    case '灰度发布就绪':
+      return tr('可灰度发布');
+    default:
+      return tr('状态未知');
+  }
 }
 
 /** 解析 Tab 选中项；platform 不在列表时回退到默认或首个平台。 */

@@ -683,7 +683,11 @@ export default function OperationTaskDetailPage() {
                   <Space direction="vertical" style={{ width: '100%' }}>
                     {resourceError(resourceErrors.attempts, attempts.length > 0)}
                     <Table rowKey="attemptId" columns={attemptColumns} dataSource={attempts} pagination={false} loading={auxiliaryLoading} scroll={{ x: 1280 }} locale={{ emptyText: <EmptyState compact title={tr("暂无执行记录")} description={isProductionDraft ? tr('提交创建平台草稿后，执行结果会显示在这里。') : tr('提交草稿生成后，执行结果会显示在这里。')} /> }} />
-                    {attemptHasMore ? <Button loading={attemptMoreLoading} disabled={attemptMoreLoading} onClick={() => void loadMoreAttempts()}>{tr("加载更多执行记录")}</Button> : null}
+                    {attemptHasMore ? (
+                      <OperationToolbar>
+                        <Button loading={attemptMoreLoading} disabled={attemptMoreLoading} onClick={() => void loadMoreAttempts()}>{tr("加载更多执行记录")}</Button>
+                      </OperationToolbar>
+                    ) : null}
                   </Space>
                 ),
               },
@@ -712,7 +716,11 @@ export default function OperationTaskDetailPage() {
                         ),
                       }))}
                     /> : <EmptyState compact title={tr("暂无审计事件")} description={tr("任务状态变化和人工操作会记录在这里。")} />}
-                    {eventsHasMore ? <Button loading={eventMoreLoading} disabled={eventMoreLoading} onClick={() => void loadMoreEvents()}>{tr("加载更多事件")}</Button> : null}
+                    {eventsHasMore ? (
+                      <OperationToolbar>
+                        <Button loading={eventMoreLoading} disabled={eventMoreLoading} onClick={() => void loadMoreEvents()}>{tr("加载更多事件")}</Button>
+                      </OperationToolbar>
+                    ) : null}
                   </Space>
                 ),
               },

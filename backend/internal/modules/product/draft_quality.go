@@ -29,6 +29,18 @@ const OperationStepSKUReview ProductOperationStep = "sku_review"
 // FilterDraftStep applies to an already scoped products query, before counting
 // or pagination. These are local content checks, never platform authorization.
 func FilterDraftStep(tx *gorm.DB, step ProductOperationStep) *gorm.DB {
+	predicate := draftStepPredicate(step)
+	if predicate == "" {
+		return tx
+	}
+	return tx.Where(predicate)
+}
+
+// DraftPublishBlockedSQL is the same local check used by draft drill-down.
+// The dashboard projects it on its already scoped product rows.
+func DraftPublishBlockedSQL() string { return draftStepPredicate(OperationStepPublishCheck) }
+
+func draftStepPredicate(step ProductOperationStep) string {
 	title := preferredDraftTextExpr("products.title", "products.original_title")
 	desc := preferredDraftTextExpr("products.description", "products.ai_description")
 	titleOK := "(LENGTH(" + title + ") BETWEEN 4 AND 180 AND " + title + " NOT LIKE '%未命名%')"
@@ -41,30 +53,34 @@ func FilterDraftStep(tx *gorm.DB, step ProductOperationStep) *gorm.DB {
         SELECT 1 FROM product_skus ps WHERE ps.product_id = products.id AND (ps.price IS NULL OR ps.price <= 0))`
 	// Both PostgreSQL JSONB and SQLite JSON return scalar text via ->>;
 	// SQLite represents a JSON boolean as 1. NULL raw_data is a normal manual SKU.
-	const placeholder = `EXISTS (SELECT 1 FROM product_skus ps WHERE ps.product_id = products.id AND (
+	const placeholderCondition = `
         CAST(ps.raw_data ->> 'compatibilityPlaceholder' AS TEXT) IN ('true', '1')
-        OR LOWER(TRIM(ps.raw_data ->> 'source')) = 'product-level-price'))`
+        OR LOWER(TRIM(ps.raw_data ->> 'source')) = 'product-level-price'`
+	const placeholder = "EXISTS (SELECT 1 FROM product_skus ps WHERE ps.product_id = products.id AND (" + placeholderCondition + "))"
+	// One correlated SKU aggregate handles existence, pricing and placeholder
+	// detection without joining images to SKUs or revisiting the SKU range.
 	switch step {
 	case OperationStepTitle:
-		return tx.Where("NOT (" + titleOK + ")")
+		return "NOT (" + titleOK + ")"
 	case OperationStepDescription:
-		return tx.Where("NOT (" + descOK + ")")
+		return "NOT (" + descOK + ")"
 	case OperationStepImages:
-		return tx.Where("NOT " + imageOK)
+		return "NOT " + imageOK
 	case OperationStepPricing:
-		return tx.Where("NOT (" + validPrices + ")")
+		return "NOT (" + validPrices + ")"
 	case OperationStepSKUReview:
-		return tx.Where(placeholder)
+		return placeholder
 	case OperationStepCollectReview:
-		return tx.Where("(NOT (" + sourceOK + " AND " + titleOK + " AND " + imageOK + " AND " + hasPrice + ") OR " + placeholder + ")")
+		return "(NOT (" + sourceOK + " AND " + titleOK + " AND " + imageOK + " AND " + hasPrice + ") OR " + placeholder + ")"
 	case OperationStepPublishCheck, OperationStepReady:
-		complete := strings.Join([]string{sourceOK, titleOK, descOK, imageOK, validPrices, "NOT " + placeholder}, " AND ")
+		skuOK := "TRIM(COALESCE(products.currency,'')) <> '' AND (SELECT COUNT(*) > 0 AND COUNT(CASE WHEN ps.price IS NULL OR ps.price <= 0 OR (" + placeholderCondition + ") THEN 1 END)=0 FROM product_skus ps WHERE ps.product_id=products.id)"
+		complete := strings.Join([]string{sourceOK, titleOK, descOK, imageOK, skuOK}, " AND ")
 		if step == OperationStepPublishCheck {
-			return tx.Where("products.status <> ?", StatusArchived).Where("NOT (" + complete + ")")
+			return "products.status <> '" + StatusArchived + "' AND NOT (" + complete + ")"
 		}
-		return tx.Where("products.status IN ?", []string{StatusDraft, StatusReady}).Where(complete)
+		return "products.status IN ('" + StatusDraft + "','" + StatusReady + "') AND " + complete
 	default:
-		return tx
+		return ""
 	}
 }
 

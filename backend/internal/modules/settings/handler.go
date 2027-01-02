@@ -55,7 +55,7 @@ func (h *Handler) List(c *gin.Context) {
 		response.HandleError(c, err)
 		return
 	}
-	response.OK(c, gin.H{"items": rows})
+	response.OK(c, h.Svc.listResponse(rows))
 }
 
 // Put PUT /api/v1/settings
@@ -149,7 +149,7 @@ func (h *Handler) Put(c *gin.Context) {
 		response.HandleError(c, err)
 		return
 	}
-	response.OK(c, gin.H{"items": rows})
+	response.OK(c, h.Svc.listResponse(rows))
 }
 
 // TestPlatformTikTok POST /api/v1/settings/test-platform-tiktok validates platform_tiktok settings structure (no live TikTok call).

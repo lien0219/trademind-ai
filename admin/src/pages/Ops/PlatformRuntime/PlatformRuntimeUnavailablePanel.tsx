@@ -1,4 +1,5 @@
 import { tr, trFormat } from '@/i18n';
+import { useLanguage } from '@/i18n/useLanguage';
 import { SectionCard } from '@/components/ui';
 import { PLATFORM_STATUS_META } from '@/constants/platformAppConfig';
 import type { PlatformProviderMeta } from '@/services/shops';
@@ -12,6 +13,7 @@ type Props = {
 };
 
 export default function PlatformRuntimeUnavailablePanel({ meta }: Props) {
+  useLanguage();
   const st = PLATFORM_STATUS_META[meta.status] ?? { label: meta.status, color: 'default' };
 
   return (
@@ -24,7 +26,7 @@ export default function PlatformRuntimeUnavailablePanel({ meta }: Props) {
           description={
             <Space direction="vertical" size={8}>
               <Text>
-                {trFormat("{value0} 的运行控制、健康检查、24 小时指标与发布门禁尚未接入，当前仅支持查看平台接入状态。", { value0: meta.name })}
+                {trFormat("{value0} 当前仅支持查看平台接入状态。", { value0: meta.name })}
               </Text>
             </Space>
           }

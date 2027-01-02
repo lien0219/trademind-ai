@@ -17,7 +17,7 @@ POST /api/v1/webhooks/:platform/:eventType
 | Rule | Implementation |
 | --- | --- |
 | Content-Type | Must be `application/json` |
-| Body limit | `http.MaxBytesReader` + `Service.MaxPayloadBytes` (from `WEBHOOK_MAX_BODY_KB`, default **512**) |
+| Body limit | `http.MaxBytesReader` + `Service.MaxPayloadBytes` ([Runtime settings](env.md#运行参数) override `WEBHOOK_MAX_BODY_KB` after backend restart, default **512 KiB**) |
 | Signature | `SignatureVerifier` registry (see signature doc) |
 | Timestamp | Header skew vs `MaxClockSkew` (`WEBHOOK_MAX_CLOCK_SKEW_SECONDS`, default **300**) |
 | JSON | Body must be valid JSON after read |

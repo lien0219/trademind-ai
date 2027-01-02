@@ -5,7 +5,7 @@ import {
   translateMessage,
   type AppLanguage,
 } from "../../src/i18n/dictionaries";
-import { expectNoRootOverflow } from "../utils/assertions";
+import { expectHeaderContentAligned, expectNoRootOverflow } from "../utils/assertions";
 import {
   isPublicPagePath,
   productionPageRoutes,
@@ -14,6 +14,7 @@ import {
   resolveRedirectTarget,
 } from "../utils/route-catalogue";
 import { e2eUser } from "../mocks/auth";
+import { mcpFixture } from "../mocks/tenants";
 import { ok } from "../mocks/envelope";
 import {
   expectLoadedRouteContent,
@@ -29,6 +30,16 @@ const viewports = [
   { width: 768, height: 900 },
   { width: 375, height: 812 },
 ];
+
+// A full-width shell can still contain a capped step bar or a half-empty card row.
+const contentBlocks: Record<string, string> = {
+  "/collect/hub": ".tm-collect-hub .tm-section-card",
+  "/collect/monitor": ".ant-card",
+  "/customer/hub": ".ant-card",
+  "/ops/workers/monitor": ".ant-col > .ant-pro-card",
+  "/product/ai-image-batch": ".ant-steps",
+  "/settings/system": ".tm-system-settings__panel, .tm-system-settings__footer",
+};
 
 test.describe.configure({ mode: "parallel", timeout: 15 * 60 * 1000 });
 test.use({
@@ -175,6 +186,18 @@ for (const language of supportedLanguages) {
         ["trademind_admin_language", language],
       );
       await mockRootWorkspace(page);
+      await page.route("**/api/v1/tenant/mcp", (route) =>
+        route.request().method() === "GET"
+          ? route.fulfill({ json: ok(mcpFixture) })
+          : route.fallback(),
+      );
+      // Opening email settings renders the template via a read-only POST.
+      admin.writeGuard.allow({
+        operation: "mail-template-preview",
+        method: "POST",
+        path: /^\/api\/v1\/settings\/mail-templates\/preview$/,
+        response: ok({ subject: "E2E preview", html: "" }),
+      });
       await page.setViewportSize(viewport);
 
       for (const route of productionPageRoutes) {
@@ -195,6 +218,10 @@ for (const language of supportedLanguages) {
                   `page shell for ${route.path}`,
                 ).toBeVisible();
                 await expectRouteReady(page, route, language);
+                await expectHeaderContentAligned(page, contentBlocks[route.path]);
+                if (route.path === "/settings/email") {
+                  await admin.writeGuard.expectRequestCount("mail-template-preview", 1);
+                }
               }
               await expect(page.locator("html")).toHaveAttribute(
                 "lang",
@@ -247,6 +274,7 @@ for (const language of supportedLanguages) {
           });
       }
 
+      await admin.writeGuard.expectRequestCount("mail-template-preview", 1);
       await admin.writeGuard.expectNoUnexpectedWrites();
     });
   }

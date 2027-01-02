@@ -355,7 +355,7 @@ func parseRecoveryStatusFromOutput(raw datatypes.JSON) string {
 		return ""
 	}
 	if v, ok := m["recoveryStatus"].(string); ok {
-		return strings.TrimSpace(v)
+		return inventory.SyncDiagnostic(strings.TrimSpace(v))
 	}
 	return ""
 }
@@ -368,8 +368,13 @@ func mergeRecoveryExtra(extra map[string]any, raw datatypes.JSON) {
 	if err := json.Unmarshal(raw, &m); err != nil {
 		return
 	}
+	// Recovery metadata is scalar. A legacy object under a recognized
+	// field name must not forward a nested provider payload to the UI.
 	for _, key := range []string{"recoveryStatus", "userMessage", "retryAttempts", "lastErrorCode", "technicalCode"} {
-		if v, ok := m[key]; ok && v != nil {
+		switch v := m[key].(type) {
+		case string:
+			extra[key] = inventory.SyncDiagnostic(v)
+		case float64:
 			extra[key] = v
 		}
 	}
@@ -399,8 +404,8 @@ func mapInventorySyncTask(row *inventory.InventorySyncTask, shopNames map[uuid.U
 		ShopName:         truncateRunes(shopNames[row.ShopID], 255),
 		Status:           row.Status,
 		NormalizedStatus: norm,
-		Retryable:        norm == NormFailed,
-		ErrorMessage:     truncateRunes(row.ErrorMessage, maxErrorMessageLen),
+		Retryable:        norm == NormFailed && !inventory.SyncNeedsReview(row.ErrorMessage),
+		ErrorMessage:     truncateRunes(inventory.SyncDiagnostic(row.ErrorMessage), maxErrorMessageLen),
 		CreatedAt:        row.CreatedAt,
 		UpdatedAt:        row.UpdatedAt,
 		StartedAt:        row.StartedAt,
@@ -423,7 +428,13 @@ func mapInventorySyncTask(row *inventory.InventorySyncTask, shopNames map[uuid.U
 		dto.RelatedResourceID = row.ProductID.String()
 	}
 	dto.RelatedResourceTitle = truncateRunes(ptitle, 255)
-	dto.RecoveryStatus = parseRecoveryStatusFromOutput(row.Output)
+	if inventory.SyncResultUnknown(row.ErrorMessage) {
+		applyUnknownResult(&dto, "INVENTORY_PUSH_UNKNOWN_RESULT")
+	} else if inventory.SyncNeedsReview(row.ErrorMessage) {
+		dto.ManualReviewRequired = true
+	} else if row.Status != inventory.StatusPending && row.Status != inventory.StatusRunning {
+		dto.RecoveryStatus = parseRecoveryStatusFromOutput(row.Output)
+	}
 	applyMarks(&dto, TaskTypeInventorySync, row.ID.String(), marks)
 	return dto
 }

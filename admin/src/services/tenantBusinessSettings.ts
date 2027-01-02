@@ -5,6 +5,8 @@ export type BusinessModule = 'general' | 'ai' | 'collect' | 'inventory' | 'notif
 export type BusinessSnapshot = { module: BusinessModule; version: number; values: Record<string, any>; inherited: boolean };
 export type BusinessRevision = { version: number; module: BusinessModule; action: string; actorId: string; createdAt: string; values: Record<string,unknown> };
 const BRANDING_CHANGED_EVENT = 'trademind:tenant-branding-changed';
+let brandingRevision = 0;
+export const currentBrandingRevision = () => brandingRevision;
 
 export function subscribeBrandingChanges(listener: () => void): () => void {
   if (typeof window === 'undefined') return () => {};
@@ -14,6 +16,7 @@ export function subscribeBrandingChanges(listener: () => void): () => void {
 
 function notifyBrandingChange(module: BusinessModule, context: TenantContextSnapshot) {
   if (module === 'branding' && typeof window !== 'undefined' && isTenantContextCurrent(context)) {
+    brandingRevision++;
     window.dispatchEvent(new Event(BRANDING_CHANGED_EVENT));
   }
 }

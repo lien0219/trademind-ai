@@ -1,11 +1,19 @@
 import { describe, expect, it } from 'vitest';
-import { canAdministerShops, canOperateShop } from '../shopActionAccess';
+import { canAdministerShops, canOperateShop, hasShopWriteScope, permissionScopeKey } from '../shopActionAccess';
 const user = (overrides: Partial<API.CurrentUser>): API.CurrentUser => ({
   id: 'one', username: 'test', displayName: 'Test', role: 'operator', tenantId: 9,
   permissions: ['store.view', 'store.operate'],
   storePermissions: [{ storeId: 'shop-a', permissionScope: 'operate' }], ...overrides,
 });
 describe('store-scoped UI preflight', () => {
+  it('discards the previous view when access is narrowed in place', () => {
+    const before = user({});
+    const after = user({ storePermissions: [{ storeId: 'shop-a', permissionScope: 'view' }] });
+    expect(permissionScopeKey(before)).not.toBe(permissionScopeKey(after));
+    expect(hasShopWriteScope(before, 'shop-a')).toBe(true);
+    expect(hasShopWriteScope(after, 'shop-a')).toBe(false);
+    expect(hasShopWriteScope(before, 'shop-b')).toBe(false);
+  });
   it('limits create/delete to the tenant admin', () => {
     expect(canAdministerShops(user({role:'admin'}))).toBe(true);
     expect(canAdministerShops(user({role:'operator'}))).toBe(false);

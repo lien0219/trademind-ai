@@ -3,7 +3,6 @@ package taskcenter
 import (
 	"container/heap"
 	"context"
-	"fmt"
 	"strings"
 	"time"
 
@@ -11,21 +10,14 @@ import (
 	"gorm.io/gorm"
 )
 
-type sourceFetchResult struct {
-	rows    []UnifiedTaskDTO
-	cursor  TaskSourceCursor
-	fetched int
-	hasMore bool
-}
-
 type sourceBuffer struct {
-	sourceID string
-	priority int
-	rows     []UnifiedTaskDTO
-	idx      int
-	cursor   TaskSourceCursor
-	fetched  int
-	hasMore  bool
+	rows []UnifiedTaskDTO
+	next TaskSourceCursor
+	// Classified sources count the full population even on later cursor pages.
+	// This boundary affects emission only. The SQL read cursor advances independently.
+	skipThrough time.Time
+	skipID      string
+	summaryOnly bool
 }
 
 type mergeHeapItem struct {
@@ -80,7 +72,7 @@ func compareMergeItems(a, b *mergeHeapItem) int {
 	if ai < bi {
 		return -1
 	}
-	return 0
+	return strings.Compare(b.sourceID, a.sourceID)
 }
 
 func applySourceKeysetQuery(q *gorm.DB, cur TaskSourceCursor) (*gorm.DB, error) {
@@ -96,7 +88,10 @@ func applySourceKeysetQuery(q *gorm.DB, cur TaskSourceCursor) (*gorm.DB, error) 
 		return nil, pagination.ErrCursorSignatureInvalid
 	}
 	sortVal := strings.TrimSpace(payload.SortValue)
-	if _, err := time.Parse(time.RFC3339Nano, sortVal); err == nil {
+	if instant, err := time.Parse(time.RFC3339Nano, sortVal); err == nil {
+		if q.Dialector.Name() == "sqlite" {
+			return q.Where("(updated_at < ? OR (updated_at = ? AND id < ?))", instant, instant, tie), nil
+		}
 		// Use the original string with an explicit timestamptz cast so PostgreSQL keeps
 		// microsecond precision; binding time.Time truncates to milliseconds in the driver.
 		return q.Where("(updated_at < ?::timestamptz OR (updated_at = ?::timestamptz AND id < ?))", sortVal, sortVal, tie), nil
@@ -104,164 +99,131 @@ func applySourceKeysetQuery(q *gorm.DB, cur TaskSourceCursor) (*gorm.DB, error) 
 	return q.Where("(updated_at < ? OR (updated_at = ? AND id < ?))", sortVal, sortVal, tie), nil
 }
 
-func (s *Service) listOneTypeKeyset(ctx context.Context, taskType string, p ListFailureParams, now time.Time, fetchLimit int, cur TaskSourceCursor) (sourceFetchResult, error) {
-	var zero sourceFetchResult
-	if cur.Exhausted {
-		cur.SourceID = taskType
-		return sourceFetchResult{cursor: cur}, nil
-	}
-	if fetchLimit < 1 {
-		fetchLimit = 1
-	}
-	rows, err := s.listOneType(ctx, taskType, p, now, fetchLimit, cur)
-	if err != nil {
-		return zero, err
-	}
-	out := sourceFetchResult{
-		rows:    rows,
-		fetched: len(rows),
-		hasMore: len(rows) >= fetchLimit,
-		cursor:  TaskSourceCursor{SourceID: taskType, Exhausted: len(rows) < fetchLimit},
-	}
-	if len(rows) > 0 {
-		last := rows[len(rows)-1]
-		out.cursor.SortTime = last.SortKey.UTC().Format(time.RFC3339Nano)
-		out.cursor.ID = last.ID
-	}
-	return out, nil
+const taskReadBatch = 128
+
+func taskPosition(d UnifiedTaskDTO) TaskSourceCursor {
+	return TaskSourceCursor{SourceID: d.TaskType, SortTime: d.SortKey.UTC().Format(time.RFC3339Nano), ID: d.ID}
 }
 
-func (s *Service) mergeTaskSources(ctx context.Context, p ListFailureParams, mergeCur *TaskMergeCursorPayload, limit int) ([]UnifiedTaskDTO, map[string]TaskSourceCursor, bool, error) {
-	types := taskTypesFor(p)
-	if len(types) == 0 {
-		return nil, nil, false, fmt.Errorf("%w: invalid taskType", errTaskInvalidRequest)
+// Read ahead independently of the externally visible cursor. Only a consumed
+// row may advance that cursor. A page of nonmatches is not end of source.
+func (s *Service) nextMatch(ctx context.Context, b *sourceBuffer, p ListFailureParams, now time.Time, limit int) (*UnifiedTaskDTO, error) {
+	for {
+		if err := ctx.Err(); err != nil {
+			return nil, err
+		}
+		if len(b.rows) == 0 {
+			if b.next.Exhausted {
+				return nil, nil
+			}
+			rows, err := s.listOneType(ctx, b.next.SourceID, p, now, limit, b.next)
+			if err != nil {
+				return nil, err
+			}
+			if len(rows) == 0 {
+				return nil, nil
+			}
+			b.next = taskPosition(rows[len(rows)-1])
+			b.next.Exhausted = len(rows) < limit
+			b.rows = rows
+		}
+		d := b.rows[0]
+		b.rows = b.rows[1:]
+		applyClassification(&d)
+		if passesUnifiedFilters(d, p) {
+			return &d, nil
+		}
 	}
-	if limit < 1 {
-		limit = pagination.DefaultLimit
-	}
-	if limit > pagination.MaxLimit {
-		limit = pagination.MaxLimit
-	}
-	fetchLimit := limit + 1
-	now := time.Now().UTC()
-	sourceCursors := initSourceCursors(types, mergeCur)
-	buffers := make(map[string]*sourceBuffer, len(types))
+}
 
-	for _, tt := range types {
-		cur := sourceCursors[tt]
-		res, err := s.listOneTypeKeyset(ctx, tt, p, now, fetchLimit, cur)
+func (s *Service) mergeTaskSources(ctx context.Context, p ListFailureParams, cur *TaskMergeCursorPayload, offset int, now time.Time, summary *FailuresSummary, stream map[string]bool) ([]UnifiedTaskDTO, map[string]TaskSourceCursor, bool, error) {
+	types := taskTypesFor(p)
+	positions := initSourceCursors(types, cur)
+	buffers := map[string]*sourceBuffer{}
+	h := mergeHeap{}
+	next := func(tt string) (*UnifiedTaskDTO, error) {
+		if !stream[tt] {
+			return s.nextMatch(ctx, buffers[tt], p, now, min(taskReadBatch, offset+p.PageSize+1))
+		}
+		all := p
+		all.IncludeMarked, all.RequireIgnored, all.RequireHandled = true, false, false
+		for {
+			d, err := s.nextMatch(ctx, buffers[tt], all, now, taskReadBatch)
+			if err != nil || d == nil {
+				return nil, err
+			}
+			if summary.visible(p, d.Ignored, d.Handled, 1) {
+				summary.fillFromMerged([]UnifiedTaskDTO{*d})
+				b := buffers[tt]
+				if b.summaryOnly || b.skipID != "" && (d.SortKey.After(b.skipThrough) || d.SortKey.Equal(b.skipThrough) && d.ID >= b.skipID) {
+					continue
+				}
+				b.skipID = ""
+				return d, nil
+			}
+		}
+	}
+	advance := func(tt string) error {
+		d, err := next(tt)
 		if err != nil {
+			return err
+		}
+		if d == nil {
+			positions[tt] = TaskSourceCursor{SourceID: tt, Exhausted: true}
+			return nil
+		}
+		priority := sourcePriority(tt)
+		if !p.UseCursor {
+			priority = 0
+		} // ordinary pagination uses time, id, kind
+		heap.Push(&h, &mergeHeapItem{dto: *d, sourceID: tt, priority: priority})
+		return nil
+	}
+	for _, tt := range types {
+		if !stream[tt] && summary.ByType[tt] == 0 {
+			continue
+		}
+		pos := positions[tt]
+		b := &sourceBuffer{next: pos}
+		if stream[tt] {
+			b.next = TaskSourceCursor{SourceID: tt}
+			b.summaryOnly = pos.Exhausted
+			if !pos.Exhausted && (pos.SortTime != "" || pos.ID != "") {
+				boundary, err := time.Parse(time.RFC3339Nano, pos.SortTime)
+				if err != nil || pos.ID == "" {
+					return nil, nil, false, pagination.ErrCursorSignatureInvalid
+				}
+				b.skipThrough, b.skipID = boundary, pos.ID
+			}
+		}
+		buffers[tt] = b
+		if err := advance(tt); err != nil {
 			return nil, nil, false, err
 		}
-		sourceCursors[tt] = res.cursor
-		if len(res.rows) == 0 {
-			if res.cursor.Exhausted {
-				sourceCursors[tt] = res.cursor
-			}
-			continue
-		}
-		buffers[tt] = &sourceBuffer{
-			sourceID: tt,
-			priority: sourcePriority(tt),
-			rows:     res.rows,
-			cursor:   res.cursor,
-			fetched:  res.fetched,
-			hasMore:  res.hasMore,
-		}
 	}
-
-	h := make(mergeHeap, 0, len(buffers))
-	heap.Init(&h)
-	for src, buf := range buffers {
-		if buf.idx < len(buf.rows) {
-			heap.Push(&h, &mergeHeapItem{
-				dto:      buf.rows[buf.idx],
-				sourceID: src,
-				priority: buf.priority,
-			})
-		}
-	}
-
-	seen := map[string]struct{}{}
-	out := make([]UnifiedTaskDTO, 0, limit+1)
-	consumed := map[string]int{}
-	lastOut := map[string]UnifiedTaskDTO{}
-	mergeHasMore := false
-
-	for h.Len() > 0 {
-		if len(out) >= limit {
-			mergeHasMore = true
-			break
-		}
+	out := make([]UnifiedTaskDTO, 0, p.PageSize)
+	for h.Len() > 0 && len(out) < p.PageSize {
 		item := heap.Pop(&h).(*mergeHeapItem)
-		buf := buffers[item.sourceID]
-		if buf == nil {
+		if offset > 0 {
+			offset--
+		} else {
+			out = append(out, item.dto)
+		}
+		positions[item.sourceID] = taskPosition(item.dto)
+		if err := advance(item.sourceID); err != nil {
+			return nil, nil, false, err
+		}
+	}
+	// Heads already in the heap were counted on read. Drain the remaining
+	// bounded windows for the exact totals without retaining additional DTOs.
+	for _, tt := range types {
+		if !stream[tt] || positions[tt].Exhausted {
 			continue
 		}
-		dedupeKey := item.dto.TaskType + "|" + item.dto.SourceID
-		if _, dup := seen[dedupeKey]; !dup {
-			seen[dedupeKey] = struct{}{}
-			dto := item.dto
-			applyClassification(&dto)
-			if passesUnifiedFilters(dto, p) {
-				out = append(out, dto)
-				lastOut[item.sourceID] = dto
-			}
-		}
-		consumed[item.sourceID]++
-		buf.idx++
-		if buf.idx < len(buf.rows) {
-			heap.Push(&h, &mergeHeapItem{
-				dto:      buf.rows[buf.idx],
-				sourceID: item.sourceID,
-				priority: buf.priority,
-			})
+		buffers[tt].summaryOnly = true
+		if _, err := next(tt); err != nil {
+			return nil, nil, false, err
 		}
 	}
-	if !mergeHasMore {
-		for _, buf := range buffers {
-			if buf != nil && (buf.hasMore || buf.idx < len(buf.rows)) {
-				mergeHasMore = true
-				break
-			}
-		}
-	}
-
-	for src, dto := range lastOut {
-		buf := buffers[src]
-		exhausted := buf == nil || (!buf.hasMore && buf.idx >= len(buf.rows))
-		sourceCursors[src] = TaskSourceCursor{
-			SourceID:  src,
-			SortTime:  dto.SortKey.UTC().Format(time.RFC3339Nano),
-			ID:        dto.ID,
-			Exhausted: exhausted,
-		}
-	}
-	for src, n := range consumed {
-		if _, ok := lastOut[src]; ok {
-			continue
-		}
-		buf := buffers[src]
-		if buf == nil || n == 0 {
-			continue
-		}
-		idx := buf.idx - 1
-		if idx < 0 {
-			idx = 0
-		}
-		if idx >= len(buf.rows) {
-			idx = len(buf.rows) - 1
-		}
-		last := buf.rows[idx]
-		cur := TaskSourceCursor{
-			SourceID:  src,
-			SortTime:  last.SortKey.UTC().Format(time.RFC3339Nano),
-			ID:        last.ID,
-			Exhausted: !buf.hasMore && buf.idx >= len(buf.rows),
-		}
-		sourceCursors[src] = cur
-	}
-
-	hasMore := mergeHasMore
-	return out, sourceCursors, hasMore, nil
+	return out, positions, h.Len() > 0, nil
 }

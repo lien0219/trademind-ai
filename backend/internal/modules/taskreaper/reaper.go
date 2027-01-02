@@ -58,7 +58,7 @@ func Start(ctx context.Context, wg *sync.WaitGroup, d Deps) {
 			case <-ctx.Done():
 				return
 			case <-tick.C:
-				runOnce(context.Background(), d, legacy)
+				runOnce(ctx, d, legacy)
 			}
 		}
 	}()
@@ -137,11 +137,16 @@ func runOnce(ctx context.Context, d Deps, legacyTimeout time.Duration) {
 	}
 
 	if d.InventorySync != nil {
+		if err := d.InventorySync.RecoverPending(ctx, legacyCut); err != nil && d.Log != nil {
+			d.Log.Warn("taskreaper_inventory_sync_pending_failed")
+		}
 		var ids []string
-		_ = d.DB.WithContext(ctx).Model(&inventory.InventorySyncTask{}).
+		if err := d.DB.WithContext(ctx).Model(&inventory.InventorySyncTask{}).
 			Where("status = ? AND locked_until IS NOT NULL AND locked_until < ?", inventory.StatusRunning, now).
 			Limit(50).
-			Pluck("id", &ids).Error
+			Pluck("id", &ids).Error; err != nil && d.Log != nil {
+			d.Log.Warn("taskreaper_inventory_sync_expired_query_failed")
+		}
 		for _, sid := range ids {
 			if err := d.InventorySync.RecoverLeaseExpired(ctx, parseUUID(sid)); err != nil && d.Log != nil {
 				d.Log.Warn("taskreaper_inventory_sync_lease", "taskId", sid, "error", err)
@@ -216,10 +221,12 @@ func runOnce(ctx context.Context, d Deps, legacyTimeout time.Duration) {
 
 	if d.InventorySync != nil {
 		var ids []string
-		_ = d.DB.WithContext(ctx).Model(&inventory.InventorySyncTask{}).
-			Where("status = ? AND locked_by IS NULL AND updated_at < ?", inventory.StatusRunning, legacyCut).
+		if err := d.DB.WithContext(ctx).Model(&inventory.InventorySyncTask{}).
+			Where("status = ? AND (locked_by IS NULL OR locked_until IS NULL) AND updated_at < ?", inventory.StatusRunning, legacyCut).
 			Limit(50).
-			Pluck("id", &ids).Error
+			Pluck("id", &ids).Error; err != nil && d.Log != nil {
+			d.Log.Warn("taskreaper_inventory_sync_legacy_query_failed")
+		}
 		for _, sid := range ids {
 			if err := d.InventorySync.RecoverLegacyRunning(ctx, parseUUID(sid), legacyCut); err != nil && d.Log != nil {
 				d.Log.Warn("taskreaper_inventory_sync_legacy", "taskId", sid, "error", err)

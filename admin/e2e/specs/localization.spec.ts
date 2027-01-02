@@ -32,7 +32,7 @@ async function mockLocalizedWorkspace(page: Page, language: AppLanguage, platfor
 }
 
 for (const viewport of [...viewports, { width: 1920, height: 1080 }, { width: 2560, height: 1307 }]) {
-  test(`@responsive personal preferences keep a centered content rail at ${viewport.width}`, async ({ admin, page }) => {
+  test(`@smoke @responsive personal preferences use the shared page gutters at ${viewport.width}`, async ({ admin, page }) => {
     await mockLocalizedWorkspace(page, 'zh-CN');
     await page.setViewportSize(viewport);
     await admin.goto('/tenant/preferences');
@@ -53,32 +53,35 @@ for (const viewport of [...viewports, { width: 1920, height: 1080 }, { width: 25
       const cardBounds = card.getBoundingClientRect();
       const style = getComputedStyle(content);
       return {
-        contentWidth: contentBounds.width,
         centerDelta: Math.abs(cardBounds.x + cardBounds.width / 2 - page.x - page.width / 2),
         unusedInnerWidth: contentBounds.width - parseFloat(style.paddingLeft) - parseFloat(style.paddingRight) - cardBounds.width,
         controls: Array.from(card.querySelectorAll('.ant-select')).map((control) => {
-          const { x, y, width } = control.getBoundingClientRect();
-          return { x, y, width };
+          const { x, y, width, bottom } = control.getBoundingClientRect();
+          return { x, y, width, bottom };
         }),
       };
     });
     expect(dimensions, 'personal preferences layout metrics').not.toBeNull();
     if (!dimensions) throw new Error('Personal preferences content or card is missing.');
-    expect(dimensions.contentWidth, 'readable page width on wide screens').toBeLessThanOrEqual(961);
     expect(dimensions.centerDelta, 'card centered within the available page').toBeLessThanOrEqual(2);
     expect(Math.abs(dimensions.unusedInnerWidth), 'no unused column beside the card').toBeLessThanOrEqual(2);
     expect(dimensions.controls).toHaveLength(3);
-    expect(dimensions.controls.every(control => control.width >= 180), 'readable select widths').toBe(true);
-    expect(Math.max(...dimensions.controls.map(control => control.x)) - Math.min(...dimensions.controls.map(control => control.x)), 'preference controls share one aligned column').toBeLessThanOrEqual(2);
-    expect(dimensions.controls[1].y).toBeGreaterThan(dimensions.controls[0].y);
-    expect(dimensions.controls[2].y).toBeGreaterThan(dimensions.controls[1].y);
-    const [hint, actions] = await Promise.all([
-      form.getByRole('alert').boundingBox(),
-      form.locator('.tm-action-bar').boundingBox(),
-    ]);
-    expect(hint).not.toBeNull();
+    const controls = dimensions.controls;
+    expect(controls.every(control => control.width >= 180 && control.width <= 520), 'readable select widths').toBe(true);
+    const horizontal = viewport.width > 1100;
+    for (const [index, control] of controls.slice(1).entries()) {
+      const previous = controls[index];
+      if (horizontal) {
+        expect(Math.abs(control.y - previous.y), 'aligned row of preferences').toBeLessThanOrEqual(2);
+        expect(control.x).toBeGreaterThan(previous.x + previous.width);
+      } else {
+        expect(Math.abs(control.x - previous.x), 'aligned column of preferences').toBeLessThanOrEqual(2);
+        expect(control.y).toBeGreaterThan(previous.bottom);
+      }
+    }
+    const actions = await form.locator('.tm-action-bar').boundingBox();
     expect(actions).not.toBeNull();
-    expect(actions!.y - hint!.y - hint!.height, 'hint and save actions keep a clear separation').toBeGreaterThanOrEqual(16);
+    expect(actions!.y - Math.max(...controls.map(control => control.bottom)), 'preferences and save actions keep a clear separation').toBeGreaterThanOrEqual(16);
     await expectHeaderContentAligned(page);
     await expectNoRootOverflow(page);
     expect(admin.writeGuard.allCalls()).toHaveLength(0);

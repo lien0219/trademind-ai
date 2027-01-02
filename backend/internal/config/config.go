@@ -140,7 +140,6 @@ type Config struct {
 	// Task alert scan worker (in-process ticker; not a Redis consumer).
 	TaskAlertScanEnabled         bool
 	TaskAlertScanIntervalSeconds int
-	TaskAlertScanLookbackMinutes int
 	TaskAlertScanLockTTLSeconds  int
 
 	// StorageProvider is the fail-fast storage kind (STORAGE_PROVIDER env).
@@ -321,7 +320,6 @@ func Load() (*Config, error) {
 
 		TaskAlertScanEnabled:         envBool(os.Getenv("TASK_ALERT_SCAN_ENABLED"), false),
 		TaskAlertScanIntervalSeconds: atoiOrDefault(os.Getenv("TASK_ALERT_SCAN_INTERVAL_SECONDS"), 60),
-		TaskAlertScanLookbackMinutes: atoiOrDefault(os.Getenv("TASK_ALERT_SCAN_LOOKBACK_MINUTES"), 120),
 		TaskAlertScanLockTTLSeconds:  atoiOrDefault(os.Getenv("TASK_ALERT_SCAN_LOCK_TTL_SECONDS"), 120),
 
 		StorageProvider: strings.ToLower(strings.TrimSpace(firstNonEmpty(os.Getenv("STORAGE_PROVIDER"), "local"))),
@@ -345,7 +343,11 @@ func Load() (*Config, error) {
 	}
 	cfg.Observability = LoadObservabilityConfig(cfg.AppEnv, cfg.AppName, cfg.AppVersion)
 	cfg.RuntimeLimits = loadRuntimeLimitsConfig(cfg.AppEnv)
-	cfg.ProductionCapabilities = loadProductionCapabilityConfig(cfg.AppEnv)
+	capabilities, err := loadProductionCapabilityConfig()
+	if err != nil {
+		return nil, err
+	}
+	cfg.ProductionCapabilities = capabilities
 	// Test verifier must never run in production regardless of env flag.
 	if IsProduction(cfg.AppEnv) {
 		cfg.WebhookEnableTestVerifier = false

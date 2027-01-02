@@ -23,7 +23,7 @@
 
 ## 用户与权限
 
-完整权限矩阵、资源范围和迁移边界见 [RBAC 设计](RBAC_PERMISSION_DESIGN.md)，验证状态和人工步骤见 [权限检查](SECURITY_PERMISSION_CHECKLIST.md)。以下路径均以 `/api/v1` 为前缀。
+完整权限矩阵、资源范围和迁移边界见 [RBAC 设计](RBAC_PERMISSION_DESIGN.md)，复查步骤见[权限检查](SECURITY_PERMISSION_CHECKLIST.md)。以下路径均以 `/api/v1` 为前缀。
 
 | 方法 | 路径 | 契约 |
 | --- | --- | --- |
@@ -40,11 +40,24 @@
 | DELETE | `/auth/sessions/:id` | 仅撤销当前登录用户的指定会话及关联 Refresh Token |
 | POST | `/auth/sessions/revoke-others`、`/auth/logout-all` | 仅影响当前登录用户；事务审计失败整笔回滚并返回 500 |
 | POST | `/auth/logout` | Refresh 仅撤销匹配当前用户/会话的记录；撤销与成功审计同事务；数据库查询或审计失败返回错误，成功后清理 Cookie |
-| POST | `/auth/register`、`/auth/send-email-code` | 403，提示联系管理员；不公开创建管理员或发送注册验证码 |
 | GET | `/auth/profile` | 权限来自服务端；非零租户管理员不返回 `security.key.rotate` |
-| GET | `/security/keys/rotation/status`、`/security/keys/references`、`/security/keys/rotation/:id`、`/security/keys/rotation/:id/progress` | 仅 tenant 0 的有效系统管理员及密钥轮换权限；普通租户管理员、自定义角色、缺少身份或租户声明均拒绝 |
+| GET | `/security/keys/rotation/status`、`/security/keys/references`、`/security/keys/rotation/:id`、`/security/keys/rotation/:id/progress` | 要求[全局管理员身份及轮换权限](RBAC_PERMISSION_DESIGN.md#权限矩阵)，普通租户管理员和自定义角色均拒绝 |
 | POST | `/security/keys/rotation/prepare`、`/security/keys/rotation/start`、`/security/keys/rotation/:id/pause`、`resume`、`verify` | 同上；成功审计和控制状态同事务，审计失败返回 500 并回滚；预检/启动仍要求确认短语；暂停/恢复的任务不存在或状态不匹配返回 404，不产生成功审计 |
 | GET / POST | `/security/audit/integrity/status`、`/security/audit/integrity/verify` | `audit.read`，只验证当前认证租户的审计链 |
+
+### 账号注册与找回密码
+
+以下路径以 `/api/v1` 为前缀。注册策略控制新账号注册，已有账号接受邀请见[多租户](#多租户)。关闭注册不关闭找回密码。
+
+| 方法 | 路径 | 契约 |
+| --- | --- | --- |
+| GET | `/auth/registration-policy` | 公开返回 `{mode}`。有效值为 `closed`、`invite_only`、`open`，配置缺失、无效或读取失败时按 `closed` 处理。 |
+| GET / PUT | `/settings/registration-policy` | 要求平台级 `settings.manage` 授权。PUT 提交 `{mode}`，更新与审计同事务，成功返回 `{mode}`。 |
+| POST | `/auth/send-email-code` | 提交 `email` 和 `scene`（`register` 或 `password_reset`），可指定 `locale`。仅邀请注册还需 `invitationToken`。成功返回 `{ok:true}`，不表示邮件已送达。 |
+| POST | `/auth/register` | 提交 `email`、`code`、`password`、`confirmPassword`，可指定 `locale`。仅邀请时还需与邮箱和验证码匹配的 `invitationToken`，成功后按邀请加入企业。开放时新建个人工作空间。成功返回 `{ok:true}`。 |
+| POST | `/auth/reset-password` | 提交 `email`、`code`、`newPassword`、`confirmPassword`。仅有效的非 Root 账号可使用找回验证码。成功后撤销旧会话与刷新令牌，返回 `{ok:true}`。 |
+
+`closed` 模式下，格式有效的注册请求及 `register` 场景的发码请求返回 HTTP 403。注册成功不会授予平台管理权限。
 
 ## 多租户
 
@@ -61,7 +74,7 @@
 | GET / PATCH | `/tenant/current` | 查询当前租户；`settings.manage` 可按 `version` 更新资料。 |
 | GET / PATCH | `/tenant/members`、`/tenant/members/:id` | `user.manage` 查询成员或更新当前租户成员角色、状态及店铺权限。最后一位有效管理员受保护；变更会使成员旧凭据失效。 |
 | POST | `/tenant/members/leave` | 当前成员退出；最后一位有效管理员不能退出。 |
-| GET / POST / DELETE | `/tenant/invitations`、`/tenant/invitations/:id` | `user.manage` 管理邀请。创建返回一次性明文 Token；数据库保存 Token 摘要，邀请绑定邮箱/角色/店铺授权并有过期时间。服务端不发送邮件。 |
+| GET / POST / DELETE | `/tenant/invitations`、`/tenant/invitations/:id` | `user.manage` 管理邀请。创建返回 `{invitation, token, emailSent}`，数据库仅存 Token 摘要。邀请绑定邮箱、角色、店铺授权和有效期。具备邮件服务与有效管理端地址时尝试发信，`emailSent=false` 不撤销已创建的邀请。 |
 | POST | `/tenant/invitations/accept` | 已认证用户提交 `{token}`；仅在邮箱匹配且邀请有效时单次接受，返回 `{tenantId}`，不提供匿名注册。 |
 
 成员和邀请端点同时保留 `/tenant/current/members`、`/tenant/current/invitations` 兼容别名。成功响应统一采用 `code`、`message`、`data`、`traceId` envelope。租户生命周期、身份/Session 模型、迁移和回滚边界见[多租户架构](MULTI_TENANT_ARCHITECTURE.md)、[安全控制](MULTI_TENANT_SECURITY.md)与[迁移手册](MULTI_TENANT_MIGRATION.md)。
@@ -119,7 +132,35 @@ AI 批次、商品图片批次与图片任务的读取需要 `product.view`，�
 | `POST` | `/api/v1/auth/logout` | 退出登录，客户端丢弃 token。 |
 | `GET` | `/api/v1/auth/profile` | 当前管理员信息。 |
 
+## 版本检查
+
+登录后可调用 `GET /api/v1/version/latest`，无需选择企业，无查询参数和请求体。成功时 `data.version` 为官方 GitHub 最新正式版的版本号，格式为 `X.Y.Z`，不含 `v` 前缀。当前管理端版本由构建时注入。
+
+每个后端实例合并并发查询，成功结果缓存 1 分钟。GitHub 不可用、超时或返回无效版本时响应 HTTP 503，业务码 `50301`，`data` 为 `null`。失败结果不缓存。
+
 ## 设置
+
+系统设置沿用 Root 的平台设置管理权限和全局租户 0。GET 与 PUT 保留 `data.items`，新增可选 `data.runtimeLimits` 和 `data.collectorDefaults`。前者按[运行参数](env.md#运行参数)的环境变量名转小写索引，每项包含部署默认值 `default`、当前实例值 `active`、整数上下限 `min` / `max` 和是否需要重启 `restart`。后者只包含 1688 采集策略的五个部署默认值，类型为字符串。客户端遇到旧服务端时不展示运行参数表单。抖店读取和离线 OAuth 的数值键使用 `platform_` 前缀，旧 `P10_*` 仅用于部署兼容。密钥、回调地址、能力等级与开关均不在此组。
+
+会话与登录保护支持 `auth_access_token_ttl_minutes`、`auth_refresh_token_ttl_days`、`auth_login_max_attempts`、`auth_login_window_minutes` 和 `auth_account_lock_minutes`。使用响应中的 `min` 和 `max` 校验，后台只能收紧部署限制。保存后重启后端生效。部署收紧时越界的旧值仍在 `items` 中，`active` 返回当前实际生效值，传空字符串恢复继承。
+
+GET 与 PUT 另返回布尔值 `data.alertRecoveryDefault`，表示当前实例的[系统告警恢复通知](env.md#系统告警恢复通知)部署默认值。字段为 `false` 时仍可编辑，字段缺失时客户端隐藏选项。覆盖值在 `items` 的 `system.alert_recovery_enabled`，限定全局租户 0、非加密、`valueType="boolean"`。仅接受字符串 `"true"`、`"false"` 和 `""`，依次表示开启、关闭和恢复继承。无记录时也继承。重复、加密、非法值或错误类型返回 400。全局设置和审计同事务保存，生效时间为下一次系统告警恢复。
+
+通过原有 PUT 只提交发生变化的项。以下请求调整采集链接数、清除文件上限覆盖并关闭系统告警恢复通知。
+
+```json
+{
+  "items": [
+    { "tenantId": 0, "groupKey": "runtime_limits", "itemKey": "collect_batch_max_urls", "itemValue": "30", "valueType": "number", "isEncrypted": false },
+    { "tenantId": 0, "groupKey": "runtime_limits", "itemKey": "upload_max_mb", "itemValue": "", "valueType": "number", "isEncrypted": false },
+    { "tenantId": 0, "groupKey": "system", "itemKey": "alert_recovery_enabled", "itemValue": "false", "valueType": "boolean", "isEncrypted": false }
+  ]
+}
+```
+
+省略项保持原值。空字符串恢复继承。对 `runtime_limits`，未知键、重复项、加密项、越界或非规范整数字符串、重试初始间隔大于最大间隔、失联判定时长小于或等于心跳间隔均返回 400。只传一侧时会合并另一侧已保存的值或部署默认值，再校验。心跳、失联判定、回收、扫描超时和 Webhook 请求体上限在后端重启后生效。无权限或指定非零租户返回 403。保存和审计在同一事务内完成。
+
+业务页沿用各自的读取权限。`GET /api/v1/collect/providers` 的可批量来源可返回 `batchMaxItems`，已合并来源和租户上限。`GET /api/v1/product-publish/targets` 可返回 `batchLimits`，包含 `maxProducts`、`maxTargets` 和 `maxTasks`。检查与创建请求各自重新读取上限，无需向业务操作员开放系统设置。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -204,6 +245,10 @@ AI 批次、商品图片批次与图片任务的读取需要 `product.view`，�
 | `POST` | `/api/v1/purchase-returns/:id/cancel` | `procurement.manage` | 取消草稿、待审批或已审批退货并释放原收货可退额度；完成后不可取消。 |
 
 金额字段均为整数最小货币单位。`400` 表示字段或租户资源无效，`404` 表示资源在当前租户不可见，`409` 表示 revision、状态、超收/超退、库存不足、库存账差异、职责分离或幂等冲突。采购工作台位于采购菜单下，库存账迁移与对账位于库存菜单下；这些 API 不触发真实平台库存同步，也不包含供应商退款或财务结算。
+
+### 收付登记的重复请求
+
+超时后可用相同身份、原幂等键和完全相同的命令核对原登记结果。修改金额、实际发生日、单据、版本或冲正对象应视作不同命令。重复请求核对原摘要、流水身份、序号与时间，应付另核对供应商、依据摘要格式和退货金额。保留既有摘要和原币整数精度。冲正追加凭据，原始流水和历史预测快照保持不变。凭据冲突时先刷新核对，禁止自动补录。
 
 ### 统一应付工作台
 
@@ -385,9 +430,17 @@ external_transaction_id,order_no,currency,order_gross_minor,platform_fee_minor,s
 - `confirm`、`review` 明确填期初已收（含 `"0"`）和 `dueDate`（UTC `YYYY-MM-DD`），复核只替换期初与约定，不覆盖分次回款。无退款用 `refundTreatment=none`；有退款时 CSV 无法证明是否已扣，须选 `included`（已扣，不再减）或 `deduct`（未扣，从结算金额扣一次）。不得形成负应收。
 - `receipt` 登记实际到账，必须大于零且不超过未收；`reverse` 须带 `reverses`，只能全额冲正最后一笔仍有效的分次回款。两者不接受到期日或退款口径。
 
-**资金预测。** 管理员同时具备应收和采购应付读取权限时，合并 `mode=summary` 应收与 `mode=forecast` 应付。两次 GET 独立快照，必须同一 UTC 日、全企业范围且均成功，不保证同一时刻。各币 `forecast` 包含 `overdue`、`today`、`nextSeven`、`nextThirty` 整数字符串，后两者分别为明日起第 1–7、1–30 天，不能相加。应收按币种精度、采购按百分之一，对齐精度后逐币计算今日和含今日截至第 7/30 天的差额。经营现金流及运营待办的跨来源差额改用下述单事务接口。逾期、未核实、异常、多收多付不抵入预测，不含期初现金或其他收支，不代表银行余额。
+**资金预测。** 销售应收的资金预测、运营待办的收支差额和经营现金流共用下述 `GET /api/v1/finance/cash-flow`。前两者使用 `view=summary` 和当日 UTC 起止日期。每次响应的回款、付款与差额来自同一个只读事务，跨页面重新加载可能得到不同的 `asOf`。仅同时具备两侧读取权限的管理员可查看全企业差额。按原币展示 `today`、`seven`、`thirty`，分别累计今日、今日至第 7 天、今日至第 30 天。某币种存在待确认、待复核或异常单据时，该币种不提供净额，保留可核实的单侧金额并展示缺口。逾期、多收多付、期初现金及其他收支不参与预计收支，预测不代表银行余额。
+
+PostgreSQL 下应收、应付单侧台账与经营现金流分别以各自只读可重复读事务的第一条语句确定 UTC 截止时刻。经营日报与周报仍按企业时区划分。单侧请求只能返回该方向的明细与分组。汇总按来源检查单据和流水去重、实际发生日、入账时刻与余额守恒。缺失实际发生日仍计入缺失项，冲正沿用原账本回放。实际口径缺日时隐藏当期及上期净额，不影响凭据完整的未来到期窗口。客户端发现当日汇总的 UTC 日期与 `asOf` 不一致时提示重试，不自动重查。
+
+原应收 `mode=summary` 与应付 `mode=forecast` 的单侧 `forecast` 保持兼容。其中 `overdue`、`today`、`nextSeven`、`nextThirty` 是整数字符串。后两项从明日起算，窗口重叠，不可相加。应收按币种精度，采购按百分之一。运营待办的单侧笔数均用 `mode=summary` 查询，不能拼接独立请求推导跨来源差额。
 
 ## 经营现金流
+
+**读取约束**。同一响应使用一份 PostgreSQL 可重复读快照和 UTC 截止时刻。按来源分别核对单据、收付流水 ID、原始及冲正编号、操作者和登记时间。回放检查冲正目标与顺序，冲正保留在历史中，余额只计期初和有效收付。合法分次收付、退款或退货后的多收多付保留为单独余额，超额部分不进入到期预测。未确认、待复核、存在冲突或缺实际日的金额沿用原有缺口处理。冲突拒绝，不能用零替代未知金额。
+
+应收与应付各自在投影时检查流水数，合并也限制 100000 条原始收付流水，含已冲正原流水。达到范围上限时缩小查询范围，超限直接拒绝。金额按原币最小单位计算，跨来源仅按相同币种对齐精度。Admin 用整数字符串和 `BigInt` 核对每个币种的趋势与当期合计，汇总模式无趋势。企业趋势缺失净额时展示空缺，保留已知收付分项。单侧权限或局部范围不能取得全企业净额。历史快照继续使用原始预测窗口复盘，不回填原始凭据。
 
 **日期与历史兼容。** 原回款和应付登记命令增加 `occurredOn`，只允许 `receipt` 和 `payment` 提交非空值。新版 Admin 必填，显式选择 UTC `YYYY-MM-DD`，不早于 1900 年，不晚于登记日。旧调用可省略，历史空值保持未知，`settlement_receipt_entries`、`purchase_payable_entries` 各加一列可空 `occurred_on varchar(10)`，不回填。字段在命令与凭据 JSON 末尾，空时 `omitempty`，旧序列化字节、`receiptDigest`、`payableHash`、旧版本和幂等重放不变；有值时参与 `CommandHash` / `RequestHash`、重放校验与后续版本。同键改日期拒绝。原期初、复核、冲正顺序、退款核验及退货核价规则不变。
 
@@ -900,15 +953,29 @@ L3 只代表上述 `save_as_platform_draft` 能力；不包含正式发布、上
 | `POST` | `/api/v1/product-publication-skus/:id/sync-inventory` | 单 SKU 库存同步；body：`stock`、`options`、`fromInventoryAlert`。要求 `product_publications.external_product_id` 与 `product_publication_skus.external_sku_id` 已绑定。 |
 | `POST` | `/api/v1/products/:id/sync-inventory` | 单商品多 SKU 库存同步；body：`shopId`、`skuIds[]`、`options`。 |
 | `GET` | `/api/v1/inventory` | 分仓可用库存中心；支持 `warehouseId`、`stockStatus`、`skuBindStatus`、`syncStatus`、`hasException`、分页和 cursor 等筛选。返回当前范围的在手、预占、在途、残次、可售、可用库存，以及全局兼容投影、仓库余额数和 `matched|unmigrated|mismatch` 对账状态。`stockStatus` 按当前仓库范围的可用库存计算；平台同步状态仍沿用兼容投影，不会因本查询自动写平台。 |
-| `GET` | `/api/v1/inventory/alerts` | 库存预警列表。 |
+| `GET` | `/api/v1/inventory/alerts` | 库存预警按租户、授权店铺和平台过滤。`alertType=low_or_out` 为低库存与缺货并集。显式未授权或非法店铺返回 403。 |
 | `GET` | `/api/v1/inventory/effects` | 订单库存扣减/回滚影响（扣减记录页数据源）。 |
 | `GET` | `/api/v1/inventory/logs` | 本地库存变更流水。 |
-| `GET` | `/api/v1/inventory-sync/tasks` | 库存同步任务列表。 |
-| `GET` | `/api/v1/inventory-sync/tasks/:id` | 任务详情。 |
-| `POST` | `/api/v1/inventory-sync/tasks/:id/retry` | 重试 failed 任务。 |
+| `GET` | `/api/v1/inventory-sync/tasks` | 库存同步任务列表。核对历史时按 `shopId` 与 `productSkuId` 分页，客户端逐页匹配返回的 `publicationSkuId`。 |
+| `GET` | `/api/v1/inventory-sync/tasks/:id` | 任务详情。按当前租户及店铺权限重新读取，历史输入输出中的敏感字段脱敏。 |
+| `POST` | `/api/v1/inventory-sync/tasks/:id/retry` | 仅认领可重试的失败任务，保留原批次。 |
+| `POST` | `/api/v1/inventory-sync/batches/:id/retry-failed` | 仅处理原批次的失败任务。含未知结果时整组拒绝，可另选已明确失败的任务。 |
+| `POST` | `/api/v1/inventory-sync/batches/retry-failed-tasks` | `taskIds` 最多 100 项，认领和移入新批次在同一事务中。 |
+| `POST` | `/api/v1/inventory/stock-settings/batch-preview` | 按可操作范围返回 `matchedCount`、`batchMaxSize`、`scopeDigest` 与分页 `sampleSkus`，每页最多 100 个规格。 |
+| `POST` | `/api/v1/inventory/stock-settings/batch-update` | 复查授权和筛选。固定 `productSkuIds` 必须全部匹配，动态条件在提交时重新计算。请求可附带上次预览的 `scopeDigest`。 |
 | `POST` | `/api/v1/inventory-sync/batches` | 批量库存同步（默认低并发）。 |
 
-Provider 调用官方 `sku.syncStock`（`incremental=false` 全量更新）；受 `inventory_sync_enabled` 开关控制（默认关闭）。缺失平台 SKU ID 或 `bindStatus=unmatched/failed` 返回 `DOUYIN_SKU_BINDING_REQUIRED`；`bindStatus=ambiguous` 返回 `DOUYIN_SKU_BINDING_AMBIGUOUS`；绑定冲突返回 `DOUYIN_SKU_BINDING_CONFLICT`；不猜测同步。库存同步前须全部 SKU 处于可同步绑定状态（bound / skipped 且已有 `external_sku_id`）。
+预览按库存读取权限和可操作店铺筛选，提交还要求库存写权限。预览直接给出 `inventory_stock_settings_batch_max_size` 的生效值，普通操作员无需读取系统设置。合法整数范围 1 至 5000，缺省或无效值回退到 500，读取失败时停止。必须显式 `confirm`。仅在匹配数严格超过阈值时要求 `confirmLarge`。未指定规格、商品、平台、店铺、关键词、库存状态、预警类型或仅已刊登且包含正常规格时要求 `confirmAll`。
+
+`scopeDigest` 为 64 位小写十六进制摘要。它绑定租户、操作者、可写店铺、筛选条件、生效阈值、完整规格范围、预警线和刊登关联信息，分页参数不参与。提交沿用相同筛选，规格 ID 和预警类型按集合比较。服务端独立校验权限、重算范围和确认条件。摘要失效时返回 HTTP 400，重新预览并确认。滚动升级期间新旧实例的摘要可能不同。写请求超时先查预警线及操作日志，不自动重发。详情见[库存中心](INVENTORY_CENTER_DESIGN.md#预警线和同步确认)。
+
+兼容旧客户端省略摘要，此时没有跨请求变化校验。旧后端可能忽略新请求字段，须先更新全部后端实例，再发布 Admin。回滚先撤回新版 Admin，再回退后端。无需数据库迁移。
+
+所有同步批次详情在授权后的同一快照核对成员和持久跳过数，不修复历史记录。列表保留持久计数。已取消任务计入失败桶但不可重试。任务输入、输出和批次跳过原因对凭据脱敏，保留核对前缀及业务标识。平台已受理而本地提交未确认时按结果未知处理。批次调度错误可同时包含核对提示、已提交批次标识和确认数量。调度未确认与平台结果未知须分开处理，禁止依据错误文本自动发起写请求。
+
+创建或重试已提交后，部分调度失败仍可能返回错误。按返回的任务 ID 或批次 ID 刷新，核对执行、未领取、失败与跳过项。按规格逐项提交的入口若中途失败，还要按商品和店铺核对先前已提交项。`pending` 不保证消息已入队，已确认调度数也不能当作平台成功数。`errorMessage` 以 `INVENTORY_SYNC_RESULT_UNKNOWN` 开头的失败任务均须先核对。后缀 `not sent, previous result unresolved` 表示本次未发送，需查此前同刊登任务。两类均禁止重试。既有 HTTP 请求和状态枚举不变。详见[核对顺序](TASK_RELIABILITY_DESIGN.md#诊断与计数)。
+
+抖店 Provider 调用官方 `sku.syncStock`（`incremental=false` 全量更新）；受 `inventory_sync_enabled` 开关控制（默认关闭）。缺失平台 SKU ID 或 `bindStatus=unmatched/failed` 返回 `DOUYIN_SKU_BINDING_REQUIRED`；`bindStatus=ambiguous` 返回 `DOUYIN_SKU_BINDING_AMBIGUOUS`；绑定冲突返回 `DOUYIN_SKU_BINDING_CONFLICT`；不猜测同步。库存同步前须全部 SKU 处于可同步绑定状态（bound / skipped 且已有 `external_sku_id`）。
 
 ### P9 Inventory Sync Backend API（Batch 5）
 
@@ -996,12 +1063,14 @@ List endpoints return `{items, nextCursor, hasMore, limit}` and never expose off
 | `GET` | `/api/v1/platform/douyin/runtime-status` | `normal` / `paused` / `emergency_disabled`、原因与时间 |
 | `GET` | `/api/v1/platform/douyin/health` | 抖店聚合健康：`overallStatus`（`healthy` / `degraded` / `unhealthy` / `disabled`）、`config` / `auth` / `storage` / `tasks` / `api` 分区、`grayRelease`、`runtime`；快照写入 settings `health_snapshot` |
 | `GET` | `/api/v1/platform/douyin/metrics-summary` | 滚动 24h 内存指标（API 成功率/耗时、Token 刷新、任务 stale、刊登/订单/库存/SKU 计数等）；**非** Prometheus `/metrics` |
-| `GET` | `/api/v1/platform/douyin/release-gate` | Release Candidate 门禁清单：`overallConclusion`（默认 `Release Candidate`）、`items[]`（`key` / `label` / `status` / `message`）；`credentials` 项在无真实 E2E 时为 `blocked` |
+| `GET` | `/api/v1/platform/douyin/release-gate` | 发布检查返回 `overallConclusion` 和 `items[]`（`key` / `label` / `status` / `message`）。当前凭证项固定为 `blocked`，不能据此断言凭证缺失。管理端将 `发布候选` 及兼容值 `Release Candidate` 显示为“尚未满足发布条件” |
 | `POST` | `/api/v1/platform/douyin/run-health-check` | 执行健康聚合 + taskcenter 抖店告警 scan；返回与 `GET .../health` 相同结构并持久化快照 |
 | `POST` | `/api/v1/platform/douyin/production-preflight` | 上线预检；`data.blockedByRealCredentials` 为 true 时表示无真实凭证 |
 | `GET` | `/api/v1/platform/douyin/production-preflight/latest` | 最近一次预检 JSON |
 
 ### 任务中心（失败 / 告警 / 摘要）
+
+列表和摘要的 `totalFailed`、`retryableCount`、`byType`、`byPlatform` 基于完整筛选，`ignoredCount` 和 `handledCount` 在隐藏标记前统计。普通分页的 `total` 含该筛选下全部可见标准状态。游标签名仍绑定租户、授权、筛选和排序。单次请求中以同一时间判断租约和过期重试。复杂筛选逐个读取有界窗口，详见 [任务可靠性](TASK_RELIABILITY_DESIGN.md#失败统计与分页)。
 
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
@@ -1025,13 +1094,26 @@ List endpoints return `{items, nextCursor, hasMore, limit}` and never expose off
 
 看板漏斗保留兼容键 `readiness_pass`、`readinessPassedCount` 和 `publishable`，含义为上述基础资料完整数，不是平台发布检查通过数。`readinessBlocked` 为基础资料问题数。草稿质量计数查询出错时，总览与待办返回 500，不能将不可用解释为零异常。健康摘要仍按子模块降级。
 
+**看板指标完整性。** `GET /api/v1/dashboard/product-operations?view=summary` 仅返回 `summary` 和 `metricIssues`，省去近期记录和异常时间查询。省略 `view` 时保留完整响应。四个看板入口继续要求 `product.view`，仅限当前租户和授权店铺。显式指定未授权店铺或全零 UUID 返回 403。空授权范围不会回退到企业库存。
+
+- 商品运营、模块总览、统一待办的 `metricIssues` 按 `summary` 的 JSON 字段名标记异常。空对象表示本次汇总没有报告异常。旧版后端缺少该对象时不能推断读取健康度。
+- `unavailable` 表示查询或依赖不可用，`partial` 表示多店铺统计仅部分成功，`restricted` 表示没有可见店铺或没有该指标的读取权限。有标记时数值仅为兼容字段，禁止把它当作完整数量、健康状态或下游计算依据。仅在无标记且值为有效非负整数时显示零项。该状态不覆盖最近动态等抽样记录。
+- 商品运营的 `todos`、`exceptions`、`funnel` 与统一待办的 `items` 在受影响时附加 `issue`。模块总览卡片及健康摘要的 `status` 使用相同异常值。缺失指标不会覆盖其它已返回的结果。草稿质量查询失败仍按原有错误契约处理。
+- `customerSendFailedCount` 要求 `customer.view`，按当前租户及店铺范围统计存在未解决发送失败或发送权限异常的会话。同一会话只计一次，与 `/customer/conversations?sendFailed=1` 共用过滤条件。待办只跳转到会话列表，不会自动重发。
+
+- 商品运营完整响应可带 `recentIssue`。近期记录有来源读取失败或样本未能完整读取时返回 `partial`，保留可核实的记录，不改变已经核实的指标。无授权店铺时返回 `restricted`。汇总响应不读取近期记录。旧版客户端可忽略该字段。
+- 库存统计和预警分页共用同一范围。管理员不指定店铺时按本地 SKU 去重并使用本地阈值。指定店铺或受限账号按店铺和 SKU 去重，优先用该店预警线。同一 SKU 在两家可见店可计两次，单店多条刊登只计一次。平台、店铺、平台库存与最新同步失败必须落在同一刊登绑定。最新时间并列时存在失败就计入。缺货和低库存互斥，低于安全线单独分类。库存为当前状态，不套用任务时间筛选。
+- 订单异常以创建时间和未处理、未忽略的来源记录计数。失败任务按 `normalizedStatus=failed` 且未处理、未忽略计数，平台、店铺与更新时间同步到下钻。订单异常列表先按来源分页，再关联当前页明细。严重度和标记视图单独计数，关键词按窗口核对实际显示字段。客服列表将页面 `start/end` 转为接口 `updatedStart/updatedEnd`。
+- `GET /api/v1/inventory/alerts?alertType=low_or_out` 与低库存加缺货使用同一条件。受限账号以 `source=inventory_alert` 创建库存同步批次需传 `shopId` 或 `publicationSkuIds`，提供多个筛选时取交集。服务端最多读取 5001 条候选以识别超过 5000 的请求。全局预警线批量预览和更新排除在范围之外仍有刊登的 SKU。同步任务读取按店铺过滤，混合授权批次不会返回全批数据。
+- 请求取消或总预算耗尽返回 504。可选来源超时独立降级。健康接口单独标记草稿模块异常。旧响应缺少 `metricIssues` 时，Admin 保留导航并将数量标为不可用。非法计数和非法状态会使该来源进入可重试状态。受限项不提供可执行入口。
+
 ### 首页经营日报、周报与运营待办
 
 以下是 `/dashboard/product-operations` 的 Admin 页面参数，不增加后端 API。默认商品运营保留原筛选与刷新。`view=day|week|todos` 切换至其它视图，均只读，不定期重查或发送消息。
 
 - **日报和周报**：`reportDate=YYYY-MM-DD` 指定自然日或所在的周一至周日；默认今天。时区取企业设置，无设置时使用浏览器时区。仅发送 `platform`、`shopId` 及该周期的 `start`、`end` 到 `GET /api/v1/finance/profit-analysis?mode=overview`，按下单时间（缺失时用创建时间）统计，商品来源和商品更新时间不参与。完整周期的结束时间为下一自然日或周起点前一微秒；未结束的周期截至加载或刷新时刻，上一期取相同当地星期与时刻。仅手动对比时再查上一期。单期最多 30000 单候选，超过上限缩小范围；跳至明细仍受 5000 单限制。
 - **核算**：`overviewCurrency` 仅选择已返回的原币，切换不重查，不跨币种计算。校验 V6 版本、完整率、待核算收入、已核实利润率和六项费用守恒。差额仅比较同币种已核实金额；没有同币种凭据、缺失金额或不安全的差额显示空缺，不以 0 替代。经营数值不是会计利润，缺口类别不能相加。按缺口、亏损商品、潜力款、规格利润跳转时保留精确区间及店铺、平台、币种。
-- **运营待办**：显示当前权限内的积压情况，不沿用报表或商品筛选。由 `GET /api/v1/dashboard/product-operations` 的 `summary` 读取订单异常、库存预警、商品资料、客服和任务；`GET /api/v1/purchase-orders?page=1&pageSize=1` 的 `followUp` 提供全范围待审批与待收满 7 天的采购单数（非逾期判断）；当日 `mode=overview` 提供各原币待核算订单数。各来源分别加载，失败不补零，可单独重试。同一问题可能出现在多个分类，不计算总数。当前商品运营接口未提供每个汇总字段的读取健康度，零值不是全部业务健康的证明。
+- **运营待办**：显示当前权限内的积压情况，不沿用报表或商品筛选。由 `GET /api/v1/dashboard/product-operations?view=summary` 读取订单异常、库存预警、商品资料、客服和任务；`GET /api/v1/purchase-orders?page=1&pageSize=1` 的 `followUp` 提供全范围待审批与待收满 7 天的采购单数（非逾期判断）；当日 `mode=overview` 提供各原币待核算订单数。各来源分别加载，失败不补零，可单独重试。同一问题可能出现在多个分类，不计算总数。`queueDomain` 按业务类型筛选，`queuePriority=urgent|follow|improve` 按待办优先级筛选，`queueZero=1` 显示已核实零项。这三个参数只在当前页面使用。异常项默认保留，点击重试仅重新加载该数据源。
 
 ### AI 商品运营工作台（Phase A3.3）
 

@@ -523,7 +523,7 @@ export default function OperationTasksPage() {
               ]}
             />
 
-            <OperationToolbar className="operation-tasks-page__pagination">
+            <OperationToolbar>
               <Button disabled={cursorStack.length === 0 || loading} onClick={goPrev}>{tr("上一批")}</Button>
               <Button disabled={!hasMore || !nextCursor || loading} onClick={goNext}>{tr("下一批")}</Button>
             </OperationToolbar>

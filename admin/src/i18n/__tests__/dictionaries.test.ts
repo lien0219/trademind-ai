@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
+import { businessCatalog, columnLookup, packCatalog } from '../translationCatalog';
 import routes from '../../../config/routes';
-import { supportedLanguages, translateMessage, hasTranslation, tenantBusinessTranslations } from '../dictionaries';
+import { productionCatalog, supportedLanguages, translateMessage, hasTranslation, tenantBusinessTranslations } from '../dictionaries';
 import { interfaceTranslations } from '../interfaceTranslations';
 import { loginTranslations } from '../loginTranslations';
 import { tenantMemberTranslations } from '../tenantMemberTranslations';
@@ -26,6 +27,33 @@ function collectNames(items: any[]): string[] {
 }
 
 describe('six-language navigation coverage', () => {
+  it('round trips separators, empty cells and multiline translations without shifting rows', () => {
+    const rows = { '^': ['^a', '', 'a\nb', '"', '한'], end: ['b', 'c', '', 'd', ''] };
+    const lookup = columnLookup(packCatalog(rows));
+    for (const [key, values] of Object.entries(rows)) {
+      expect(values.map((_, column) => lookup(key, column))).toEqual(values);
+    }
+    expect(columnLookup(packCatalog({}))('', 0)).toBeUndefined();
+  });
+
+  it('preserves every business translation through production packing and repeated locale switches', () => {
+    const rows = businessCatalog();
+    const lookup = columnLookup(packCatalog(rows));
+    const keys = Object.keys(rows);
+    for (const column of [4, 1, 0, 3, 2, 4]) {
+      expect(keys.map((key) => lookup(key, column))).toEqual(keys.map((key) => rows[key][column]));
+      expect(lookup('__missing_source__', column)).toBeUndefined();
+    }
+  });
+
+  it('packs legacy keys and business overrides with the same locale precedence', () => {
+    const keys = Object.keys(productionCatalog());
+    const lookup = columnLookup(packCatalog(productionCatalog()));
+    supportedLanguages.slice(1).forEach((language, column) => {
+      expect(keys.map((key) => lookup(key, column))).toEqual(keys.map((key) => translateMessage(language, key)));
+    });
+  });
+
   const routeNames = collectNames(routes as any[]);
   it('translates every public route label in all non-default locales', () => {
     const missing: string[] = [];

@@ -116,6 +116,7 @@ jobs:
           cache-dependency-path: backend/go.sum
 
       - name: Download modules
+        id: race-setup
         working-directory: backend
         run: |
           for attempt in 1 2 3; do
@@ -135,15 +136,16 @@ jobs:
           CGO_ENABLED: 1
         run: go test ./...
 
-      - name: Race test (Douyin critical packages)
+      - name: Race test (platforms, inventory and workers)
+        if: ${{ !cancelled() && steps.race-setup.outcome == 'success' }}
         working-directory: backend
         env:
           CGO_ENABLED: 1
-        run: |
-          go test -race ./internal/providers/platform/douyinshop/...
-          go test -race ./internal/modules/ordersync/...
-          go test -race ./internal/modules/inventory/...
-          go test -race ./internal/modules/productpublish/...
+        run: >-
+          go test -race -count=1 ./internal/providers/platform/...
+          ./internal/modules/ordersync/... ./internal/modules/inventory/...
+          ./internal/modules/productpublish/... ./internal/modules/worker/...
+          ./internal/pkg/tasklease/... ./internal/pkg/taskqueue/...
 
       - name: Build server
         working-directory: backend

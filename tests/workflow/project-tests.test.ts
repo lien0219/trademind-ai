@@ -14,7 +14,7 @@ interface Service {
 interface Job {
   env?: Environment;
   services?: Record<string, Service>;
-  steps: Array<{ name?: string; env?: Environment; run?: string }>;
+  steps: Array<{ name?: string; env?: Environment; run?: string; if?: string; id?: string; 'continue-on-error'?: boolean }>;
 }
 
 interface Workflow {
@@ -39,6 +39,23 @@ const infrastructureSteps = Object.entries(workflow.jobs).flatMap(([name, job]) 
 );
 
 describe('backend integration workflow isolation', () => {
+  it('runs isolated suites independently and propagates every failure', () => {
+    const steps = workflow.jobs['backend-integration'].steps;
+    const setup = steps.findIndex(step => step.id === 'integration-setup');
+    const migration = steps.findIndex(step => step.run === 'pnpm test:db');
+    expect(setup).toBeGreaterThanOrEqual(0);
+    expect(migration).toBeGreaterThan(setup);
+    for (const command of ['pnpm test:db:inventory', 'pnpm test:db:inventory:race', 'pnpm test:redis', "go test -race ./internal/modules/shop -run 'OAuth' -count=1"]) {
+      const index = steps.findIndex(step => step.run?.split('\n')[0] === command);
+      if (command.startsWith('pnpm test:db:inventory')) {
+        expect(steps[index]?.run).toContain('GITHUB_STEP_SUMMARY');
+      }
+      expect(index, command).toBeGreaterThan(migration);
+      expect(steps[index].if).toContain("!cancelled() && steps.integration-setup.outcome == 'success'");
+      expect(steps[index]['continue-on-error']).toBeUndefined();
+    }
+  });
+
   it('provides test services to every database, queue and affected-quality step', () => {
     expect(infrastructureSteps.length).toBeGreaterThan(0);
     for (const { label, job, env, needsDatabase } of infrastructureSteps) {

@@ -7,23 +7,24 @@ import (
 
 	"github.com/google/uuid"
 	douyinmetrics "github.com/trademind-ai/trademind/backend/internal/metrics/douyin"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/tasklease"
 	platformdouyin "github.com/trademind-ai/trademind/backend/internal/providers/platform/douyinshop"
 	"gorm.io/datatypes"
 )
 
-func (s *Service) guardDouyinInventoryWorker(ctx context.Context, taskID uuid.UUID, task *InventorySyncTask) error {
+func (s *Service) guardDouyinInventoryWorker(ctx context.Context, taskID uuid.UUID, task *InventorySyncTask, workerID string, claim *tasklease.ClaimResult) error {
 	if task == nil || strings.TrimSpace(strings.ToLower(task.Platform)) != "douyin_shop" {
 		return nil
 	}
 	isScheduled := strings.TrimSpace(task.Mode) != ModeManual
 	if ge := platformdouyin.GuardWorkerWithShop(ctx, task.ShopID.String(), platformdouyin.FeatureInventorySync, true, isScheduled); ge != nil {
 		douyinmetrics.RecordRuntimeBlockedTask()
-		return s.blockDouyinInventoryTask(ctx, taskID, ge, task)
+		return s.blockDouyinInventoryTask(ctx, taskID, ge, task, workerID, claim)
 	}
 	return nil
 }
 
-func (s *Service) blockDouyinInventoryTask(ctx context.Context, taskID uuid.UUID, ge *platformdouyin.Error, task *InventorySyncTask) error {
+func (s *Service) blockDouyinInventoryTask(ctx context.Context, taskID uuid.UUID, ge *platformdouyin.Error, task *InventorySyncTask, workerID string, claim *tasklease.ClaimResult) error {
 	if s == nil || s.DB == nil || ge == nil {
 		return ge
 	}
@@ -34,48 +35,10 @@ func (s *Service) blockDouyinInventoryTask(ctx context.Context, taskID uuid.UUID
 		UserMessage:    ge.Message,
 		TechnicalCode:  ge.Code,
 	})
-	_ = s.DB.WithContext(ctx).Model(&InventorySyncTask{}).Where("id = ?", taskID).
-		Updates(map[string]any{
-			"status":        StatusCancelled,
-			"error_message": ge.Message,
-			"finished_at":   &fin,
-			"output":        datatypes.JSON(out),
-			"locked_by":     nil,
-			"locked_until":  nil,
-			"updated_at":    fin,
-		}).Error
+	if err := s.finishInventorySyncTask(ctx, task, workerID, claim, map[string]any{
+		"status": StatusCancelled, "error_message": ge.Message, "finished_at": fin, "output": datatypes.JSON(out),
+	}, nil); err != nil {
+		return err
+	}
 	return ge
-}
-
-func (s *Service) markDouyinInventoryStale(ctx context.Context, taskID uuid.UUID, code, recoveryStatus string) {
-	if s == nil || s.DB == nil {
-		return
-	}
-	douyinmetrics.RecordStaleTask()
-	fin := time.Now().UTC()
-	meta := platformdouyin.TaskRecoveryMeta{
-		RecoveryStatus: recoveryStatus,
-		LastErrorCode:  code,
-		UserMessage:    platformdouyin.UserMessageForRecovery(recoveryStatus),
-		TechnicalCode:  code,
-	}
-	out := platformdouyin.MarshalRecoveryOutput(nil, meta)
-	_ = s.DB.WithContext(ctx).Model(&InventorySyncTask{}).Where("id = ?", taskID).
-		Updates(map[string]any{
-			"status":        StatusFailed,
-			"error_message": meta.UserMessage,
-			"finished_at":   &fin,
-			"output":        datatypes.JSON(out),
-			"locked_by":     nil,
-			"locked_until":  nil,
-			"updated_at":    fin,
-		}).Error
-}
-
-func (s *Service) touchInventoryProgress(ctx context.Context, taskID uuid.UUID) {
-	if s == nil || s.DB == nil {
-		return
-	}
-	_ = s.DB.WithContext(ctx).Model(&InventorySyncTask{}).Where("id = ?", taskID).
-		Update("updated_at", time.Now().UTC()).Error
 }

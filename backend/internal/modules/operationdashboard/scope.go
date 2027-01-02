@@ -1,35 +1,48 @@
 package operationdashboard
 
 import (
+	"errors"
+	"slices"
+
 	"github.com/gin-gonic/gin"
 	"github.com/google/uuid"
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
+	"github.com/trademind-ai/trademind/backend/internal/pkg/repository"
 	"gorm.io/gorm"
 )
 
 // Scope carries RBAC store filters for dashboard aggregation.
 type Scope struct {
-	AllowedShopIDs []uuid.UUID // nil = admin (all stores)
-	IsAdmin        bool
-	TenantID       *int64
+	denyInventory, denyOrders, denyTasks, denyConfig, denyAlerts, denyCustomer bool
+	CanViewCustomer                                                            bool
+	AllowedShopIDs                                                             []uuid.UUID // nil = admin (all stores)
+	IsAdmin                                                                    bool
+	TenantID                                                                   *int64
 }
 
-func scopeFromContext(c *gin.Context, db *gorm.DB) Scope {
-	if c == nil {
-		return Scope{IsAdmin: true}
+var errDashboardScope = errors.New("dashboard scope unavailable")
+
+func scopeFromContext(c *gin.Context, db *gorm.DB) (Scope, error) {
+	tenantID, err := adminperm.TenantIDFromGin(c)
+	if err != nil {
+		return Scope{}, errDashboardScope
 	}
-	tenantID, tenantErr := adminperm.TenantIDFromGin(c)
-	p, _ := adminperm.LoadPrincipal(c, db)
-	if p == nil || p.IsAdmin() {
-		if tenantErr == nil {
-			return Scope{IsAdmin: true, TenantID: &tenantID}
-		}
-		return Scope{IsAdmin: true}
+	p, err := adminperm.LoadPrincipal(c, db)
+	if err != nil || p == nil || p.Disabled || p.TenantID != tenantID {
+		return Scope{}, errDashboardScope
 	}
-	if tenantErr == nil {
-		return Scope{AllowedShopIDs: p.AllowedStoreIDs(), TenantID: &tenantID}
-	}
-	return Scope{AllowedShopIDs: p.AllowedStoreIDs()}
+	return Scope{
+		denyInventory: !p.Can(adminperm.PermInventoryView), denyOrders: !p.Can(adminperm.PermOrderView),
+		denyCustomer: !p.Can(adminperm.PermCustomerView),
+		denyAlerts:   !p.Can(adminperm.PermAlertsRead) && !p.Can(adminperm.PermTaskRetry),
+		denyTasks:    !p.Can(adminperm.PermTaskRetry), denyConfig: !p.Can(adminperm.PermSettingsManage),
+		IsAdmin: p.IsAdmin(), CanViewCustomer: p.Can(adminperm.PermCustomerView),
+		AllowedShopIDs: p.AllowedStoreIDs(), TenantID: &tenantID,
+	}, nil
+}
+
+func (sc Scope) permitsShop(id uuid.UUID) bool {
+	return id != uuid.Nil && (sc.IsAdmin || slices.Contains(sc.AllowedShopIDs, id))
 }
 
 func (sc Scope) applyShopColumn(tx *gorm.DB, column string) *gorm.DB {
@@ -43,7 +56,7 @@ func (sc Scope) applyShopColumn(tx *gorm.DB, column string) *gorm.DB {
 	if col == "" {
 		col = "shop_id"
 	}
-	return tx.Where(col+" IN ?", sc.AllowedShopIDs)
+	return tx.Where(col+" IN ?", repository.UUIDSet(tx, sc.AllowedShopIDs))
 }
 
 func (sc Scope) applyProductScope(tx *gorm.DB) *gorm.DB {
@@ -54,10 +67,10 @@ func (sc Scope) applyProductScope(tx *gorm.DB) *gorm.DB {
 		return tx.Where("1 = 0")
 	}
 	return tx.Where(`products.id IN (
-		SELECT DISTINCT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
-		UNION
-		SELECT DISTINCT product_id FROM product_publications WHERE shop_id IN ? AND deleted_at IS NULL
-	)`, sc.AllowedShopIDs, sc.AllowedShopIDs)
+		SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
+		UNION ALL
+		SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
+	)`, repository.UUIDSet(tx, sc.AllowedShopIDs), sc.TenantID, repository.UUIDSet(tx, sc.AllowedShopIDs))
 }
 
 // applyProductIDScope restricts a child query that carries a product ID but
@@ -75,12 +88,12 @@ func (sc Scope) applyProductIDScope(tx *gorm.DB, tenantID int64, column string) 
 	}
 	return tx.Where(column+` IN (
 		SELECT p.id FROM products p
-		WHERE p.tenant_id = ? AND p.id IN (
+		WHERE p.tenant_id = ? AND p.deleted_at IS NULL AND p.id IN (
 			SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
-			UNION
-			SELECT product_id FROM product_publications WHERE shop_id IN ? AND deleted_at IS NULL
+			UNION ALL
+			SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
 		)
-	)`, tenantID, sc.AllowedShopIDs, sc.AllowedShopIDs)
+	)`, tenantID, repository.UUIDSet(tx, sc.AllowedShopIDs), sc.TenantID, repository.UUIDSet(tx, sc.AllowedShopIDs))
 }
 
 // applyBatchScope restricts batches through their product-linked tasks. A
@@ -98,34 +111,23 @@ func (sc Scope) applyBatchScope(tx *gorm.DB, tenantID int64) *gorm.DB {
 			SELECT 1 FROM ai_tasks at
 			JOIN products p ON p.id = at.product_id
 			WHERE at.batch_id = ai_operation_batches.id
-			  AND p.tenant_id = ?
+			  AND p.tenant_id = ? AND p.deleted_at IS NULL
 			  AND p.id IN (
 				SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
-				UNION
-				SELECT product_id FROM product_publications WHERE shop_id IN ? AND deleted_at IS NULL
+				UNION ALL
+				SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
 			  )
 		)
 		OR EXISTS (
 			SELECT 1 FROM image_tasks it
-			JOIN products p2 ON p2.id = it.product_id
+			JOIN products p2 ON p2.id = it.product_id AND it.tenant_id = p2.tenant_id
 			WHERE it.batch_id = ai_operation_batches.id
-			  AND p2.tenant_id = ?
+			  AND p2.tenant_id = ? AND p2.deleted_at IS NULL
 			  AND p2.id IN (
 				SELECT product_id FROM product_platform_publish_configs WHERE shop_id IN ?
-				UNION
-				SELECT product_id FROM product_publications WHERE shop_id IN ? AND deleted_at IS NULL
+				UNION ALL
+				SELECT product_id FROM product_publications WHERE tenant_id = ? AND shop_id IN ? AND deleted_at IS NULL
 			  )
 		)
-	)`, tenantID, sc.AllowedShopIDs, sc.AllowedShopIDs, tenantID, sc.AllowedShopIDs, sc.AllowedShopIDs)
-}
-
-func (sc Scope) shopIDStrings() []string {
-	if len(sc.AllowedShopIDs) == 0 {
-		return nil
-	}
-	out := make([]string, 0, len(sc.AllowedShopIDs))
-	for _, id := range sc.AllowedShopIDs {
-		out = append(out, id.String())
-	}
-	return out
+	)`, tenantID, repository.UUIDSet(tx, sc.AllowedShopIDs), tenantID, repository.UUIDSet(tx, sc.AllowedShopIDs), tenantID, repository.UUIDSet(tx, sc.AllowedShopIDs), sc.TenantID, repository.UUIDSet(tx, sc.AllowedShopIDs))
 }

@@ -2,6 +2,7 @@ package inventory
 
 import (
 	"context"
+	"errors"
 	"fmt"
 	"strings"
 
@@ -13,6 +14,7 @@ import (
 	"github.com/trademind-ai/trademind/backend/internal/pkg/adminperm"
 	platformp "github.com/trademind-ai/trademind/backend/internal/providers/platform"
 	platformdouyin "github.com/trademind-ai/trademind/backend/internal/providers/platform/douyinshop"
+	"gorm.io/gorm"
 )
 
 // CreateInventorySyncTasksForSKUStock enqueues outbound tasks for every mapped publication SKU whose platform supports runnable inventory_sync.
@@ -38,8 +40,11 @@ func (s *Service) enqueueSKUPublicationSyncTasks(ctx context.Context, productID 
 	for _, psku := range psRows {
 		var pub productpublish.ProductPublication
 		if err := s.DB.WithContext(ctx).Joins("JOIN shops sh ON sh.id = product_publications.shop_id AND sh.deleted_at IS NULL AND sh.tenant_id = ?", owner.TenantID).
-			Where("product_publications.id = ? AND product_publications.product_id = ? AND product_publications.deleted_at IS NULL", psku.PublicationID, productID).
+			Where("product_publications.id = ? AND product_publications.product_id = ? AND product_publications.tenant_id = ? AND product_publications.deleted_at IS NULL", psku.PublicationID, productID, owner.TenantID).
 			First(&pub).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return n, err
+			}
 			continue
 		}
 		pl := strings.TrimSpace(strings.ToLower(pub.Platform))
@@ -56,13 +61,6 @@ func (s *Service) enqueueSKUPublicationSyncTasks(ctx context.Context, productID 
 		if dup {
 			continue
 		}
-		pushJob, _, pushErr := s.acquireInventoryPush(ctx, pl, pub.ShopID, skuID, psku.ID, target, admin)
-		if pushErr != nil {
-			return n, pushErr
-		}
-		if pushJob == nil && s.Idempotency != nil {
-			continue
-		}
 		extPID := strings.TrimSpace(pub.ExternalProductID)
 		if extPID == "" && pl != "amazon" {
 			continue
@@ -71,7 +69,7 @@ func (s *Service) enqueueSKUPublicationSyncTasks(ctx context.Context, productID 
 		prov := platformp.Get(pl)
 		shopRow, auth, err := s.Shops.PlainAuthForProviderCtx(ctx, pub.ShopID)
 		if err != nil {
-			return n, fmt.Errorf("shop auth: %w", err)
+			return n, fmt.Errorf("inventory shop authorization unavailable")
 		}
 		if err := ValidateShopInventoryPush(shopRow, auth, prov); err != nil {
 			// Planned/disabled/mock manual — skip silently
@@ -96,11 +94,10 @@ func (s *Service) enqueueSKUPublicationSyncTasks(ctx context.Context, productID 
 			CreatedBy:        admin,
 		}
 		if err := s.persistTaskAndMaybeRun(ctx, t, admin); err != nil {
-			s.failInventoryPush(ctx, pushJob, err.Error(), true)
 			return n, err
 		}
-		if err := s.completeInventoryPush(ctx, pushJob, t.ID); err != nil {
-			return n, err
+		if t.ID == uuid.Nil {
+			continue
 		}
 		n++
 	}
@@ -136,7 +133,8 @@ func (s *Service) CreatePublicationSKUInventoryTask(c *gin.Context, publicationS
 	if err != nil {
 		return nil, err
 	}
-	if owner.TenantID != tenantID {
+	principal, authErr := adminperm.LoadPrincipal(c, s.DB)
+	if authErr != nil || principal == nil || principal.Disabled || principal.TenantID != tenantID || !principal.CanOperateStore(pub.ShopID) || pub.TenantID != tenantID || owner.TenantID != tenantID {
 		return nil, fmt.Errorf("publication sku not found")
 	}
 	if strings.TrimSpace(psku.ExternalSKUID) == "" {
@@ -148,19 +146,26 @@ func (s *Service) CreatePublicationSKUInventoryTask(c *gin.Context, publicationS
 	if strings.TrimSpace(pub.ExternalProductID) == "" {
 		return nil, fmt.Errorf("external product id missing for publication row")
 	}
-	shopRow, auth, err := s.Shops.PlainAuthForProviderCtx(ctx, pub.ShopID)
-	if err != nil {
-		return nil, err
-	}
-	prov := platformp.Get(pub.Platform)
-	if err := ValidateShopInventoryPush(shopRow, auth, prov); err != nil {
-		return nil, err
-	}
 	var prodSKU uuid.UUID
 	if psku.ProductSKUID != nil {
 		prodSKU = *psku.ProductSKUID
 	} else {
 		return nil, fmt.Errorf("listing sku is not linked to a local sku id")
+	}
+	var sku product.ProductSKU
+	if err := s.DB.WithContext(ctx).Select("id").First(&sku, "id=? AND product_id=?", prodSKU, owner.ID).Error; err != nil {
+		return nil, err
+	}
+	shopRow, auth, err := s.Shops.PlainAuthForProviderCtx(ctx, pub.ShopID)
+	if err != nil {
+		return nil, err
+	}
+	if shopRow == nil || shopRow.TenantID != tenantID || !strings.EqualFold(strings.TrimSpace(shopRow.Platform), strings.TrimSpace(pub.Platform)) {
+		return nil, fmt.Errorf("publication sku not found")
+	}
+	prov := platformp.Get(pub.Platform)
+	if err := ValidateShopInventoryPush(shopRow, auth, prov); err != nil {
+		return nil, err
 	}
 	dup, err := s.hasDuplicateInventorySync(ctx, owner.TenantID, psku.ID, body.Stock)
 	if err != nil {
@@ -188,7 +193,7 @@ func (s *Service) CreatePublicationSKUInventoryTask(c *gin.Context, publicationS
 		return nil, err
 	}
 	if body.FromInventoryAlert && s.OpLog != nil {
-		_ = s.OpLog.Write(c, operationlog.WriteOpts{
+		s.syncAudit(ctx, operationlog.WriteOpts{TenantID: tenantID,
 			AdminUserID: admin,
 			Action:      "inventory.alert.sync_inventory",
 			Resource:    "product_publication_sku",
@@ -199,6 +204,9 @@ func (s *Service) CreatePublicationSKUInventoryTask(c *gin.Context, publicationS
 		})
 	}
 	out, err := s.GetDTO(ctx, task.TenantID, task.ID, prodSKU, psku.SKUCode)
+	if err != nil && task.ID != uuid.Nil {
+		return nil, &committedSyncError{message: fmt.Sprintf("inventory task %s committed, refresh task list", task.ID), cause: err}
+	}
 	return &out, err
 }
 
@@ -224,18 +232,22 @@ func (s *Service) CreateProductShopInventoryTasks(c *gin.Context, productID uuid
 	if err != nil {
 		return nil, err
 	}
-	if owner.TenantID != tenantID {
+	principal, authErr := adminperm.LoadPrincipal(c, s.DB)
+	if authErr != nil || principal == nil || principal.Disabled || principal.TenantID != tenantID || !principal.CanOperateStore(shopID) || owner.TenantID != tenantID {
 		return nil, fmt.Errorf("product not found")
 	}
 	var pub productpublish.ProductPublication
 	if err := s.DB.WithContext(ctx).Joins("JOIN shops sh ON sh.id = product_publications.shop_id AND sh.deleted_at IS NULL AND sh.tenant_id = ?", tenantID).
-		Where("product_publications.product_id = ? AND product_publications.shop_id = ?", productID, shopID).
-		Order("updated_at DESC").First(&pub).Error; err != nil {
+		Where("product_publications.tenant_id=? AND product_publications.product_id = ? AND product_publications.shop_id = ?", tenantID, productID, shopID).
+		Order("product_publications.updated_at DESC, product_publications.id DESC").First(&pub).Error; err != nil {
 		return nil, fmt.Errorf("no publication snapshot for product in this shop: %w", err)
 	}
 	shopRow, auth, err := s.Shops.PlainAuthForProviderCtx(ctx, shopID)
 	if err != nil {
 		return nil, err
+	}
+	if shopRow == nil || shopRow.TenantID != tenantID || !strings.EqualFold(strings.TrimSpace(shopRow.Platform), strings.TrimSpace(pub.Platform)) {
+		return nil, fmt.Errorf("publication not found")
 	}
 	prov := platformp.Get(pub.Platform)
 	if err := ValidateShopInventoryPush(shopRow, auth, prov); err != nil {
@@ -243,18 +255,29 @@ func (s *Service) CreateProductShopInventoryTasks(c *gin.Context, productID uuid
 	}
 	outDTOs := make([]TaskDTO, 0, len(body.SKUIDs))
 	createdAny := false
+	seen := map[uuid.UUID]bool{}
 	for _, raw := range body.SKUIDs {
 		sid, err := uuid.Parse(strings.TrimSpace(raw))
 		if err != nil {
 			continue
 		}
+		if seen[sid] {
+			continue
+		}
+		seen[sid] = true
 		var sku product.ProductSKU
 		if err := s.DB.WithContext(ctx).First(&sku, "id = ? AND product_id = ?", sid, productID).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return outDTOs, err
+			}
 			continue
 		}
 		target := derefStock(sku.Stock)
 		var psku productpublish.ProductPublicationSKU
 		if err := s.DB.WithContext(ctx).Where("publication_id = ? AND product_sku_id = ?", pub.ID, sid).First(&psku).Error; err != nil {
+			if !errors.Is(err, gorm.ErrRecordNotFound) {
+				return outDTOs, err
+			}
 			continue
 		}
 		if strings.TrimSpace(psku.ExternalSKUID) == "" || strings.TrimSpace(pub.ExternalProductID) == "" {
@@ -280,7 +303,7 @@ func (s *Service) CreateProductShopInventoryTasks(c *gin.Context, productID uuid
 		}
 		dto, err := s.GetDTO(ctx, t.TenantID, t.ID, sid, psku.SKUCode)
 		if err != nil {
-			continue
+			return outDTOs, &committedSyncError{message: fmt.Sprintf("inventory task %s committed, refresh task list", t.ID), cause: err}
 		}
 		outDTOs = append(outDTOs, dto)
 		createdAny = true

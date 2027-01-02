@@ -197,6 +197,14 @@ func (s *Service) CheckBatchTargets(ctx context.Context, req BatchTargetsCheckRe
 	if s == nil || s.DB == nil {
 		return nil, fmt.Errorf("product publish unavailable")
 	}
+	scoped, err := s.withBatchLimits(ctx)
+	if err != nil {
+		return nil, err
+	}
+	return scoped.checkBatchTargets(ctx, req)
+}
+
+func (s *Service) checkBatchTargets(ctx context.Context, req BatchTargetsCheckRequest) (*BatchTargetsCheckResponse, error) {
 	productIDs, err := s.parseBatchProductIDs(req.ProductIDs)
 	if err != nil {
 		return nil, err
@@ -288,6 +296,10 @@ func (s *Service) CreateBatchTargetDrafts(c *gin.Context, req BatchTargetsCreate
 		return nil, fmt.Errorf("product publish unavailable")
 	}
 	ctx := c.Request.Context()
+	s, err := s.withBatchLimits(ctx)
+	if err != nil {
+		return nil, err
+	}
 	productIDs, err := s.parseBatchProductIDs(req.ProductIDs)
 	if err != nil {
 		return nil, err
@@ -340,7 +352,7 @@ func (s *Service) CreateBatchTargetDrafts(c *gin.Context, req BatchTargetsCreate
 		}
 	}
 
-	checkRes, err := s.CheckBatchTargets(ctx, BatchTargetsCheckRequest{
+	checkRes, err := s.checkBatchTargets(ctx, BatchTargetsCheckRequest{
 		ProductIDs:   req.ProductIDs,
 		Targets:      req.Targets,
 		CommonConfig: req.CommonConfig,

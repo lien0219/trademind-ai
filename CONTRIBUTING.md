@@ -6,7 +6,7 @@
 
 1. Fork 仓库并从 `dev` 创建 `feat/*` 或 `fix/*`。
 2. 阅读 `AGENTS.md`、`docs/ai-coding-rules.md`、`docs/module-map.md` 和相关 Skill。
-3. 保持改动聚焦，同步代码、配置和文档。
+3. 保持改动聚焦，按[文档维护规范](docs/README.md#文档维护规范)同步代码、配置和文档。
 4. 提交 PR 到 `dev`；紧急线上修复按 `docs/branching.md` 处理。
 
 ```bash
@@ -23,6 +23,7 @@ git switch -c feat/your-feature-name
 - 产品、页面和业务流程最终由人工验收；PR 中写明人工步骤和结果。
 - 本地不要求创建 `trademind_test`。数据库/Redis 测试必须使用隔离资源或 CI service container。
 - 常规 `go test ./...` 与 `pnpm test:backend` 不启用 PostgreSQL 集成套件；使用 `pnpm test:db` 或库存/Race 命令时，必须同时提供 `APP_ENV=test` 和隔离的 PostgreSQL/Redis URL。修改 affected-quality 编排时，也要检查其作业内的 service container 和环境继承。
+- 库存和 Worker 调整需逐步核对 Project Tests 中的普通集成、库存集成、库存集成 Race、Redis 和 OAuth。步骤独立报告，失败继续保留。Go CI 单独检查平台、订单同步、库存、刊登、Worker 和租约队列相关包的定向 Race。按 SHA 记录跳过项，执行计划只公开合成数据计数。
 - RBAC/OAuth 修改需覆盖审计回滚、撤权、租户隔离与单次 state；`project-tests.yml` 使用 Redis service 执行 OAuth callback/state Race，不能以未注入 URL 后的 skip 作为通过证据。
 - 不提交 `.playwright-mcp/`、`playwright-report/`、`test-results/`、截图报告、临时日志或阶段证据。
 
